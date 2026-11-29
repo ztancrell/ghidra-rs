@@ -107,7 +107,7 @@ fn op_meta(opc: Opcode) -> Option<(Meta, Meta)> {
         O::FloatTrunc => (Int, Float),
         O::Insert => (Unknown, Int),
         O::Zpull => (Uint, Int),
-        O::Popcount => (Int, Unknown),
+        O::Popcount | O::Lzcount => (Int, Unknown),
         _ => return None,
     })
 }
