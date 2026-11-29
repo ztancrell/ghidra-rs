@@ -18,6 +18,7 @@ use less::*;
 use split::*;
 
 use super::*;
+use crate::decomp::funcdata::CallId;
 
 /// `SplitVarnode::applyRuleIn`: try every form on the readers of the high, then the low piece.
 fn apply_rule_in(inv: &SplitVarnode, fd: &mut Funcdata, arch: &Arch) -> Result<i32> {
@@ -437,17 +438,78 @@ pub(in super::super) fn double_store(fd: &mut Funcdata, op: OpId, _: &Arch) -> R
 }
 
 /// The adjacent call inputs `j`, `j+1` that are the high and low (or low and high) pieces of
-/// one whole (the matching of `ActionParamDouble` for an unlocked call).
-fn param_pair(fd: &Funcdata, op: OpId, j: usize) -> Result<bool> {
+/// one whole (the matching of `ActionParamDouble` for an unlocked call): the whole, and whether
+/// input `j` is the high piece.
+fn param_pair(fd: &Funcdata, op: OpId, j: usize) -> Result<Option<(VarnodeId, bool)>> {
     let (vn1, vn2) = (inp(fd, op, j)?, inp(fd, op, j + 1)?);
     let mut whole = SplitVarnode::default();
-    if whole.in_hand_hi(fd, vn1)? {
-        return Ok(whole.lo == Some(vn2));
+    let isslothi = if whole.in_hand_hi(fd, vn1)? {
+        if whole.lo != Some(vn2) {
+            return Ok(None);
+        }
+        true
+    } else if whole.in_hand_lo(fd, vn1)? {
+        if whole.hi != Some(vn2) {
+            return Ok(None);
+        }
+        false
+    } else {
+        return Ok(None);
+    };
+    let whole = whole.whole.ok_or_else(|| LowlevelError("ActionParamDouble: a split pair without a whole".into()))?;
+    Ok(Some((whole, isslothi)))
+}
+
+/// Port of `FuncCallSpecs::checkInputJoin`, for a call whose input recovery is over: whether
+/// inputs `slot1` (`vn1`, the high piece when `ishislot`) and `slot1 + 1` (`vn2`) fill their
+/// trials exactly and the model takes the two trials as one parameter (`checkJoin`).
+fn check_input_join(
+    fd: &Funcdata,
+    arch: &Arch,
+    c: CallId,
+    slot1: usize,
+    ishislot: bool,
+    vn1: VarnodeId,
+    vn2: VarnodeId,
+) -> Result<bool> {
+    let call = fd.call(c);
+    // the trials stay once recovery ends (kept_input); none, as for a call never recovered: no join
+    let Some(active) = call.kept_input.as_ref() else { return Ok(false) };
+    if slot1 >= active.trials.len() {
+        return Ok(false);
     }
-    if whole.in_hand_lo(fd, vn1)? {
-        return Ok(whole.hi == Some(vn2));
+    let (t1, t2) = (active.trial_for_input_varnode(slot1)?, active.trial_for_input_varnode(slot1 + 1)?);
+    if t1.size != sz(fd, vn1) || t2.size != sz(fd, vn2) {
+        return Ok(false);
     }
-    Ok(false)
+    let (hi, lo) = if ishislot { (t1, t2) } else { (t2, t1) };
+    let m = call.proto.model.ok_or_else(|| LowlevelError("checkInputJoin: a call with trials and no model".into()))?;
+    let mask = crate::decomp::heritage::space_mask(arch, lo.space);
+    Ok(arch.spec.models.get(m).input.check_join((hi.space, hi.off, hi.size), (lo.space, lo.off, lo.size), mask))
+}
+
+/// Port of `FuncCallSpecs::doInputJoin`: the trials of inputs `slot1` and `slot1 + 1` become one,
+/// at the join of their storage (`constructJoinAddress`, most significant first).
+fn do_input_join(fd: &mut Funcdata, arch: &Arch, c: CallId, slot1: usize, ishislot: bool) -> Result<()> {
+    let call = fd.call(c);
+    if call.proto.locked.is_some() {
+        return err("Trying to join parameters on locked function prototype");
+    }
+    let active = call.kept_input.as_ref().ok_or_else(|| LowlevelError("doInputJoin: a call without trials".into()))?;
+    let (t1, t2) = (active.trial_for_input_varnode(slot1)?, active.trial_for_input_varnode(slot1 + 1)?);
+    let (hi, lo) = if ishislot { (t1, t2) } else { (t2, t1) };
+    let size = t1.size + t2.size;
+    // lean: the join records of ghidra-rs hold register pieces only; a trial on the stack or
+    // already joined stops loudly (none seen). Upgrade: join records of any space.
+    let (Space::Sleigh(hs), Space::Sleigh(ls)) = (hi.space, lo.space) else {
+        return err("doInputJoin: joining parameter trials outside the registers not implemented in ghidra-rs yet");
+    };
+    let pieces = vec![(hs, hi.off, hi.size), (ls, lo.off, lo.size)];
+    let (space, off) = fd.join_address(arch, pieces)?;
+    match fd.call_mut(c).kept_input.as_mut() {
+        Some(active) => active.join_trial(slot1, space, off, size),
+        None => err("doInputJoin: a call without trials"),
+    }
 }
 
 /// Port of `ActionParamDouble::apply` (group `protorecovery`).
@@ -456,8 +518,9 @@ fn param_pair(fd: &Funcdata, op: OpId, j: usize) -> Result<bool> {
 ///   both halves fit parameter entries (`checkInputSplit`, `ParamActive::splitTrial`), and the
 ///   call reads the two pieces. Superseded: "Not ported: it errors".
 /// - A call with neither trials nor a locked prototype, double precision on: two adjacent inputs
-///   that are the pieces of one whole would be joined (`checkInputJoin` / `doInputJoin`). Not
-///   ported: that errors.
+///   that are the pieces of one whole become the whole when the model takes their two trials as
+///   one parameter (`checkInputJoin`, `ParamListStandard::checkJoin`), and the trials join
+///   (`doInputJoin`). Superseded (MIPS-4): "Not ported: that errors".
 /// - The function's own prototype locked, double precision on: the half-size SUBPIECEs of a
 ///   primitive parameter of at least the default size are marked `precislo` / `precishi`, when
 ///   the parameter is read through such halves only.
@@ -502,13 +565,19 @@ pub(crate) fn param_double(fd: &mut Funcdata, arch: &Arch) -> Result<i32> {
                 j -= 1;
             }
         } else if call.proto.locked.is_none() && fd.double_precis_on {
-            let n = fd.op(op).ins.len();
-            for j in 1..n.saturating_sub(1) {
-                if param_pair(fd, op, j)? {
-                    return err(
-                        "ActionParamDouble: joining double-precision call inputs not implemented in ghidra-rs yet",
-                    );
+            // the inputs shrink as pairs join
+            let mut j = 1;
+            while j + 1 < fd.op(op).ins.len() {
+                if let Some((whole, isslothi)) = param_pair(fd, op, j)? {
+                    let (vn1, vn2) = (inp(fd, op, j)?, inp(fd, op, j + 1)?);
+                    if check_input_join(fd, arch, c, j, isslothi, vn1, vn2)? {
+                        fd.op_set_input(op, whole, j)?;
+                        fd.op_remove_input(op, j + 1);
+                        do_input_join(fd, arch, c, j, isslothi)?;
+                        count += 1;
+                    }
                 }
+                j += 1;
             }
         }
     }

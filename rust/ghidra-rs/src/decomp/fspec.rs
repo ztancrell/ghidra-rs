@@ -1561,6 +1561,36 @@ impl ParamList {
             .find(|&i| self.entries[i].minsize <= size as i32 && self.justified_in(i, space, off, size) == Some(0))
     }
 
+    /// Port of `ParamListStandard::checkJoin` (little endian; `mask` wraps offsets in the space,
+    /// `Address::isContiguous`): whether the ranges `hi` and `lo` (space, offset, size) can be
+    /// one parameter: two aligned, contiguous slots of one multi-slot entry, or the two
+    /// justified halves of an entry of their summed size.
+    pub(crate) fn check_join(&self, hi: (Space, u64, u32), lo: (Space, u64, u32), mask: u64) -> bool {
+        let (Some(ehi), Some(elo)) = (self.find_entry(hi.0, hi.1, hi.2), self.find_entry(lo.0, lo.1, lo.2)) else {
+            return false;
+        };
+        if self.group(ehi) == self.group(elo) {
+            let (h, l) = (&self.entries[ehi], &self.entries[elo]);
+            // an exclusion entry (alignment 0) holds one parameter
+            if h.align == 0 || l.align == 0 {
+                return false;
+            }
+            if hi.0 != lo.0 || lo.1.wrapping_add(u64::from(lo.2)) & mask != hi.1 {
+                return false;
+            }
+            let aligned = |e: usize, r: (Space, u64, u32), align: i32| {
+                self.base_in(e, r.0).is_some_and(|base| r.1.wrapping_sub(base) % align as u64 == 0)
+            };
+            return aligned(ehi, hi, h.align) && aligned(elo, lo, l.align);
+        }
+        let sizesum = i64::from(hi.2) + i64::from(lo.2);
+        (0..self.entries.len()).any(|i| {
+            i64::from(self.entries[i].size) >= sizesum
+                && self.justified_in(i, lo.0, lo.1, lo.2) == Some(0)
+                && self.justified_in(i, hi.0, hi.1, hi.2) == i32::try_from(lo.2).ok()
+        })
+    }
+
     /// Port of `ParamEntry::getSlot`.
     fn get_slot(&self, i: usize, space: Space, off: u64, skip: u32) -> i32 {
         let e = &self.entries[i];
@@ -1951,6 +1981,44 @@ impl ParamActive {
         self.slotbase += 1;
         Ok(())
     }
+
+    /// Port of `ParamActive::joinTrial`: the trial in input `slot` and the one in the next slot
+    /// become one trial of `sz` bytes at `(space, off)`, used and active; later slots move down.
+    pub(crate) fn join_trial(&mut self, slot: usize, space: Space, off: u64, sz: u32) -> Result<()> {
+        if self.stackplaceholder >= 0 {
+            return err("Cannot join parameters when the placeholder has not been removed");
+        }
+        let mut sizecheck = 0;
+        let mut newtrials = Vec::with_capacity(self.trials.len());
+        for t in &self.trials {
+            if t.slot < slot {
+                newtrials.push(t.clone());
+            } else if t.slot == slot {
+                sizecheck += t.size;
+                let flags = ParamTrial::USED | ParamTrial::ACTIVE | ParamTrial::CHECKED;
+                newtrials.push(ParamTrial {
+                    space,
+                    off,
+                    size: sz,
+                    slot,
+                    flags,
+                    entry: None,
+                    offset: -1,
+                    fixed_position: -1,
+                });
+            } else if t.slot == slot + 1 {
+                sizecheck += t.size; // this slot is thrown out
+            } else {
+                newtrials.push(ParamTrial { slot: t.slot - 1, ..t.clone() });
+            }
+        }
+        if sizecheck != sz {
+            return err("Size mismatch when joining parameters");
+        }
+        self.trials = newtrials;
+        self.slotbase -= 1;
+        Ok(())
+    }
 }
 
 impl Models {
@@ -2071,5 +2139,23 @@ mod tests {
         assert_eq!((fast.score(&ecx), std.score(&ecx)), (0, 20));
         let stk = trials(&[(Space::Stack, 4)]);
         assert_eq!((fast.score(&stk), std.score(&stk)), (26, 0));
+    }
+
+    /// `checkJoin`: two register entries are two groups, so only an entry of their summed size
+    /// could take both (none here); two contiguous stack slots, the low one first, join. Then
+    /// `joinTrial` makes slots 2 and 3 one used trial, and slot 4 moves down to 3.
+    #[test]
+    fn check_join_and_join_trial() {
+        let l = list(vec![reg(4), reg(8), stack()]);
+        let mask = u64::from(u32::MAX);
+        assert!(!l.check_join((Space::Sleigh(3), 8, 4), (Space::Sleigh(3), 4, 4), mask));
+        assert!(l.check_join((Space::Stack, 8, 4), (Space::Stack, 4, 4), mask));
+        assert!(!l.check_join((Space::Stack, 4, 4), (Space::Stack, 8, 4), mask));
+        assert!(!l.check_join((Space::Stack, 10, 4), (Space::Stack, 6, 4), mask));
+        let mut a = trials(&[(Space::Sleigh(3), 4), (Space::Stack, 4), (Space::Stack, 8), (Space::Stack, 12)]);
+        a.join_trial(2, Space::Join, 0, 8).unwrap();
+        let got: Vec<_> = a.trials.iter().map(|t| (t.space, t.size, t.slot, t.is_used())).collect();
+        assert_eq!(got, vec![(Space::Sleigh(3), 4, 1, false), (Space::Join, 8, 2, true), (Space::Stack, 4, 3, false),]);
+        assert!(a.join_trial(1, Space::Join, 0, 4).is_err(), "sizes that do not add up are refused");
     }
 }
