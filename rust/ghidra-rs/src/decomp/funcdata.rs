@@ -1726,4 +1726,23 @@ mod tests {
         assert_eq!(fd.find_join_range(rec, 4, 8).unwrap(), Some(mid));
         assert!(fd.renormalize_join(rec, 12, 8).is_err());
     }
+
+    /// findAddJoin: one piece with a logical size is a float extension, a record of its own per
+    /// logical size; one piece without a logical size and several pieces with one are refused.
+    #[test]
+    fn float_extension_records() {
+        let mut fd = Funcdata::new(0);
+        let double = fd.find_add_join(vec![(4, 0x1100, 10)], 8).unwrap();
+        let float = fd.find_add_join(vec![(4, 0x1100, 10)], 4).unwrap();
+        assert_ne!(double, float);
+        assert_eq!(fd.find_add_join(vec![(4, 0x1100, 10)], 8).unwrap(), double);
+        assert!(fd.joins[double as usize].is_float_extension());
+        assert_eq!(fd.joins[double as usize].unified, 8);
+        assert_eq!(fd.renormalize_join(double, 0, 8).unwrap(), (Space::Join, double));
+        assert!(fd.renormalize_join(double, 0, 4).is_err());
+        assert!(fd.find_add_join(vec![(4, 0x1100, 10)], 0).is_err());
+        assert!(fd.find_add_join(vec![(4, 8, 4), (4, 0, 4)], 8).is_err());
+        let pair = fd.join_pieces(vec![(4, 8, 4), (4, 0, 4)]).unwrap();
+        assert!(!fd.joins[pair as usize].is_float_extension());
+    }
 }
