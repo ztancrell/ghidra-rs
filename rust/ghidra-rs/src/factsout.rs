@@ -771,8 +771,9 @@ impl Exporter<'_> {
     // functions, before the purge of functions made after that
     /// The stack variables of `f` as `<mapsym>`s, and whether a walk of an instruction past code
     /// already walked made a stack reference its first walk did not, or an operand indexes a stack
-    /// address with a register the walk does not know (not derived then).
-    fn locals(&self, p: &mut Parse, f: u32) -> (String, bool) {
+    /// address with a register the walk does not know (not derived then). `an` is the analysis
+    /// the Stack analyzer ran on (`Inputs::analyzed`, else this one).
+    fn locals(&self, p: &mut Parse, an: &Analysis, f: u32) -> (String, bool) {
         const PREFIXES: [u8; 10] = [0x66, 0x67, 0xf2, 0xf3, 0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65];
         let (rs, list) = self.sl.registers();
         // x86-64: RSP and 8-byte registers (RAX 0, RCX 8, ..., RDI 0x38; R8-R15 from 0x80)
@@ -828,7 +829,7 @@ impl Exporter<'_> {
                 }
             }
         };
-        self.an.flow_walk(self.img, self.sl, p, f, true, &mut |a, fold| {
+        an.flow_walk(self.img, self.sl, p, f, true, &mut |a, fold| {
             let Some(sec) = self.img.block_of(a) else { return };
             let bytes = &sec.data[(a - sec.addr) as usize..];
             let op = &bytes[bytes.iter().take_while(|b| PREFIXES.contains(b)).count()..];
@@ -881,7 +882,7 @@ impl Exporter<'_> {
             // gets none. Constant Propagation's walks put a memory reference on the memory
             // operand (one per instruction here) where one of them knew its address (Hatred's
             // 0x1d461d0 `MOVUPS XMM0,[RCX]`, RCX 0x51ce518 on the path past a CMOVNZ)
-            if self.an.insns.get(&a).is_some_and(|i| !i.rw.is_empty()) {
+            if an.insns.get(&a).is_some_and(|i| !i.rw.is_empty()) {
                 refs.clear();
             }
             // ELF: an operand of a stack address plus a register the fold does not know (`[RSP +
@@ -1119,9 +1120,11 @@ pub struct Inputs<'a> {
     pub fid: &'a BTreeMap<u32, Applied>,
     /// the prototypes of Ghidra's data-type archives, for the imports
     pub protos: Option<&'a Protos>,
-    /// the functions discovery finds without seeds, where seeds were given: Ghidra's
-    /// auto-analysis worked on these, a seeded one stands for a function a script made later
-    pub analyzed: Option<&'a BTreeSet<u32>>,
+    /// the analysis without seeds, where seeds were given: Ghidra's auto-analysis worked on its
+    /// functions, a seeded one stands for a function a script made later. The Stack analyzer
+    /// ran in auto-analysis too: the stack variables are walked on this analysis (its bodies,
+    /// its thunks), which has its own call purges and call fixups swapped in
+    pub analyzed: Option<&'a Analysis>,
     /// the purges X86 Function Callee Purge set in auto-analysis (`Analysis::callee_purges` of
     /// the run without seeds, where seeds were given): Ghidra's purge of each function
     pub purges: &'a HashMap<u32, u32>,
@@ -1386,7 +1389,12 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     let mut code_refs: BTreeSet<u32> = BTreeSet::new();
     let mut p = sl.new_parse();
     // the functions Ghidra's analyzers worked on: every one, or the ones found without the seeds
-    let auto = |f: u32| analyzed.is_none_or(|s| s.contains(&f));
+    let auto = |f: u32| analyzed.is_none_or(|s| s.funcs.contains(&f));
+    // the analysis the Stack analyzer ran on, and its thunks (NewFunctionStackAnalysisCmd skips
+    // a thunk): a script that set a body or removed a thunk's target afterwards changed no
+    // stack variable and made none
+    let stack_an = analyzed.unwrap_or(an);
+    let stack_funcs = analyzed.map(|a| name_functions(img, a, fid, ex.protos));
     let owner = owners(an);
     for (&a, i) in &an.insns {
         // constant propagation sizes the data only in the functions it ran on
@@ -1510,7 +1518,15 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
             None => purges.get(&end).copied(),
         };
         let thunk = func.thunked.is_some() || func.import.is_some();
-        let (locals, locals_revisit) = if auto(f) && !thunk { ex.locals(&mut p, f) } else { (String::new(), false) };
+        let stack_thunk = match &stack_funcs {
+            Some(funcs) => funcs.get(&f).is_none_or(|x| x.thunked.is_some() || x.import.is_some()),
+            None => thunk,
+        };
+        let (locals, locals_revisit) = if auto(f) && !stack_thunk && stack_an.bodies.contains_key(&f) {
+            ex.locals(&mut p, stack_an, f)
+        } else {
+            (String::new(), false)
+        };
         // a PIC switch jump of the body whose table the pattern did not find: Java recovers it with
         // the decompiler (DecompilerSwitchAnalyzer), so the body, its stack variables and the
         // blocks its comments fall in are not known
