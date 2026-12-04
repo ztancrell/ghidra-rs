@@ -285,6 +285,13 @@ fn storage(arch: &Arch, el: &Element) -> std::result::Result<Option<Storage>, St
             .ok_or_else(|| format!("Unknown space name: {name}"))
     };
     if space == "join" {
+        // a single piece with a smaller logical size is a float extension
+        // (`JoinRecord::isFloatExtension`: a `double` in ST0), whose varnode has the logical
+        // size and which `Heritage::processJoins` turns into FLOAT2FLOAT ops; a join of the
+        // piece's own size would be another storage
+        if el.attr("logicalsize").is_some() {
+            return Err("a join storage with a logical size (a float extension: JoinRecord::isFloatExtension, Heritage::floatExtensionRead and floatExtensionWrite) is not ported".into());
+        }
         // JoinRecord: `piece<n>="space:offset:size"`, the most significant first (AddressXML.encode)
         let mut pieces = Vec::new();
         for p in (1..).map_while(|i| el.attr(&format!("piece{i}"))) {
