@@ -716,11 +716,8 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
     let t = std::time::Instant::now();
     // --facts: the functions discovery finds without the seeds are the ones Ghidra's
     // auto-analysis worked on; a seeded one stands for a function a script made afterwards
-    let plain = match &facts {
-        Some(_) if !seeds.is_empty() => {
-            let a = analysis::Analysis::run(&img, &sl, &[], false)?;
-            Some((a.funcs, a.callee_purges))
-        }
+    let mut plain = match &facts {
+        Some(_) if !seeds.is_empty() => Some(analysis::Analysis::run(&img, &sl, &[], false)?),
         _ => None,
     };
     // a store made on another binary or seed set fails before any analysis
@@ -817,7 +814,7 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
             let strings =
                 ghidra_rs::strings::Model::parse(&model).map_err(|e| format!("{}: {e}", model_path.display()))?;
             // the purges of auto-analysis: of the run without seeds, where seeds were given
-            let callee_purges = plain.as_ref().map_or_else(|| an.callee_purges.clone(), |p| p.1.clone());
+            let callee_purges = plain.as_ref().map_or_else(|| an.callee_purges.clone(), |p| p.callee_purges.clone());
             let mut w = create(&p)?;
             // ELF: the function names of the archive Java's Apply Data Archives analyzer applies
             // (DataTypeArchiveUtility.getArchiveList: `generic_clib_64`), from the Ghidra tree
@@ -840,10 +837,10 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
             } else {
                 None
             };
-            let inputs = ghidra_rs::factsout::Inputs {
+            let base = ghidra_rs::factsout::Inputs {
                 fid: &fid,
                 protos: archive.as_ref().map(|a| &a.1).or(protos.as_ref()),
-                analyzed: plain.as_ref().map(|p| &p.0),
+                analyzed: None,
                 purges: &callee_purges,
                 cspec: &cspec,
                 strings: Some(&strings),
@@ -853,6 +850,15 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
                 eh_sites: eh_sites.as_ref().ok().map(|v| &v[..]),
                 dwarf_pre: &dwarf_pre,
             };
+            // with seeds, the Stack analyzer ran on the analysis without them: its walk there goes
+            // by that analysis's call purges and call fixups (both stay swapped in)
+            if let Some(pl) = plain.as_mut() {
+                let purges = ghidra_rs::factsout::call_purges(&img, pl, &base);
+                let fixups = ghidra_rs::factsout::call_fixups(&img, pl, &sl, &base).map_err(|e| format!("{p}: {e}"))?;
+                pl.swap_call_purges(purges);
+                pl.swap_call_fixups(fixups);
+            }
+            let inputs = ghidra_rs::factsout::Inputs { analyzed: plain.as_ref(), ..base };
             // the stack analysis goes by the purges Ghidra has at a call site
             let purges = ghidra_rs::factsout::call_purges(&img, &an, &inputs);
             // and runs the call fixups the Call-Fixup Installer set

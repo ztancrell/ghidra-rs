@@ -713,6 +713,13 @@ so large binaries and batch runs are much faster than Ghidra's Java pipeline.
    known reference timeout on 0x6b21e0; it does not finish in 1500 s), `pcd-m500` 493 -> 499 and
    `pmd-m500` 496 -> 499 (loud 0). The rest are equal apart from "all outputs identical" on 0x4c48d0.
    Superseded: "Not run: the full pass" for `int8`. See `rust/README.md`, "Full pass of `int8`".
+   Own-facts gap, stack variables (2026-12-04, branch `facts-gap2`): with `--seeds` or
+   `--functions-from` a function's stack variables are walked on the analysis without seeds, as
+   its purge already was (its body there, none where it is a thunk there). Own facts with Java's
+   function list 413 (loud 18, silent 68) -> 417 (18, 64), plain 243 unchanged, M8 bars unchanged.
+   Most of causes 2 and 4 of the 2026-11-25 measurement are mercs2's FoldSlotFragments edits made
+   after auto-analysis, not analyzer differences (612 of 872 purge records, 418 of 452 stack
+   records). See `rust/README.md`, "Stack variables from the analysis without seeds".
    S7 (merging into high variables) in part on branch `m3-s7`: the merge actions `assignhigh`
    .. `copymarker` (`merge.rs`, `variable.rs`, `cover.rs`); `print raw` with high variables at
    `break start inputprototype`: M8 8 / 8, M500 492 / 499 (rules on) and 492 / 499 (types on), also with create indices.
@@ -830,3 +837,9 @@ Open (asked 2026-11-26, with MIPS-1; details in `docs/plans/mips-psp.md`):
   decided (MIPS-5, PSPSDK's import files in `rust/psp-nids`), see Decided; the calling
   convention is still open. Superseded (2026-11-26, MIPS-4): decided, `allegrex.cspec`, see
   Decided.
+- 2026-12-04: Choice of branch `facts-gap2` made without the user, to confirm or change: with
+  `--seeds` / `--functions-from`, the stack variables of a function discovery also finds come
+  from the analysis without seeds (its body there, none where it is a thunk there), as its
+  purge already did. Open with it, not decided: whether an owner that FoldSlotFragments made
+  again after its thunk was deleted counts as script-made (no purge; 612 records). It belongs
+  with the 2026-11-17 `--seeds` question.
