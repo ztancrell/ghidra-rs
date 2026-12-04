@@ -3,8 +3,8 @@ use object::{Architecture, Object, ObjectSection, ObjectSymbol};
 use std::io::Write;
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: ghidra-rs disasm <binary> [--func <symbol>|--addr <hex>] [--count N] [--pcode] [--sla <file>]
-       ghidra-rs analyze <pe32|elf64> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
+const USAGE: &str = "usage: ghidra-rs disasm <binary|psp-prx> [--func <symbol>|--addr <hex>] [--count N] [--pcode] [--sla <file>]
+       ghidra-rs analyze <pe32|elf64|psp-prx> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
                          [--decomp-prelude <out>] [--facts <out> [--protos <file> | --gdt <archive>]] [--seeds <csv> | --functions-from <csv>]... [--store <file>] [--sla <file>]
        ghidra-rs edit <pe32> --store <file> [--new-store] [--seeds <csv> | --functions-from <csv>]... [--sla <file>] <command>
            commands: add-relocated-entries <securom_functions.csv>
@@ -24,6 +24,8 @@ const USAGE: &str = "usage: ghidra-rs disasm <binary> [--func <symbol>|--addr <h
                      library-evidence <markers.csv> <out.csv>      (needs --facts)
                      bindings <out.csv>
                      abi-candidates <out.csv> <out.txt> [<verified-c-dir>]   (needs --facts)
+       ghidra-rs prx-elf <psp-prx> <out.elf>        (the PRX as `analyze` loads it, relocated, as a plain ELF: the input of tools/mips-ref.sh)
+       ghidra-rs prx-xml <psp-prx> <out.xml>        (the same image as a `<binaryimage>` file, which `decomp_dbg` and `ghidra-rs decompile` load: the input of tools/mips-decomp.sh)
        ghidra-rs gdt-protos <archive.gdt> <out>     (the prototype file of tools/ghidra-protos.sh, from the archive)
        ghidra-rs dwarf <elf> <out>                  (the DWARF import's data types and signatures, as tools/ghidra/DumpDwarf.java)
        ghidra-rs decompile -i <script>
@@ -45,6 +47,16 @@ fn run() -> Result<(), String> {
     }
     if args.len() >= 2 && (args[0] == "edit" || args[0] == "export") {
         return edit(&args[1], &args[2..], args[0] == "edit");
+    }
+    if args.len() == 3 && args[0] == "prx-xml" {
+        let data = std::fs::read(&args[1]).map_err(|e| format!("{}: {e}", args[1]))?;
+        let image = ghidra_rs::analysis::Image::from_prx(&data).map_err(|e| format!("{}: {e}", args[1]))?;
+        return std::fs::write(&args[2], prx_xml(&image)).map_err(|e| format!("{}: {e}", args[2]));
+    }
+    if args.len() == 3 && args[0] == "prx-elf" {
+        let data = std::fs::read(&args[1]).map_err(|e| format!("{}: {e}", args[1]))?;
+        let elf = prx_elf(&data).map_err(|e| format!("{}: {e}", args[1]))?;
+        return std::fs::write(&args[2], elf).map_err(|e| format!("{}: {e}", args[2]));
     }
     if args.len() == 3 && args[0] == "gdt-protos" {
         let ar = ghidra_rs::gdt::Archive::open(std::path::Path::new(&args[1]))?;
@@ -112,13 +124,39 @@ fn run() -> Result<(), String> {
 
     let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     let file = object::File::parse(&*data).map_err(|e| format!("{path}: {e}"))?;
+    let own_sla = std::env::var_os("GHIDRA_RS_SLA").is_some() || args.iter().any(|a| a == "--sla");
+    let mips = file.architecture() == Architecture::Mips;
     match file.architecture() {
         Architecture::X86_64 => {}
-        Architecture::I386 if std::env::var_os("GHIDRA_RS_SLA").is_none() && !args.iter().any(|a| a == "--sla") => {
-            sla = Sleigh::sla_path("x86")
-        }
+        Architecture::I386 if !own_sla => sla = Sleigh::sla_path("x86"),
         Architecture::I386 => {}
-        a => return Err(format!("{path}: only x86 and x86-64 are supported (found {a:?})")),
+        // a PSP PRX is Allegrex code; any other MIPS file gets Ghidra's stock MIPS32
+        Architecture::Mips if file.is_little_endian() && !own_sla && ghidra_rs::psp::is_prx(&data) => {
+            sla = Sleigh::allegrex_sla_path()
+        }
+        Architecture::Mips if file.is_little_endian() && !own_sla => sla = Sleigh::mips32le_sla_path(),
+        Architecture::Mips if file.is_little_endian() => {}
+        a => return Err(format!("{path}: only x86, x86-64 and little-endian MIPS32 are supported (found {a:?})")),
+    }
+    // a PSP PRX is loaded at `psp::DEFAULT_BASE` with its relocations applied
+    let prx = match ghidra_rs::psp::is_prx(&data) {
+        true => Some(ghidra_rs::psp::load(&data, ghidra_rs::psp::DEFAULT_BASE).map_err(|e| format!("{path}: {e}"))?),
+        false => None,
+    };
+    if let Some(prx) = &prx {
+        eprintln!("PRX loaded at {:#010x}: {}", prx.base, prx.relocs.summary());
+        match &prx.module {
+            Ok(m) => {
+                eprintln!("{}", m.summary());
+                m.notes.iter().for_each(|n| eprintln!("  note: {n}"));
+            }
+            Err(e) => eprintln!("module info not read: {e}"),
+        }
+        if func.is_some() {
+            return Err(format!(
+                "{path}: --func is not supported on a PRX (its symbols are not relocated); use --addr"
+            ));
+        }
     }
     let (start, sym_end) = match (&func, addr) {
         (Some(name), _) => {
@@ -133,19 +171,39 @@ fn run() -> Result<(), String> {
             sym.or_else(export).ok_or(format!("{path}: symbol {name} not found"))?
         }
         (None, Some(a)) => (a, None),
-        (None, None) => (file.entry(), None),
+        (None, None) => (prx.as_ref().map_or(file.entry(), |p| p.entry as u64), None),
     };
     let count = count.unwrap_or(if sym_end.is_some() { usize::MAX } else { 20 });
-    let sec = file
-        .sections()
-        .find(|s| s.address() <= start && start < s.address() + s.size())
-        .ok_or(format!("{start:#x} is not in any section"))?;
-    let bytes = sec.data().map_err(|e| e.to_string())?;
-    let base = sec.address();
+    let no_section = || format!("{start:#x} is not in any section");
+    let (bytes, base) = match &prx {
+        Some(prx) => {
+            let inside = |s: &&ghidra_rs::psp::Section| (s.addr as u64..s.addr as u64 + s.size as u64).contains(&start);
+            let s = prx.sections.iter().find(inside).ok_or_else(no_section)?;
+            let at = (s.addr - prx.base) as usize;
+            (&prx.mem[at..at + s.size as usize], s.addr as u64)
+        }
+        None => {
+            let sec = file
+                .sections()
+                .find(|s| s.address() <= start && start < s.address() + s.size())
+                .ok_or_else(no_section)?;
+            (sec.data().map_err(|e| e.to_string())?, sec.address())
+        }
+    };
     let sec_end = base + bytes.len() as u64;
     let end = sym_end.unwrap_or(sec_end).min(sec_end);
 
-    let sl = Sleigh::load(&sla)?;
+    // the MIPS32 language's processor spec is not named after its .sla (mips.ldefs); Allegrex's
+    // is (`allegrex.pspec`)
+    let sl = match mips && !sla.with_extension("pspec").exists() {
+        true => Sleigh::load_with_pspec(&sla, Some(&sla.with_file_name("mips32.pspec")))?,
+        false => Sleigh::load(&sla)?,
+    };
+    // a word that does not decode is skipped whole on MIPS32 and Allegrex (fixed 4-byte instructions)
+    let bad_step = if mips { 4 } else { 1 };
+    // the names of a PRX's import stubs and exported functions: a `<name>:` line at the address
+    // and `  ; <name>` after a `j` or `jal` to it (no other file gets names in `disasm`)
+    let names = prx.as_ref().and_then(|p| p.module.as_ref().ok()).map(|m| m.names()).unwrap_or_default();
     let mut p = sl.new_parse();
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
@@ -155,6 +213,9 @@ fn run() -> Result<(), String> {
         use std::fmt::Write as _;
         let rest = &bytes[(a - base) as usize..];
         line.clear();
+        if let Some(name) = names.get(&(a as u32)) {
+            let _ = writeln!(line, "{name}:");
+        }
         let _ = write!(line, "{a:016x}  ");
         match sl.disasm(&mut p, a, rest) {
             Ok(ins) if ins.len > 0 && a + ins.len as u64 <= sec_end => {
@@ -162,7 +223,17 @@ fn run() -> Result<(), String> {
                     let _ = write!(line, "{}{b:02x}", if i > 0 { " " } else { "" });
                 }
                 let pad = (3 * ins.len).max(31) - 3 * ins.len + 1;
-                let _ = writeln!(line, "{:pad$}{} {}", "", ins.mnemonic, ins.body);
+                let _ = write!(line, "{:pad$}{} {}", "", ins.mnemonic, ins.body);
+                // lean: the target is read from the word (`j` and `jal`, opcodes 2 and 3), not
+                // from p-code, so a call through a register gets no name
+                let word = rest.get(..4).map_or(0, |w| u32::from_le_bytes(w.try_into().unwrap()));
+                let target = (a as u32).wrapping_add(4) & 0xf000_0000 | (word & 0x03ff_ffff) << 2;
+                match names.get(&target) {
+                    Some(name) if word >> 27 == 1 => {
+                        let _ = writeln!(line, "  ; {name}");
+                    }
+                    _ => line.push('\n'),
+                }
                 if pcode {
                     match sl.pcode(&p) {
                         Ok(ops) => ops.iter().for_each(|op| {
@@ -177,8 +248,9 @@ fn run() -> Result<(), String> {
             }
             r => {
                 let why = r.err().unwrap_or_else(|| "truncated".into());
-                let _ = writeln!(line, "{:<30} (bad: {why})", format!("{:02x}", rest[0]));
-                a += 1;
+                let skipped: Vec<String> = rest.iter().take(bad_step).map(|b| format!("{b:02x}")).collect();
+                let _ = writeln!(line, "{:<30} (bad: {why})", skipped.join(" "));
+                a += bad_step as u64;
             }
         }
         if out.write_all(line.as_bytes()).is_err() {
@@ -187,6 +259,97 @@ fn run() -> Result<(), String> {
         n += 1;
     }
     Ok(())
+}
+
+/// `prx-xml`: a PSP PRX as `Image::from_prx` loads it, as the `<binaryimage>` file of Ghidra's
+/// console decompiler (`LoadImageXml`): one `<bytechunk>` per section, `readonly` as the section
+/// is, without the bytes a `SHT_NOBITS` section has no file bytes for (unmapped on both engines).
+/// The system's libbfd reads no MIPS ELF, so this is how the reference gets the relocated image.
+fn prx_xml(image: &ghidra_rs::analysis::Image) -> String {
+    use std::fmt::Write;
+    let mut out = format!("<binaryimage arch=\"{}\">\n", ghidra_rs::console::ALLEGREX_ARCH);
+    for s in &image.sections {
+        let data = &s.data[..s.data.len() - s.zero_tail as usize];
+        if data.is_empty() {
+            continue;
+        }
+        let ro = if s.readonly { " readonly=\"true\"" } else { "" };
+        let _ = write!(out, "<bytechunk space=\"ram\" offset=\"0x{:x}\"{ro}>", s.addr);
+        for (i, b) in data.iter().enumerate() {
+            let _ = write!(out, "{}{b:02x}", if i % 40 == 0 { "\n" } else { "" });
+        }
+        out.push_str("\n</bytechunk>\n");
+    }
+    out.push_str("</binaryimage>\n");
+    out
+}
+
+/// `prx-elf`: a PSP PRX as `psp::load` lays it out at `psp::DEFAULT_BASE`, relocations applied,
+/// written as an ELF32 executable (`ET_EXEC`) Java Ghidra's ELF loaders take: the
+/// `PT_LOAD` segments and the loaded sections at their loaded addresses, with the file's names,
+/// flags and `e_flags`, and the loaded entry point. Java cannot relocate a PRX
+/// (`MIPS_ElfExtension.java`), so the reference of `analyze` on a PRX is Java on this file.
+fn prx_elf(data: &[u8]) -> Result<Vec<u8>, String> {
+    use object::read::elf::{FileHeader, ProgramHeader, SectionHeader};
+    let prx = ghidra_rs::psp::load(data, ghidra_rs::psp::DEFAULT_BASE)?;
+    let le = object::Endianness::Little;
+    let head = object::elf::FileHeader32::<object::Endianness>::parse(data).map_err(|e| e.to_string())?;
+    let sections = head.sections(le, data).map_err(|e| e.to_string())?;
+    const DATA: u32 = 0x1000; // file offset of the image's first byte
+    let loads: Vec<_> = head
+        .program_headers(le, data)
+        .map_err(|e| e.to_string())?
+        .iter()
+        .filter(|p| p.p_type(le) == object::elf::PT_LOAD)
+        .collect();
+    let file_end = loads.iter().map(|p| p.p_vaddr(le) + p.p_filesz(le)).max().unwrap_or(0);
+    let mut out = vec![0u8; DATA as usize];
+    out.extend(&prx.mem[..file_end as usize]);
+    // section headers: the null one, the loaded sections, `.shstrtab`
+    let mut names = vec![0u8];
+    let mut heads: Vec<[u32; 10]> = vec![[0; 10]];
+    for s in sections.iter().filter(|s| s.sh_flags(le) & object::elf::SHF_ALLOC != 0 && s.sh_size(le) > 0) {
+        let name = sections.section_name(le, s).map_err(|e| e.to_string())?;
+        let nobits = s.sh_type(le) == object::elf::SHT_NOBITS;
+        let kind = if nobits { object::elf::SHT_NOBITS } else { object::elf::SHT_PROGBITS };
+        let (addr, size) = (s.sh_addr(le), s.sh_size(le));
+        if !nobits && addr + size > file_end {
+            return Err(format!("section {} lies past the segments' file bytes", String::from_utf8_lossy(name)));
+        }
+        heads.push([names.len() as u32, kind, s.sh_flags(le), prx.base + addr, DATA + addr, size, 0, 0, 4, 0]);
+        names.extend(name);
+        names.push(0);
+    }
+    heads.push([names.len() as u32, object::elf::SHT_STRTAB, 0, 0, out.len() as u32, 0, 0, 0, 1, 0]);
+    names.extend(b".shstrtab\0");
+    heads.last_mut().unwrap()[5] = names.len() as u32;
+    out.extend(&names);
+    out.resize(out.len().next_multiple_of(4), 0);
+    let shoff = out.len() as u32;
+    out.extend(heads.iter().flatten().flat_map(|w| w.to_le_bytes()));
+    let mut h = Vec::new();
+    h.extend(b"\x7fELF\x01\x01\x01");
+    h.resize(16, 0);
+    for v in [object::elf::ET_EXEC, object::elf::EM_MIPS] {
+        h.extend(v.to_le_bytes());
+    }
+    for v in [1, prx.entry, 52, shoff, head.e_flags(le)] {
+        h.extend(v.to_le_bytes());
+    }
+    for v in [52u16, 32, loads.len() as u16, 40, heads.len() as u16, heads.len() as u16 - 1] {
+        h.extend(v.to_le_bytes());
+    }
+    for p in &loads {
+        let (addr, filesz) = (prx.base + p.p_vaddr(le), p.p_filesz(le));
+        for v in [object::elf::PT_LOAD, DATA + p.p_vaddr(le), addr, addr, filesz, p.p_memsz(le), p.p_flags(le), 0x10] {
+            h.extend(v.to_le_bytes());
+        }
+    }
+    if h.len() > DATA as usize {
+        return Err("too many program headers".into());
+    }
+    out[..h.len()].copy_from_slice(&h);
+    Ok(out)
 }
 
 /// `gnu-demangle`: each line of the file through the GNU demangler's native half
@@ -479,7 +642,18 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
         }
     }
     let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    let img = if data.starts_with(b"\x7fELF") {
+    let img = if ghidra_rs::psp::is_prx(&data) {
+        // Allegrex:LE:32:default, as `disasm` takes a PRX; `--sla` is taken as given
+        if !args.iter().any(|a| a == "--sla") && std::env::var_os("GHIDRA_RS_SLA").is_none() {
+            sla = Sleigh::allegrex_sla_path();
+        }
+        if abi.is_some() || store.is_some() || facts.is_some() || prelude.is_some() {
+            return Err(format!(
+                "{path}: --abi-callers, --store, --facts and --decomp-prelude do not take a PSP PRX (MIPS-4)"
+            ));
+        }
+        analysis::Image::from_prx(&data).map_err(|e| format!("{path}: {e}"))?
+    } else if data.starts_with(b"\x7fELF") {
         let img = analysis::Image::from_elf(&data).map_err(|e| format!("{path}: {e}"))?;
         // x86:LE:64:default, the gcc compiler spec: `x86-64.sla`, next to a `GHIDRA_RS_SLA` that
         // names x86's (as the console's `load file` takes it); `--sla` is taken as given
@@ -515,8 +689,9 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
     type DwarfFacts = (
         std::collections::BTreeMap<u32, ghidra_rs::factsout::DwarfFunc>,
         std::collections::HashMap<String, Result<String, String>>,
+        Vec<(u64, Option<String>)>,
     );
-    let (dwarf, dwarf_types): DwarfFacts = if has_dwarf {
+    let (dwarf, dwarf_types, dwarf_pre): DwarfFacts = if has_dwarf {
         let imp = ghidra_rs::dwarf::import(&data).map_err(|e| format!("{path}: DWARF: {e}"))?;
         // the prototypes and data types as Java's decompiler gets them, before the import is freed
         let (mut protos, types) = ghidra_rs::dwarf::pcode::facts(&imp, &ghidra_rs::factsout::core_ids64());
@@ -527,10 +702,13 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
                 // the import adds the image base adjustment itself (programBaseAddressFixup)
                 let a = u32::try_from(f.addr).ok()?;
                 let facts = protos.remove(&f.addr)?;
-                Some((a, ghidra_rs::factsout::DwarfFunc { name: f.name, plate: f.plate, facts }))
+                Some((
+                    a,
+                    ghidra_rs::factsout::DwarfFunc { name: f.name, plate: f.plate, facts, locals: f.locals_underived },
+                ))
             })
             .collect();
-        (funcs, types)
+        (funcs, types, imp.unresolved)
     } else {
         Default::default()
     };
@@ -595,9 +773,10 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
     if functions.is_some() || prelude.is_some() || facts.is_some() {
         let t = std::time::Instant::now();
         // the databases are x86:LE:32's; Function ID on x86-64 is not ported (warned)
-        let files = if img.elf64 { Vec::new() } else { ghidra_rs::fid::default_files() };
+        let no_fid = img.elf64 || img.mips;
+        let files = if no_fid { Vec::new() } else { ghidra_rs::fid::default_files() };
         let dbs = files.iter().map(|f| ghidra_rs::fid::FidDb::open(f)).collect::<Result<Vec<_>, _>>()?;
-        let fid = if img.elf64 { Default::default() } else { ghidra_rs::fid::apply(&img, &an, &sl, &dbs)? };
+        let fid = if no_fid { Default::default() } else { ghidra_rs::fid::apply(&img, &an, &sl, &dbs)? };
         eprintln!(
             "function id: {} functions named from {} databases in {:.1}s",
             fid.len(),
@@ -672,11 +851,16 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
                 dwarf_types: &dwarf_types,
                 archive: archive.as_ref().map(|a| &a.0),
                 eh_sites: eh_sites.as_ref().ok().map(|v| &v[..]),
+                dwarf_pre: &dwarf_pre,
             };
             // the stack analysis goes by the purges Ghidra has at a call site
             let purges = ghidra_rs::factsout::call_purges(&img, &an, &inputs);
+            // and runs the call fixups the Call-Fixup Installer set
+            let fixups = ghidra_rs::factsout::call_fixups(&img, &an, &sl, &inputs).map_err(|e| format!("{p}: {e}"))?;
             let own = an.swap_call_purges(purges);
+            let own_fixups = an.swap_call_fixups(fixups);
             let done = ghidra_rs::factsout::export(&img, &an, &sl, &inputs, &mut w).and_then(|()| w.flush());
+            an.swap_call_fixups(own_fixups);
             an.swap_call_purges(own);
             done.map_err(|e| format!("{p}: {e}"))?;
             println!("wrote facts {p}");

@@ -207,6 +207,96 @@ so large binaries and batch runs are much faster than Ghidra's Java pipeline.
   porting Java's tracking, not by keeping the old rule for PE.
 - 2026-11-24: All CPU, RAM and GPU work (builds, tests, checks, Hatred and Java runs) runs on
   the MacBook; the desktop keeps git and editing. User's rule, global.
+- 2026-11-25: `findContainer`'s smallest container in `query_global` imitates the C++
+  in-memory scope (`ScopeInternal`), not the query-order cache of Java's `ScopeGhidra`, when
+  Java's facts are loaded. User's decision. Not built yet (work paused).
+- 2026-11-26: Change of direction (the user's decision): the goal widens to MIPS32 little-endian,
+  PSP "Allegrex". The first target is the PSP game SOCOM U.S. Navy SEALs Fireteam Bravo
+  (multiplayer public beta, UCUS-98637), its `BOOT.BIN` (a PSP PRX: relocatable ELF32 MIPS),
+  toward a PC port. MIPS goes into ghidra-rs first, rather than stock Ghidra being used for
+  SOCOM. This starts (b) of the 2026-11-14 order ("more processors and file formats, when a
+  second game asks for them") ahead of the paused work. The milestones are in
+  `docs/plans/mips-psp.md`; MIPS-1 (load, relocate, disassemble, p-code) is on branch `mips-m1`.
+- 2026-11-26: The Allegrex instructions (VFPU and the extra integer opcodes) come from the
+  SLEIGH spec of the community project ghidra-allegrex (kotcrab/ghidra-allegrex, Apache-2.0),
+  used as data and compiled by Ghidra's SLEIGH compiler like the other `.sla` files; the spec is
+  not written here. User's decision. Superseded: the open question "where the Allegrex
+  instructions come from" (asked 2026-11-26).
+- 2026-11-26: The copied spec lives in `rust/processors/Allegrex/data/languages` (Ghidra's
+  `Processors/<name>/data/languages` layout, under `rust/`), with its licence and a `NOTICE`
+  naming the source commit. Why: the upstream Ghidra tree stays as it is (2026-11-11), and
+  Ghidra's layout keeps `allegrex.pspec` next to `allegrex.sla`, where `Sleigh::load` looks.
+  Claude's call, within the user's decision above.
+- 2026-11-26: MIPS-3 (function discovery on MIPS) ports Ghidra's MIPS-relevant analysis the way
+  the x86 analyzers were ported, with Java Ghidra as the reference: recursive descent from the
+  entry points, call and branch references, delay slots, the `lui`/`addiu`/`ori` constant
+  pairs of the MIPS address analyzer, function start patterns, MIPS switch tables. Claude's
+  call; user approved doing MIPS-3. Done on branch `mips-m3` (`rust/README.md`, "Function
+  discovery on MIPS (MIPS-3)"); `gp`-relative references are not ported (no `gp` value before
+  MIPS-5).
+- 2026-11-26: The MIPS reference is headless Java Ghidra on the image ghidra-rs already
+  relocated at 0x08804000 (`ghidra-rs prx-elf` writes it as an ELF), with the ghidra-allegrex
+  release for the installed Ghidra in a throwaway settings directory under `rust/target/`,
+  never in `~/.config/ghidra` or the install. Claude's call; user approved doing MIPS-3.
+- 2026-11-26: Entry points of a PRX in MIPS-3 are the ELF entry and what the analysis finds
+  from it; `module_start`, the exports and the module's `gp` wait for MIPS-5. Claude's call;
+  user approved doing MIPS-3.
+- 2026-11-26: ghidra-allegrex's `Allegrex_patterns.xml` (function start patterns) is copied
+  unmodified to `rust/processors/Allegrex/data/patterns` and read as data, under the decision
+  above that the Allegrex spec comes from that project. Claude's call, to confirm.
+- 2026-11-26: MIPS switch tables are found by a pattern over the instruction words until the
+  decompiler runs on MIPS (Java uses the decompiler). Where the pattern resolves a table Java
+  does not (4 on `BOOT.BIN`), that is the stand-in's imprecision, not a fix kept by default:
+  the decompiler's jump-table recovery replaces the pattern in MIPS-4. Confirmed by the user
+  (2026-11-26): the pattern stays on by default as a temporary exception to the rule that a
+  fix beating Ghidra sits behind an option, until MIPS-4 replaces it.
+- 2026-11-26 (MIPS-5): PSP NID names come from PSPSDK's import files (pspdev/pspsdk, BSD
+  licence), extracted to `rust/psp-nids` with the licence and a `NOTICE`, and compiled into the
+  binary. A NID with no name there is `<library>_0x<NID>` (Superseded in part, branch
+  `mips-m5-hash`: unless `SEARCHED_NIDS` in `psp.rs` names it, a name found by SHA-1 search,
+  computed and not copied; it holds SOCOM's `sceMpeg` 0x4571CC64, `sceMpegAvcDecodeFlush`;
+  PSPSDK's name wins). GPL sources (PPSSPP's tables, the
+  PSP library documentation projects) and data of unclear licence (psp-ghidra-scripts' XML
+  files) are not copied. Claude's call, within the user's rule (only a clearly compatible
+  licence, with attribution). Superseded: the open question "where the import names (NIDs)
+  come from" (asked 2026-11-26).
+- 2026-11-26 (MIPS-5): the PRX loader reads `sceModuleInfo` and the import and export tables
+  by the pointers of `sceModuleInfo`; section headers only cross-check. `disasm` prints a
+  `<name>:` line at an import stub or exported function and `  ; <name>` after a `j` or `jal`
+  to one, by default and for a PRX only (x86 prints no names in `disasm`). Claude's call.
+- 2026-11-26 (branch `mips-m3-psp`): `analyze` on a PRX uses the module tables. Each exported
+  function is an entry point with its name. An import is keyed by its stub, as a PE import by
+  its slot; a function at a stub is a thunk to `EXTERNAL` in `--purges`. Superseded: "Entry
+  points of a PRX in MIPS-3 are the ELF entry ... wait for MIPS-5" (above).
+- 2026-11-26 (branch `mips-m3-psp`), Claude's call: on a PRX `--functions` also writes a row
+  for each function at an import stub, under the import's name (x86 writes import names only
+  in `--facts`, so there was no format to follow). A stub nothing calls is not made a
+  function, and an import's name makes nothing no-return on a PRX: Java does neither, and
+  parity comes first.
+- 2026-11-26 (branch `mips-m3-psp`), Claude's call: no `gp` handling is ported. SOCOM FTB's
+  `BOOT.BIN` never reads or writes `gp` (counts in `rust/README.md`, "`gp` and `t9`"), and no
+  value is invented. The `t9` assumption is not ported either: Java's does nothing on this
+  file. Both stay in `analyze`'s "not ported" warning. Superseded: "`gp`-relative references
+  are not ported (no `gp` value before MIPS-5)" (above): the module's `gp` field is 0 too.
+- 2026-11-26 (branch `mips-m3-psp`), Claude's call, to confirm: Java's analysis of `BOOT.BIN`
+  varies from run to run (11,389 to 11,397 functions in three runs), so a parity number
+  against one Java run is not exact. The README gives each run and the three together.
+- 2026-11-26 (MIPS-4): the PSP calling convention is ghidra-allegrex's `allegrex.cspec`
+  (arguments five to eight in `t0` to `t3`), not `mips32le.cspec` (o32: from `0x10(sp)`). In
+  SOCOM FTB all 60 calls to the 21 imports PSPSDK declares with five or more integer
+  arguments set those registers, and none passes a fifth argument on the stack. `allegrex.cspec`
+  and `allegrex.ldefs` are copied unmodified, like the spec (`rust/processors/Allegrex/NOTICE`).
+  Claude's call from evidence; the user may override. Superseded: the open question "which
+  calling convention" (asked 2026-11-26).
+- 2026-11-26 (MIPS-4): the VFPU helper user ops stay `CALLOTHER` calls in the decompiler for
+  now; ghidra-allegrex's `AllegrexPcodeInjectLibrary` is not ported. The C++ reference cannot
+  do the injection (it is Java-side; `decomp_dbg` stops with "Missing dynamic inject"), so it
+  runs with a copy of `allegrex.cspec` without the `<callotherfixup>` elements, made at check
+  time, and parity on VFPU code is between the two engines, not with Java Ghidra. Claude's call
+  from evidence; the user may override.
+- 2026-11-26 (MIPS-4): the reference decompiler loads a PRX as a `<binaryimage>` file that
+  `ghidra-rs prx-xml` writes (the system's libbfd reads no MIPS ELF), and ghidra-rs's console
+  loads the same file. Claude's call from evidence; the user may override.
 
 ## Milestones
 
@@ -632,6 +722,22 @@ so large binaries and batch runs are much faster than Ghidra's Java pipeline.
 4. More processors (ARM/AArch64, MIPS, ...), batch mode, a persistent project DB.
    Will need the engine parts not ported yet: delay slots, `crossbuild`, `inst_next2` and
    flowref/flowdest.
+   Superseded (2026-11-26, branch `mips-m1`): delay slots are ported, and MIPS32 little-endian
+   has its own milestones (`docs/plans/mips-psp.md`; MIPS-1 done: a PSP PRX loaded and
+   relocated, disassembly and p-code identical to the C++ engine on SOCOM FTB's `.text`).
+   `crossbuild`, `inst_next2` and flowref/flowdest are still not ported.
+   MIPS-2 (2026-11-26, branch `mips-m2`): a PRX is decoded with ghidra-allegrex's Allegrex
+   spec; every word of SOCOM FTB's `.text` decodes, identical to the C++ engine.
+   MIPS-3 (2026-11-26, branch `mips-m3`): `analyze` takes a PRX; on SOCOM FTB 11,398 of Java's
+   11,399 functions, 11,384 with Java's body (the rest: switch tables, a pattern for now).
+   MIPS-5 (2026-11-26, branch `mips-m5`): the loader reads `sceModuleInfo` and the import and
+   export tables; `disasm` names the import stubs (PSPSDK's NID names, or library and NID).
+   Branch `mips-m5-hash`: one more name found by SHA-1 search; SOCOM FTB's 247 imports all named.
+   Branch `mips-m3-psp` (2026-11-26): `analyze` uses the PRX's exports (entry points) and
+   import stubs (named thunks); SOCOM FTB never uses `gp`.
+   MIPS-4, first step (2026-11-26, branch `mips-m4`): both decompilers run on the PRX with
+   `allegrex.cspec`; `print C` identical on 50 / 50 of a stratified sample and 497 / 500 of a
+   random one.
    In part on branch `worktree-agent-af1e2713bbdee8eab` (2026-11-17): the project store as one plain
    text file (`store.rs`: created and removed functions, fixed bodies, no-return flags, flow
    overrides, thunk marks, switch targets, laid over a fresh analysis by `analyze --store`) and
@@ -711,3 +817,17 @@ Open (asked 2026-11-17, with the project store):
   with only the exceptions stored.
 - Whether ExportBindings `--recover` and AuditRecoveredFunctions `--remove-empty` get ported
   (both fail by name now), and whether mercs2 switches its pipeline to the store.
+
+Open (asked 2026-11-26, with MIPS-1; details in `docs/plans/mips-psp.md`):
+
+- Where the Allegrex instructions come from (VFPU and the extra integer opcodes): the stock
+  `mips32le.sla` has none, and Ghidra ships no Allegrex spec. Superseded (2026-11-26): decided,
+  see Decided (ghidra-allegrex's spec, in `rust/processors/Allegrex`).
+- The load base of a PRX is fixed at 0x08804000 (Claude's call, see the plan): to confirm, or
+  to make an option.
+- Which MIPS analysis and calling convention the later milestones port (Ghidra's MIPS
+  analyzers, `mips32le.cspec` or a PSP one), and where the import names (NIDs) come from.
+  Superseded in part (2026-11-26): the analysis is decided (MIPS-3) and the import names are
+  decided (MIPS-5, PSPSDK's import files in `rust/psp-nids`), see Decided; the calling
+  convention is still open. Superseded (2026-11-26, MIPS-4): decided, `allegrex.cspec`, see
+  Decided.

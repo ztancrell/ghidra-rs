@@ -3,7 +3,29 @@
 A headless Rust reverse-engineering core that decodes machine code with Ghidra's compiled
 SLEIGH specs (`.sla`). Milestone 1: load an ELF/PE/Mach-O x86-64 binary, disassemble it and
 lift it to p-code. Milestone 2: function discovery on 32-bit x86 PE files, writing the same files
-as the mercs2 project's Ghidra scripts ExportFunctions.java and ExportGaps.java. See `../DESIGN.md` for the scope and plan.
+as the mercs2 project's Ghidra scripts ExportFunctions.java and ExportGaps.java. MIPS-1 (2026-11-26):
+`disasm` also takes little-endian MIPS32, and a PSP PRX with its relocations applied (see "MIPS32
+and the PSP (MIPS-1)"). MIPS-2 (2026-11-26): a PSP PRX is decoded as Allegrex, with the VFPU
+("Allegrex (MIPS-2)"). MIPS-3 (2026-11-26): `analyze` takes a PSP PRX ("Function discovery on
+MIPS (MIPS-3)"); it uses the PRX's exports and import stubs ("The module tables in `analyze`").
+See `../DESIGN.md` for the scope and plan.
+
+## Status (2026-11-27): on hold
+
+Work is paused: the MacBook that runs all builds and checks is not charging. Progress by
+milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
+
+| Milestone | State | Measured |
+|-----------|-------|----------|
+| 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
+| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-11-25): 413 / 499 (82.8%) with Java's function list, 243 / 499 (48.7%) with plain discovery |
+| 3. Decompiler | most stages ported | M500 with Java's facts on master: 489 / 499 (98.0%), 0 silent; branch `m3-rest` 493 / 499, not merged |
+| 4. More processors, project DB | in part | MIPS-1, -2, -5 done; MIPS-3 11,398 / 11,399 of Java's functions (switch tables by pattern); MIPS-4 first step 497 / 500 (99.4%) `print C` identical; ARM/AArch64 not started; project store in part |
+
+There is no single overall percentage: two of four milestones are done, and the open work
+in 3 and 4 is not sized. Waiting when work resumes: the `m3-rest` full check pass (rerun
+from the start, merge if equal to the baseline), and the user's confirmation of the MIPS
+calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
 
 ## Layout
 
@@ -27,7 +49,20 @@ as the mercs2 project's Ghidra scripts ExportFunctions.java and ExportGaps.java.
   ExportLibraryEvidence, ExportBindings, ExportAbiCandidates) as `ghidra-rs export` commands
   (see "The read-only scripts"); `ghidra-rs/tests/exports.rs` runs them on a hand-made image.
 - `ghidra-rs/src/main.rs`: the `ghidra-rs` CLI (binary loading via the `object` crate).
-- `ghidra-rs/tests/decode.rs`: decodes a fixed byte sequence and checks text and p-code.
+- `ghidra-rs/src/psp.rs`: the PSP PRX loader: segments, the PSP relocation sections, the
+  count of every relocation by type ("MIPS32 and the PSP (MIPS-1)"); `sceModuleInfo`, the
+  import stub table, the export table and the NID names ("PSP module info, imports and NID
+  names (MIPS-5)").
+- `ghidra-rs/tests/psp.rs`: the PSP relocation rules, and the module tables, on hand-made
+  images.
+- `tools/mips-ref.sh`: the MIPS-3 check: Java's auto-analysis of a PRX (through `ghidra-rs
+  prx-elf` and ghidra-allegrex in a throwaway settings directory) against `analyze --purges`
+  ("Function discovery on MIPS (MIPS-3)").
+- `tools/mips-decomp.sh`: the MIPS-4 check: the decompiler on a PRX against `decomp_dbg`
+  (through `ghidra-rs prx-xml`), on `tools/corpus/socom50.txt` or another list ("The
+  decompiler on MIPS (MIPS-4)").
+- `ghidra-rs/tests/decode.rs`: decodes a fixed byte sequence and checks text and p-code; a
+  MIPS32 `jal` with its delay slot; an Allegrex VFPU `vdot.t` and integer `max`.
 - `ghidra-rs/src/abi.rs`: port of CheckAbiCallers.java: per-byte register liveness walks
   over p-code register reads and writes.
 - `ghidra-rs/tests/analysis.rs`: function discovery and both CSV writers on a fixed 32-bit blob;
@@ -57,7 +92,14 @@ as the mercs2 project's Ghidra scripts ExportFunctions.java and ExportGaps.java.
   GNU demangler"); `tools/gnu-syms.sh` and `tools/ghidra/GnuParseDump.java` check them.
 - `ghidra-rs/tests/abi.rs`: register reads and writes (sub-registers as base-register bytes)
   of a few fixed instructions.
-- `build-sla.sh`: builds Ghidra's SLEIGH compiler and compiles `x86-64.sla` and `x86.sla`.
+- `build-sla.sh`: builds Ghidra's SLEIGH compiler and compiles `x86-64.sla`, `x86.sla`,
+  MIPS's `mips32le.sla` and the PSP's `allegrex.sla`.
+- `processors/Allegrex/`: the Allegrex (PSP) SLEIGH spec of ghidra-allegrex, copied unmodified
+  (`data/languages`), with its `LICENSE` (Apache 2.0) and a `NOTICE` naming the source commit
+  ("Allegrex (MIPS-2)").
+- `psp-nids/`: PSP NID names extracted from PSPSDK (`pspsdk-nids.txt`), with its `LICENSE`
+  (BSD) and a `NOTICE` naming the source commit and the extraction ("PSP module info, imports
+  and NID names (MIPS-5)").
 - `tools/sleigh_ref.cc`: a reference disassembler on Ghidra's C++ engine, printing in the
   same format, used to verify the Rust port.
 - `ghidra-rs/src/console.rs`: the milestone 3 harness: the decompiler prelude, the Rust side of
@@ -116,7 +158,7 @@ Needs Rust (stable), and g++, make and zlib headers for the SLEIGH compiler.
 
 ```sh
 cd rust
-./build-sla.sh             # once, and again whenever the x86 .slaspec/.sinc files change
+./build-sla.sh             # once, and again whenever the x86, MIPS or Allegrex .slaspec/.sinc files change
 cargo build --release
 cargo test --release
 ```
@@ -125,15 +167,17 @@ cargo test --release
 
 `build-sla.sh` copies the C++ sources from `Ghidra/Features/Decompiler/src/decompile/cpp`
 into `rust/target/sleigh-build`, builds the `sleigh_opt` target there (using the checked-in
-bison/flex outputs, so the upstream tree is not touched) and runs, for `x86-64` and `x86`:
+bison/flex outputs, so the upstream tree is not touched) and runs, for `x86-64`, `x86`,
+`mips32le` (in `Ghidra/Processors/MIPS/data/languages`; 166 KB) and `allegrex` (in
+`rust/processors/Allegrex/data/languages`; 68 KB):
 
 ```sh
 sleigh_opt Ghidra/Processors/x86/data/languages/x86-64.slaspec \
            Ghidra/Processors/x86/data/languages/x86-64.sla
 ```
 
-The output (about 500 KB each) lands where Ghidra itself keeps it. Upstream gitignores `*.sla`,
-so it is not committed. The file is `"sla"`, a version byte (4), then a zlib stream holding
+The output (about 500 KB each for x86) lands next to its `.slaspec`, where Ghidra itself keeps
+it. Upstream gitignores `*.sla`, so it is not committed. The file is `"sla"`, a version byte (4), then a zlib stream holding
 Ghidra's "packed" element/attribute encoding (`slaformat.cc`, `PackedDecode` in
 `marshal.cc`).
 
@@ -142,13 +186,24 @@ Ghidra's "packed" element/attribute encoding (`slaformat.cc`, `PackedDecode` in
 variable. The context defaults (`addrsize`, `opsize`, ...) come from the `<context_set>` of the
 `.pspec` with the same name next to the `.sla`. A language whose `.pspec` has another name (the
 16-bit x86 languages on `x86.sla`) is loaded with `Sleigh::load_with_pspec`; no command line
-option selects one yet.
+option selects one yet. A little-endian MIPS binary gets `mips32le.sla` with `mips32.pspec`
+(the language `MIPS:LE:32:default` of `mips.ldefs`), unless it is a PSP PRX: that gets
+`allegrex.sla` with `allegrex.pspec` ("Allegrex (MIPS-2)"). With `--sla` or `GHIDRA_RS_SLA` a
+MIPS file gets the `.pspec` named after the given `.sla` when there is one, `mips32.pspec` next
+to it otherwise.
 
 ## Usage
 
 ```sh
-ghidra-rs disasm <binary> [--func <symbol>|--addr <hex>] [--count N] [--pcode] [--sla <file>]
+ghidra-rs disasm <binary|psp-prx> [--func <symbol>|--addr <hex>] [--count N] [--pcode] [--sla <file>]
 ```
+
+The binary is an ELF, PE or Mach-O file for x86-64 or 32-bit x86, a little-endian MIPS32 ELF,
+or a PSP PRX (loaded at 0x08804000 with its relocations applied; addresses are loaded
+addresses, a line on stderr counts the relocations, and `--func` is refused). For a PRX a
+second line on stderr describes the module, a `<name>:` line precedes each import stub and
+exported function, and a `j` or `jal` to one ends in `  ; <name>` ("PSP module info, imports
+and NID names (MIPS-5)"). No other file gets names in `disasm`.
 
 - `--func`: start at a symbol (static, dynamic or PE export; a leading `_` is optional for
   Mach-O) and, if the symbol has a size, stop at its end.
@@ -159,7 +214,8 @@ ghidra-rs disasm <binary> [--func <symbol>|--addr <hex>] [--count N] [--pcode] [
 - `--pcode`: print the p-code ops under each instruction.
 
 Output is `address  bytes  MNEMONIC operands` in Ghidra's spelling. Bytes Ghidra's spec
-cannot decode print as `(bad: ...)`, and the sweep moves on one byte.
+cannot decode print as `(bad: ...)`, and the sweep moves on one byte (on MIPS: the whole
+4-byte word).
 
 ```
 $ ghidra-rs disasm /usr/bin/ls --count 2 --pcode
@@ -175,7 +231,7 @@ Varnodes print as a register name when one matches exactly, `0x5:4` for constant
 ## Analysis (Milestone 2): the mercs2 Ghidra scripts
 
 ```sh
-ghidra-rs analyze <pe32|elf64> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
+ghidra-rs analyze <pe32|elf64|psp-prx> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
                          [--decomp-prelude <out>] [--facts <out> [--protos <file>]] [--seeds <csv> | --functions-from <csv>]... [--store <file>] [--sla <file>]
 ```
 
@@ -3047,7 +3103,7 @@ Review fixes (same branch):
   reader now refuses loudly.
 - The callee-pop test wraps `size - 1` as the C++ `int`.
 - Local and parameter ranges are the defaults (`ProtoModel::decode` already refuses
-  `<localrange>` and `<paramrange>`); without a model the alias boundary is `deriveBoundaries`'
+  `<localrange>` and `<paramrange>`; Superseded, MIPS-4: `<localrange>` is read); without a model the alias boundary is `deriveBoundaries`'
   0x1000000 and a stack trial fails loudly (`getLocalRange` needs the model).
 - Open: the C++ wraps an error inside `ActionActiveParam` as "Error processing <name> called at
   <seq>: ..."; ghidra-rs prints the inner message, so such an error differs in text (it is loud
@@ -3789,6 +3845,7 @@ Fails loudly, on a spec with a segment op:
 - `setcasts` and `print C` on a `SEGMENTOP` (as before).
 - A `jumpassist` table whose op no longer matches on the function (the C++ goes on to
   `JumpBasic` with the saved model); `funcptr_align` is taken as 0.
+  Superseded (MIPS-4): `<funcptr>` is read and both kinds of table mask their targets by it.
 
 So a 16-bit x86 function decompiles up to the first of these (with the default groups: type
 recovery), and no further. No console command selects a 16-bit language or loads a raw image;
@@ -3850,7 +3907,8 @@ Ported on the branch:
   fails loudly earlier).
 - Rules: `pullsub_indirect`, `conditionalmove`, `orpredicate`, `threewaycomp`; `transformcpool`
   fails on a CPOOLREF (the constant pool is not ported); `funcptrencoding` has nothing to do
-  while no spec declares `<funcptr>` (cspec.rs refuses it). `CloneBlockOps::cloneExpression`
+  while no spec declares `<funcptr>` (cspec.rs refuses it; Superseded, MIPS-4: cspec.rs reads
+  it and the rule is ported, "The decompiler on MIPS (MIPS-4)"). `CloneBlockOps::cloneExpression`
   (`returnsplit.rs`) for `conditionalmove`.
 - `ActionParamDouble`: a stack trial that is a PIECE is split in two (`checkInputSplit`,
   `ParamActive::splitTrial`).
@@ -3906,7 +3964,8 @@ is not ported), an open hint outside the local ranges and the parameter range
 above `max_basetype_size`, a RETURN of a stack varnode (`checkUnaliasedReturn`),
 `annotateRawStackPtr` once type recovery has started. (Superseded, see "Local symbols" below:
 of these only a locked prototype with parameters is left, and the action runs
-in the `decompile` root.) The action of the `decompile` root
+in the `decompile` root. Superseded (2026-11-24, branch `dwarf-params`): only one with a
+parameter on the stack or in a join is left, see "Round 2: locked parameters as symbols".) The action of the `decompile` root
 stays unported (`restructure_varnode` fails there as before), and `r1-options.sh` keeps
 `aliasupdate` off in the function itself: there the rule fails on the INDIRECTs of an indexed
 stack STORE. Without an options file the rule is on in the `decompile` root too:
@@ -6508,6 +6567,9 @@ and arrays appear by name), one per function whose signature the import set, sor
   the constant operations of `DWARFExpressionEvaluator` that member offsets and bounds use.
   Raw parsing is its own code, not `gimli` (as asked); attributes are decoded on demand from
   the section bytes.
+- `dwarf/expr.rs` (2026-11-24, branch `dwarf-params`): location expressions, read, printed and
+  evaluated as the importer does for parameters and local variables; `.debug_loc` lists are in
+  `dwarf/read.rs`. See "DWARF parameter storage and local variables".
 - `dwarf/dtm.rs`: the data-type model the importer drives: built-ins with x86-64 GCC's data
   organization (sizes, the size-alignment map), pointers, arrays, typedefs, non-packed
   structures (`StructureDataType.replace`, `insertAtOffset`, `insertBitFieldAt` with its
@@ -7451,6 +7513,8 @@ what Java has (each with the reason in `dwarf::Func::storage`'s error):
 - a parameter, or a variable below the function, with a `DW_AT_location`: Java may read a
   storage from it (STORAGE commit mode and custom storage, a `<name>_local` parameter spill, a
   local variable of the function). Location expressions and lists are not evaluated;
+  Superseded (2026-11-24, branch `dwarf-params`): they are evaluated, see "DWARF parameter
+  storage and local variables";
 - no `this` and a parameter or a namespace: Java has the default model's name locked
   (`__stdcall`) on most of these and `unknown` on others. The setter is likely Java's Call
   Convention ID analyzer ("Archive prototypes applied" above), which decompiles the function;
@@ -7511,6 +7575,11 @@ entry looked up in `.debug_loc` (unit base `DW_AT_low_pc`, as DWARFLocationList.
 count fell to 9,283 and 21 of the locals were still silent, so that reading does not match
 Java's and was dropped. Open: port DWARFVariable.readStorage with DWARFExpressionEvaluator
 (which lists give a storage at the entry), and Call Convention ID on DWARF functions.
+Superseded (2026-11-24, branch `dwarf-params`): readStorage and the evaluator are ported. The
+`.debug_loc` reading above was right; what it missed is that Java's evaluator cannot read a
+register's value (`DW_OP_reg<n>` and `DW_OP_breg<n>` throw, RBP excepted), so a parameter in a
+register has no storage and the function is FORMAL. See "DWARF parameter storage and local
+variables". Call Convention ID stays open.
 
 mercs2 with Java's facts against Java's C (`ghidra-diff.sh m500`, MacBook, the desktop's
 12.3 facts and captured C): identical 488 -> 489 of 499, loud 11 -> 10, silent 0 -> 0. A
@@ -7584,7 +7653,9 @@ one `underived-function` line per function on stderr, `factsout::export`):
 | the demangler's signature on a DWARF function (one with a `def` too) | 2 |
 
 The location guard is checked first in `dwarf::Func::storage`, so the guards behind it on those
-3,997 are not counted. `--facts` on the MacBook: 215 s for the writer, 7.10 GB maximum RSS.
+3,997 are not counted. Superseded (2026-11-24, branch `dwarf-params`): the location guard and
+the `Unresolved local var` guard are gone; the current reasons are in "DWARF parameter storage
+and local variables". `--facts` on the MacBook: 215 s for the writer, 7.10 GB maximum RSS.
 
 Checks (desktop): `cargo test --release` 211 passed (master 210; the new one is
 `gccexcept::tests::one_call_site`); `cargo fmt --check` and `cargo clippy --release
@@ -7593,6 +7664,1231 @@ PE path has no exception tables); `CORPORA=m8 tools/bars.sh` 57 of 57 lines equa
 `baselines/master-3e44b31ec6.summary`. Not run: the other 76 checks of that baseline (M500,
 switch, simple, r5d-adc) and `elf64-decomp.sh` (neither the prelude nor the decompiler
 changed), the loader on a Hatred function.
+
+#### DWARF parameter storage and local variables (branch `dwarf-params`, 2026-11-24)
+
+What the DWARF importer (Java 12.3) reads from `DW_AT_location`, ported:
+- `dwarf/expr.rs`: `DWARFExpression.read` and `toString(cu)` (DWARFExpression.java:59-80,
+  169-208; the opcodes and operand types of DWARFExpressionOpCode.java:29-195) and
+  `DWARFExpressionEvaluator.evaluate` (DWARFExpressionEvaluator.java:352-687) with the value
+  reader the importer sets (`withStaticStackRegisterValues(null, -8)`, x86-64.dwarf's
+  `stack_frame` RBP at -8 and `call_frame_cfa` 8). A register's value is not known to it:
+  `DW_OP_reg<n>` and `DW_OP_breg<n>` of any register but RBP fail with a value exception, and
+  `DW_OP_fbreg` falls through into `DW_OP_dup` (no `break`), as in Java.
+- `read.rs`: `.debug_loc` lists (DWARFLocationList.readV4, the unit's `DW_AT_low_pc` as base).
+- `dwarf/mod.rs`: the frame base at the entry (DWARFFunction.java:97-119), readParamStorage,
+  readLocalVariableStorage and readStorage (DWARFVariable.java:258-375: the location holding the
+  DWARF entry, `lexicalOffset` from the function's address, the terminal `DW_OP_deref` of a
+  local), processFuncChildren with its lexical blocks and inlined subroutines
+  (DWARFFunctionImporter.java:330-383), ParamSpillDWARFFunctionFixup (a parameter on the stack
+  below 0 becomes a local `<name>_local` and loses its storage) and
+  StorageVerificationDWARFFunctionFixup (STORAGE only when every parameter has a storage valid
+  at the entry; no parameter, or one without storage, is FORMAL).
+- the `Unresolved local var: <type> <name>@[<expression or ???>]` PRE comments of a local
+  without storage, at the start of its block (DWARFUtil.appendComment: a comment the code unit
+  has is not added again; AppendCommentCmd joins with a newline). `factsout` puts them before
+  the exception analyzer's comments (`gccexcept::comments` merges into them), at the start of
+  the instruction holding the address, as the POST comments.
+
+So a function whose parameters are in registers (on Hatred nearly all) is FORMAL, and its
+prototype is the calling convention's, which the facts already wrote. Still `underived ...
+function`, with the reason: a parameter or local whose location is not ported (DWARF 5 lists,
+`DW_OP_addrx`, a frame base not ported), a zero-length parameter (usesZeroLengthComponent;
+cpp3-clang's `_Scanner` with a `std::locale` not yet defined has no locked prototype in Java at
+all, not traced), STORAGE mode (custom storage), a local with a storage (commitLocalVariable,
+a `_local` spill included; a static local goes to the globals and does not count). A comment
+whose type has a `.conflict` twin, or whose location is not ported, makes the comments of the
+body it falls in `underived`. A data type with a `.conflict` twin in a prototype is now
+`underived` too (Hatred's FT_Face of 0x1cbd140 was `FT_Face.conflict` in Java). The plate
+comment is no longer `underived` for a variable or label below the function.
+
+`decomp/facts.rs`: `Architecture::createUnknownModel` for any model name of the facts the cspec
+lacks (x86-64-gcc.cspec has no `__thiscall`, which the DWARF import sets): a copy of the default
+model, compatible with it, its name printed in the declaration as the C++ does. Before, `load
+facts` failed on every such function. Not changed: the printer prints `unknown` in a
+declaration too, where the C++ does not (setPrintInDecl(false)); not seen in a check.
+
+Measured against Java 12.3 (`tools/facts-diff.sh`, master 14ba1171b8 -> branch, equal /
+different / missing / extra; MacBook, which matched the desktop before):
+
+| | record | master | branch |
+|---|---|---|---|
+| Hatred | func | 9,595 / 170,824 / 14 / 2 | 110,178 / 70,241 / 14 / 2 (of 180,433) |
+| | comments | 57,971 / 0 / 90,982 / 0 | 91,724 / 96 / 57,133 / 1 |
+| | type | 1,282 / 3 / 37,108 / 4 | 27,748 / 204 / 10,441 / 4 |
+| | `underived` records | 284,136 | 150,886 |
+| | func different or missing, not `underived` (silent) | 133 | 284 |
+| | comments different or missing, silent | 3 | 99 |
+| small corpus (14) | func | 352 / 707 / 53 / 0 | 583 / 476 / 53 / 0 (of 1,112) |
+| | comments | 292 / 2 / 352 / 0 | 524 / 6 / 116 / 0 |
+| | type | 67 / 0 / 1,040 / 0 | 650 / 30 / 427 / 9 |
+| | `underived` records | 1,321 | 873 |
+
+Every other row (data, label, ns) is unchanged. The new silent records are not prototypes:
+148 of the 151 new silent Hatred `func` records differ only in the stack locals of the
+analysis (`local_<n>` sizes, cat -1), which the DWARF guard hid before; 3 (0x1a615a0,
+0x1a616c0, 0x1a61760) have `this` as `TAsyncRunnable<void> *` where Java has
+`TAsyncRunnable<int> *` (not traced). Of the 96 different comments, 80 have a type that is
+`<name>.conflict` in Java and plain here (the import makes no `.conflict` twin there, so the
+guard above does not see it), 16 a comment at another block address or a body that differs
+(not traced). On the small corpus the 4 new different comments are bodies that differ (as
+0x106f30 and 0x104816 before: 0x1012b0 of cpp2-clang, 0x11a720 of cpp3-clang, whose body
+here stops at 0x11a791, 0x107b10 of cpp3-gcc's POST comment); the 30 different and 9 extra
+`type` records were not looked at.
+
+Hatred's game module (the 4,024 functions of `hatred-decomp`'s `funcs.tsv`): `underived ...
+function` 4,022 -> 796, so 3,228 have a derived `func` record (all 19 of `AHatredDoor` equal to
+Java's: `this` in RDI, `float DeltaSeconds` in XMM0 for `Tick`); different `func` records 4,022
+-> 605, of which 3 silent (0x16ee820, 0x16f5cd0, 0x1760b00: stack locals only); `underived ...
+comments` 2,450 -> 1,190, none silent. The reasons left (`GHIDRA_RS_UNDERIVED_DEBUG=1`):
+
+| reasons | functions |
+|---|---|
+| one jump to another function, with the archive definition of what it jumps to | 140 |
+| the calling convention of a function without `this` (parameters or a namespace) | 116 (+6 with an archive definition) |
+| a data type that is not written | 27 |
+| a call of a function with a variable argument list (FormatStringAnalyzer) | 27 |
+| a demangled `_ZThn` thunk name that is no function | 11 |
+| the demangler's signature on a DWARF function | 3 |
+| a data type with a `.conflict` twin (`FDataType`) | 2 |
+| others, one reason each | the rest of the 796 |
+
+`load facts` with the branch's facts, one console per function (`decompile`, `print C`), on a
+sample of 60 game functions (the 19 of `AHatredDoor` and 41 at random): none decompiles. Before,
+all 19 door functions failed on their own `underived` record; now: a called function's record
+is `underived` (24; for `Tick` 0x195a500), `restructure_varnode: a locked prototype with
+parameters` not ported (16), the function's comments `underived` (5), a `type` record missing
+for an id the prototype names (5: the `int32` typedef 0xd000000000000021 points at an
+`int32` 0xd00000000000001f the facts do not write), a locked float return value needing an
+extension (2), `isPrimitiveWhole` of a struct (1), a `join` storage (1). The full 4,024 were
+not run.
+
+`--facts` on Hatred (MacBook): 411 s, 7.83 GB maximum RSS (master: 396 s, 5.59 GB in the same
+run, the two in parallel).
+
+Checks (desktop): `cargo test --release` 212 passed (master 211; the new one is
+`dwarf::expr::tests::locations`); `cargo fmt --check` and `cargo clippy --release --all-targets
+-- -D warnings` clean; mercs2's PE facts byte-identical to master's (`cmp`); `CORPORA=m8
+tools/bars.sh` 57 of 57 lines equal to `baselines/master-3e44b31ec6.summary`, silent 0 (run
+before the `createUnknownModel` change, which only the facts path reads). Of the other 76
+checks, 5 of M500 ran (equal to the baseline); the run was stopped (about 5 minutes a check).
+Not run: `elf64-decomp.sh`, the 4,024 game functions in the console (60 sampled), Java's C
+against the branch's (`ghidra-diff.sh`).
+
+#### Round 2: locked parameters as symbols, precise `underived` marks (branch `dwarf-params`, 2026-11-24)
+
+What changed for `load facts` (the C++ references are `Ghidra/Features/Decompiler/src/decompile/cpp/`):
+- A locked prototype's parameters are symbols of the local scope, as `ProtoStoreSymbol::setInput`
+  makes them (fspec.cc:3143-3179): category 0 at their index, type-locked, name-locked as the
+  record says, valid everywhere where the scope owns the storage and else at the restricted use
+  point before the entry, then `FuncProto::updateThisPointer` (fspec.cc:3567-3579)
+  (`locked::param_symbols`, at `ActionPrototypeTypes`). So `ActionNameVars` links the input
+  varnodes to them (the guard there is gone) and `ScopeLocal::restructureVarnode`
+  (varmap.cc:1389-1418) runs for a locked prototype whose parameters are all in registers:
+  such a symbol is in no stack range, so `gatherSymbols` (varmap.cc:1170-1186) and
+  `fakeInputSymbols` (varmap.cc:1527-1580) see nothing of it. A parameter on the stack or in a
+  join still fails there (`a locked prototype with a parameter on the stack or in a join`).
+  Superseded: "a locked prototype with parameters" in "Local symbols" and in `mapstate.rs`.
+- `print C` declares a locked prototype (`PrintC::emitPrototypeOutput`, `emitPrototypeInputs`
+  with `...`, printc.cc:2303-2336) and leaves out the model name `unknown`
+  (`Architecture::createUnknownModel`, architecture.cc:1160-1168). Superseded: "Not changed: the
+  printer prints `unknown` in a declaration too" above.
+- A `join` storage in a record (`piece<n>="space:offset:size"`) is read; a locked join parameter
+  of a call still fails later (`a locked join parameter of a call`).
+
+What changed in `analyze --facts`:
+- Two more `underived` words, which only the function's own decompile reads (`Facts::function`
+  with `own`): `locals` (the DWARF import's committed locals, `commitLocalVariable`; and the stack
+  variables below) and `overrides` (a call of a function with a variable argument list,
+  FormatStringAnalyzer). Before, both made the whole `function` record `underived`, so every
+  caller of such a function failed too. A caller reads only the prototype.
+- A non-core built-in type under a typedef (Hatred's `int32` -> `sdword`) is written in full, as
+  Java does (`<type name="sdword" metatype="int" size="4">`); before, its record was missing and
+  `load facts` failed on `no data-type with id 0xd00000000000001f`. A record that refers to a
+  record that is not written, directly or not, now makes every prototype naming it `underived`
+  (`bad_types`); before, only the first function to reach it was.
+- New precise marks for the silent groups of round 1: the stack variables of a function whose
+  variables change with the stack references a jump-table case's walk makes past code already
+  walked (`locals`; Java's walk of 0x16ee820 makes none there, VarnodeContext.flowStart not
+  traced; ELF only: on mercs2 3 of the 9 such functions have Java's variables, so it is not
+  Java's rule); a method whose `this` points to a class of another name (`TAsyncRunnable<int>::Run`
+  with `TAsyncRunnable<void> *`); a typedef of a pointer to a structure (FreeType's `FT_Module`,
+  `FT_Face`: Java has a `.conflict` twin the import does not make) in a prototype's own types,
+  a plate or an `Unresolved local var` comment; a local of a subroutine inlined more than once in
+  the function (Java's comment is at another instance, 0x1af9650).
+
+Measured against Java 12.3 (`tools/facts-diff.sh`, MacBook; master 14ba1171b8, round 1
+9d417db2f3, this round; equal / different / missing / extra; silent: different or missing with
+no `underived` record covering it, `function`, `locals` or `overrides` for `func`):
+
+| | record | master | round 1 | round 2 |
+|---|---|---|---|---|
+| Hatred | func | 9,595 / 170,824 / 14 / 2 | 110,178 / 70,241 / 14 / 2 | 109,800 / 70,619 / 14 / 2 |
+| | comments | 57,971 / 0 / 90,982 / 0 | 91,724 / 96 / 57,133 / 1 | 84,469 / 4 / 64,480 / 1 |
+| | type | 1,282 / 3 / 37,108 / 4 | 27,748 / 204 / 10,441 / 4 | 28,083 / 211 / 10,099 / 4 |
+| | `underived` records | 284,136 | 150,886 | 176,867 |
+| | silent func | 133 | 284 (151 new) | 227 (94 new) |
+| | silent comments | 3 | 99 (96 new) | 7 (4 new) |
+| small corpus (14) | func | 352 / 707 / 53 / 0 | 583 / 476 / 53 / 0 | 583 / 476 / 53 / 0 |
+| | comments | 292 / 2 / 352 / 0 | 524 / 6 / 116 / 0 | 443 / 4 / 199 / 0 |
+| | type | 67 / 0 / 1,040 / 0 | 650 / 30 / 427 / 9 | 703 / 30 / 374 / 9 |
+| | `underived` records | 1,321 | 873 | 960 |
+| | new silent (func, comments) | | 1, 4 | 1, 2 |
+
+Not reached: no new silent record. Left: 94 Hatred `func` records that differ from Java's only in
+the stack variables of the analysis (`local_*`: variables only one side has, or of another
+size; several patterns, none traced; the DWARF guard hid them on master), 4 Hatred comments
+records (0x1b25cd0, 0x2cbc6c0: a comment one side has; 0x2c15350, 0x2c158b0: other locals in
+the comment), and on the small corpus cpp3-gcc's 0x110820 (stack variables and a comment) and
+cpp3-clang's 0x11a720 (a comment). The comments marks cost equal records: 91,724 -> 84,469
+equal comments on Hatred. Hatred's game module: `underived ... function` 796 -> 2,958, of which
+2,215 for `a data type that is not written`: the prototype names a record that refers, directly
+or not, to one that is not written (`bad_types`). In round 1 those records were written as
+derived and failed at load (`no data-type with id`); which unwritten types are behind them was
+not traced.
+`--facts` on Hatred (MacBook): 889 s, 4.18 GB maximum RSS, in parallel with a `load facts` run.
+
+Checks (desktop): `cargo test --release` 212 passed; `cargo fmt --check` and `cargo clippy
+--release --all-targets -- -D warnings` clean; mercs2's PE facts byte-identical to master's
+(`cmp`); `CORPORA=m8 tools/bars.sh` 57 of 57 lines equal to `baselines/master-3e44b31ec6.summary`.
+The full `tools/bars.sh` (133 checks, all corpora) was started under `heavy-run` with the
+branch's binary (`rust/target/dp2/bars-full/summary.out`); its first 74 lines are equal to the
+baseline, the rest had not finished when this was written. The 4,024 game functions with
+`load facts` and Java's C of 20 of them were running on the MacBook, not measured here.
+
+#### Round 3: getStackOpIndex, PIC switch misses loud (branch `dwarf-params`, 2026-11-24)
+
+- `factsout::stack_op_index` ports NewFunctionStackAnalysisCmd.getStackOpIndex
+  (NewFunctionStackAnalysisCmd.java:548-590): a LOAD or STORE through a stack address makes a
+  reference only on the first operand whose objects (`Instruction.getOpObjects`, the Function ID
+  port of `sleigh::fid_parts`) add up to the address, a register counting only where it held a
+  stack address when the LOAD or STORE ran (`Fold::stack_regs`), a scalar signed; and the POP
+  `*BP` exception. An operand that has a stack reference already adds to the variable at that
+  reference's offset (defineFuncVariable). Superseded: the ponytail "an operand names the
+  address is not the slot a PUSH, POP or CALL uses itself" of `Exporter::locals`. Hatred's
+  0x199b200 (`MOV [RBX + RAX*4],0` with RAX -1) no longer makes `local_83c`.
+- A function holding a PIC switch jump whose table the pattern did not find
+  (`pic_switch_misses`; Java recovers it with DecompilerSwitchAnalyzer) has `underived ...
+  locals` and `underived ... comments`: its body, so its stack variables and the blocks its
+  comments fall in, are not known (cpp3-gcc 0x110820; cpp3-clang 0x11a720, whose computed jump is not counted a miss, stays silent).
+- `GHIDRA_RS_UNDERIVED_DEBUG` names the record not written behind "a data type that is not
+  written". On Hatred (all functions): 17,471 such reasons are `the data type name <x>` (a type
+  with a `.conflict` twin, which the import does not name in Java's order), 21 `the built-in data
+  type float4`, 12 `a bit field in a union`. So the 2,215 game prototypes of round 2 are, by
+  that count, mostly the `.conflict` naming (DataTypeManagerDB.resolve order), not a small port.
+
+Measured against Java 12.3 (`tools/facts-diff.sh`, MacBook; master 14ba1171b8 again, round 2
+61b2a3a1a7 again, this round; silent: different or missing with no covering `underived`):
+
+| | record | master | round 2 | round 3 |
+|---|---|---|---|---|
+| Hatred | func equal | 9,595 | 109,800 | 109,931 |
+| | comments equal | 57,971 | 84,469 | 84,468 |
+| | silent func | 133 | 227 (94 new) | 121 (59 new) |
+| | silent comments | 3 | 7 (4 new) | 7 (4 new) |
+| mercs2 (PE, Java's `ref123/mercs2.facts`) | func equal | 22,892 | not run | 23,191 |
+| | silent func | 21,921 | not run | 21,622 (15 new) |
+
+Not reached: no new silent record, and mercs2's PE facts are no longer byte-identical to
+master's (446 `func` records change: 299 more equal to Java, 15 newly different). The 15 are
+`local_<n>` of 4 bytes where Java has 1 (an LEA's): after a `_chkstk` call (0x1b10260) the walk's
+ESP is not Java's, and a PUSH of the LEA's register lands on that address. Of the 59 new silent
+Hatred `func` records, 54 were among round 2's 94 (stack variables larger than Java's, as
+`local_9d8` 40 bytes where Java has 32; or only one side has them); not traced. The 4 comments:
+0x1b25cd0 and 0x2cbc6c0 have a body other than Java's (older cause); 0x2c15350 and 0x2c158b0
+write `Unresolved local var: ... NumFrames` at 0x2c153fd (a lexical block of an inlined
+subroutine, location lists not covering the entry) where Java writes none; why was not traced.
+Checks (desktop, before the user's rule of 2026-11-24 that all compute runs on the MacBook):
+`cargo test --release` 212 passed and `cargo clippy --release --all-targets -- -D warnings` clean
+before the new test `stack_op_index_adds_up_registers_and_scalars`, which passes alone; `cargo fmt
+--check` clean. Small corpus (MacBook): silent 56 -> 57 against master, the new one cpp3-clang
+0x11a720's comments (cpp3-gcc 0x110820 is loud now). Not run on this round: `CORPORA=m8
+tools/bars.sh`, the full bars, `elf64-decomp.sh`.
+
+#### Round 4: call fixups in the stack walk (branch `dwarf-params`, 2026-11-24)
+
+- The stack analysis's walk runs a function's call fixup in place of a direct call to it, as
+  SymbolicPropogator does (`checkForCallFixup`, `injectPcode`): the fixup's p-code from the
+  compiler spec (`decomp::callfixup_pcode`, the decompiler's snippet compiler) replaces the
+  CALL op, and the call has none of its side effects. `__chkstk` / `__alloca_probe` run
+  `ESP = ESP + 4 - EAX`, so the stack pointer after the call is the entry's minus the frame
+  size in EAX. `factsout::call_fixups` gives the walk the fixup of each function by its name
+  (CallFixupAnalyzer.getCallFixupNameForFunction: without a `libID_conflict_` prefix, else
+  with `_` or `__` before it); the facts' `<inject>` uses the same rule. Only the facts' walks
+  run fixups (`Analysis::swap_call_fixups`, as the call purges); the analysis's own constant
+  propagation does not, and a call through a pointer runs none.
+- A PIC switch `MOVSXD r,[base + index*4]` with a base of RBP or R13 (encoded with a zero 8-bit
+  displacement) is the pattern's form too, so its table is found or the jump is counted a miss
+  (cpp3-clang 0x11a7e2).
+
+Measured on the MacBook, master b0738cc3a7 (code as 14ba1171b8) and this round, each built and
+run the same way: Hatred and the small corpus with `tools/facts-diff.sh` against Java 12.3;
+mercs2 with `analyze --facts` (Function ID databases in `GHIDRA_RS_FID`, no `--protos`) and
+`tools/facts-diff.sh` against `ref123/mercs2.facts`. Round 3's mercs2 numbers ran without the
+Function ID databases (`function id: 0 functions named`), so `__chkstk` had no name and no
+fixup there; Superseded: its 22,892 / 23,191 and "15 newly different" as the measure.
+
+| | record | master | round 4 |
+|---|---|---|---|
+| Hatred | func equal | 9,595 | 109,932 |
+| | silent func | 133 | 118 (59 new) |
+| | silent comments | 3 | 7 (4 new) |
+| small corpus | silent | 56 | 56 (0 new) |
+| mercs2 (PE) | func equal | 23,543 | 24,072 |
+| | records equal on master, not on round 4 | - | 3 `label` |
+
+The 15 `_chkstk` records of round 3 equal Java's (0x1b10260 and the rest), and no `func`
+record equal on master differs. Not reached: 3 `label` records equal on master differ: extra
+`LAB_023c59d9` and `LAB_023c59db` (the return address of a `__chkstk` call at 0x23c59d4) and
+missing `LAB_01f3cb1f` (the return address of a call at 0x1f3cb1a); not traced. The 59 new
+silent Hatred `func` records and the 4 comments are round 3's (same addresses); not traced:
+the stack variables differ in size from Java's (`local_f0` 40 bytes, Java 32, at 0x1a8eee0,
+where a `MOVUPS [RSP+0x70]` store makes ours longer), and the `Unresolved local var` of
+0x2c153fd. The func equal of 9,595 on master is no other scope: master writes no DWARF
+parameters, so 170,824 of its 180,433 `func` records differ from Java's.
+
+#### Round 5: Constant Propagation runs only the call fixups installed before it (branch `dwarf-params`, 2026-11-24)
+
+- A call fixup is installed when its function gets its name (the Call-Fixup Installer, priority
+  301), and a name from Function ID comes at 799, after Constant Propagation (596). So the
+  facts' Constant Propagation walk (the LOAD and STORE references through registers) runs only
+  the fixups of functions named without Function ID; the Stack analyzer's walk (903, the
+  `stack_and` walk) runs every one. `factsout::call_fixups` marks each fixup with that
+  (`analysis::Fixups`). Superseded: round 4's "only the facts' walks run fixups" for the
+  Constant Propagation walk. On mercs2, `__chkstk` is named by Function ID: with its fixup the
+  walk kept the CALL's pushed return address in the frame (`ESP = ESP + 4 - EAX` leaves it
+  above ESP), so `MOV EAX,[EBP-4]; MOVZX ECX,word ptr [EAX+2]` at 0x23c5ba1 read it and made
+  `LAB_023c59d9` and `LAB_023c59db`; Java's Constant Propagation ran before `__chkstk` had a name.
+  ELF has no Function ID names, so its facts do not change.
+
+Measured on the MacBook against Java 12.3 as round 4 (`tools/facts-diff.sh`; mercs2 with
+`GHIDRA_RS_FID`):
+
+| | record | master | round 4 | round 5 |
+|---|---|---|---|---|
+| mercs2 (PE) | func equal | 23,543 | 24,072 | 24,072 |
+| | records equal on master, not on the branch | - | 3 `label` | 0 |
+| Hatred | func equal | 9,595 | 109,932 | 109,932 |
+| | silent func | 133 | 118 (59 new) | 118 (59 new, same list) |
+| | silent comments | 3 | 7 (4 new) | 7 (4 new, same) |
+
+Not reached: zero new silent. The 59 Hatred `func` records, by how our stack variables differ
+from Java's: a variable larger than Java's, ours merged over a 16-byte `MOVUPS`/`MOVAPS` store
+that Java's variables do not cover (`local_f0` 40 / 32 and the like, 11); one larger variable
+over several of Java's or past Java's end (`local_1b8` 104 where Java has five; `local_88` 32
+where Java has 20; 13); an LEA's 1-byte variable and a 16-byte one next to it where Java has
+one of 20 bytes (`local_58` at 0x21e5220, 7); variables only one side has (21); other sizes
+and splits (7). At 0x21e5220 the walk is straight-line code and its references are
+in Java's order; Java's 20 bytes at -0x58 come out of `accumulateVariable` only if the
+`MOVUPS xmmword ptr [RSP+0x144],XMM0` store (after `XORPS XMM0,XMM0`) makes no stack reference
+there, while the `MOVAPS [RSP+0x140]` four instructions on does; why was not traced. The 4
+comments: 0x2c15350 and 0x2c158b0 write `Unresolved local var` for `NumFrames` and
+`FramesPerSecond` at 0x2c153fd (and its twin), the innermost lexical block of the last child of
+the function, an inlined `ProcessKeyToFrameTable` (inlined 3 times in its compile unit); their
+location lists do not cover the entry, so Java's processFuncChildren should write the comment,
+and Java's function has its DWARF parameters, so no exception stopped it; why it writes none was
+not traced. 0x1b25cd0 and 0x2cbc6c0 are the older body difference.
+Checks (MacBook): `cargo fmt --check` and `cargo clippy --release --all-targets -- -D warnings`
+clean, `cargo test --release` 213 passed. Not run: the small corpus, `CORPORA=m8
+tools/bars.sh`, `elf64-decomp.sh` and the full bars (the fixup change does not reach ELF).
+Superseded (round 6): "why was not traced" for 0x21e5220's `local_58` and the 0x2c153fd comments; see below.
+
+#### Round 6: Java traced live; CMOVcc flows, getVariablesIntersecting (branch `dwarf-params`, 2026-11-24)
+
+How Java was traced: a throwaway copy of the Ghidra 12.3 install (`rust/target/r6/ghidra` on the
+MacBook) with print lines in copies of `NewFunctionStackAnalysisCmd` and `DWARFFunctionImporter`
+compiled into its `Ghidra/patch` (loaded before the release jars), and a script run on the kept
+Hatred project (`-process -noanalysis -readOnly`, so nothing is saved) that clears the stack
+references and default stack variables of the 59 functions and runs the command again, then runs
+the DWARF import again. The rerun gives Java's facts' stack variables for all 59 (byte for byte
+by name and size), so the walk alone explains them. Nothing of this is in the repository.
+
+- A CBRANCH to the next instruction (CMOVcc's `if (!cc) goto inst_next`) saves the state at the
+  CBRANCH as a flow to the next instruction (SymbolicPropogator.applyPcode, condition not known
+  true); taken later, that flow runs through visited code, so up to MAX_EXTRA_INSTRUCTION_FLOW
+  instructions are walked again (`Analysis::flow_walk`, `Fold::to_next`). At 0x21e5220 the
+  `CMOVLE` at 0x21e5233 walks 0x21e5236-0x21e52a0 again; the second `MOVAPS [RSP+0x140]` then
+  meets the LEA's 1-byte variable and the `MOVUPS` 16-byte one: 20 bytes.
+- getVariablesIntersecting moves its probe by the length of the variable it finds, from the
+  probe and not from the variable's end, so a variable past it is missed and the variables can
+  overlap; addStackLocalVariables then leaves out one that overlaps one added before it
+  (0x19f14c0 `local_9d8` 32 bytes, no `local_9c0`).
+- defineFuncVariable makes no stack reference on an operand whose primary reference is another
+  kind: an instruction with a memory reference from the walks (`Ins::rw`) gets none. Partial:
+  `rw` has the WRITE references through a folded address and direct memory operands, not READs
+  through a register (0x1d461d0 `MOVUPS XMM0,[RCX]`, RCX 0x51ce518 past a CMOVNZ, stays). Superseded (round 7): a
+  READ of any size through a folded address is in `rw` (`Ins::load`); 0x1d46180 equals Java's.
+- `underived ... locals` (ELF) also where an operand adds a register the walk does not know to
+  a stack address and makes no reference (`[RSP + R8*4 + 0x10]`): Java's VarnodeContext knows
+  such a loop counter on some paths (0x1bb8950, 0x25c8930). 1,102 functions get the mark; 311 of
+  their `func` records equal Java's.
+- The DWARF importer does write `Unresolved local var` for NumFrames at 0x2c153fd (the trace
+  prints it). The comment is lost later: 0x2c153e0 is `CALL AssertFailed`, which Java learns does
+  not return after the import; Find Non-Returning Functions repairs the flow after the call
+  (ClearFlowAndRepairCmd, `ClearOptions(true)`: comments too) and the code is disassembled again
+  from another reference. The kept project has no comment stored at any address of
+  0x2c153e0-0x2c15440. A DWARF comment in code that flows from the fallthrough of a call to a
+  non-returning function is now not derived (`underived ... comments`): 23 functions, 21 of their
+  comments records equal Java's.
+
+Measured on the MacBook against Java 12.3 as round 5 (`tools/facts-diff.sh`, silent lists by
+`target/dp4/silent.sh`, master's `target/dp4/silent-m.txt`):
+
+| | record | master | round 5 | round 6 |
+|---|---|---|---|---|
+| Hatred | func equal | 9,595 | 109,932 | 110,007 |
+| | comments equal | 57,971 | 84,468 | 84,447 |
+| | new silent func | - | 59 | 8 |
+| | new silent comments | - | 4 | 2 |
+| mercs2 (PE) | func equal | 23,543 | 24,072 | 24,072 |
+| | records equal on master, not on the branch | - | 0 | 0 |
+| small corpus | silent | 56 | not run | 56 |
+
+Not reached: zero new silent. The 8 `func`: 0x1d46180 (a READ reference through RCX, above),
+0x190bc60, 0x1a180d0, 0x1d00a00, 0x24163f0, 0x2997830, 0x2b43cf0, 0x2b7ea80, not traced this
+round (the stack-reference sequences of 0x1d00a00 and 0x2b7ea80 equal Java's, so the cause is in
+defineFuncVariable or the adding, as 0x1d46180's). The 2 comments are 0x1b25cd0 and 0x2cbc6c0
+(older body difference). The small corpus was compared by count only (master's per-record lists
+were not kept). Checks (MacBook): `cargo fmt --check`, `cargo clippy --release --all-targets --
+-D warnings` clean, `cargo test --release` 213 passed. Not run: `CORPORA=m8 tools/bars.sh`,
+`elf64-decomp.sh`, the full bars.
+
+#### Round 7: READ references of any LOAD size; three changes dropped (branch `dwarf-params`, 2026-11-25)
+
+Four changes to the walk were tried together: (1) a READ reference for a LOAD of any size
+through a folded address, (2) memory values kept with their size, (3) comparisons and boolean
+operations folded on constants, (4) a branch whose condition is known true walked first. All
+four gave Hatred 7 new silent `func` records (5 of round 6's 8 fixed, 3 new: 0x263c5d0,
+0x2932fe0, 0x29961c0) and broke the mercs2 gate. Each was then built on top of the ones before
+it and measured on mercs2's PE facts (`target/dp4/pe.sh`, records not equal to Java's that are
+not in master's list of such records):
+
+| built | records newly in the list | of them equal on master |
+|---|---|---|
+| 1 | 25 | 17 |
+| 1, 2 | 42 | not split |
+| 1, 2, 3 | 42 | not split |
+| 1, 2, 3, 4 | 229 | 198 |
+
+Kept, in a smaller form: change 1. SymbolicPropogator's LOAD case makes its READ reference
+with the size of the output, whatever it is (`addLoadStoreReference`, SymbolicPropogator.java:
+927-947). `Analysis::decode_ops` now records a LOAD of another size than a pointer's through a
+folded address in the instruction's `rw` (the memory references defineFuncVariable asks
+about) and its size in `Ins::load`. This closes round 6's "Partial": the READ through a
+register (0x1d461d0 `MOVUPS XMM0,[RCX]`) is there, and the instruction gets no stack reference.
+
+Not kept from change 1: the same reference as a data reference of the listing (`Ins::refs`:
+labels, data, the Reference analyzer's targets). On mercs2 it made 17 records wrong that are
+equal on master, all traced to five places where the reference changes what the facts' Reference
+analyzer makes: the strings at 0xb642d4, 0xb642e4 and 0xb642ec (a byte LOAD of the second
+character at 0x9bbdb3 and the like stops the 13-byte string; the Strings analyzer then makes it
+16 bytes with its padding), a pointer made at 0xb604a9 (Java: `undefined1`) and the label it
+gives 0x4e494f, the table slot 0x616518 (a byte LOAD of 0x61651b at 0x6159cd stops the pointer)
+and `DAT_00400200` inside Java's IMAGE_NT_HEADERS32 (a 2-byte LOAD at 0x9ee748). In Java these
+references are either not there when the Reference analyzer looks or not made; which, and why,
+was not traced (it needs a trace of Java's analysis of mercs2). The other 8 of the 25 are data
+Java has and master does not: the record is there now, without the size (`undefined` where Java
+has `undefined1` or `undefined2`). Writing the size and the data from the facts' side was
+tried and changed no record (the facts of both builds are byte-identical), so it is not in.
+
+Dropped, with the reason:
+
+- Change 4 (known-true branches first, SymbolicPropogator.java:1160-1250): 187 more mercs2
+  records, 31 `func` among them, and the 3 new silent Hatred functions. Java's order depends on
+  `evaluator.followFalseConditionalBranches()` and on what `VarnodeContext.getConstant` gives
+  for the condition; the port took one case of it. Not traced further.
+- Change 2 (sized memory values, VarnodeContext.getMemoryValue): 17 more mercs2 records. Its
+  own note says the bytes of several stores are not assembled as Java does. Not traced further.
+- Change 3 (folded comparisons): no record changes without change 4, which is its only reader.
+
+The three are not in the repository; their patches are kept outside it (`rust/target/r7-patches/
+c2.patch`, `c3.patch`, `c4.patch` on the desktop, each against the one before, `c1.patch` the
+full change 1).
+
+Measured on the MacBook against Java 12.3 as round 6:
+
+| | record | master | round 6 | round 7 |
+|---|---|---|---|---|
+| Hatred | func equal | 9,595 | 110,007 | 110,010 |
+| | comments equal | 57,971 | 84,447 | 84,447 |
+| | new silent func | - | 8 | 6 |
+| | new silent comments | - | 2 | 2 |
+| mercs2 (PE) | func equal | 23,543 | 24,072 | 24,072 |
+| | records equal on master, not on the branch | - | 0 | 0 |
+
+
+Not reached: zero new silent. The 6 `func`: 0x190bc60, 0x1a180d0, 0x24163f0, 0x2997830,
+0x2b43cf0, 0x2b7ea80, not traced this round (0x1d46180 and 0x1d00a00 of round 6's 8 equal
+Java's now). The 2 comments are 0x1b25cd0 and 0x2cbc6c0, as in round 6. Small corpus: 56 silent
+records, as master. Checks (MacBook, the machine shared with another full pass): `cargo fmt
+--check` and `cargo clippy --release --all-targets -- -D warnings` clean, `cargo test --release`
+213 passed; `CORPORA=m8 tools/bars.sh`: the 57 lines equal those of
+`target/baselines/master-3e44b31ec6.summary`; `elf64-decomp.sh`'s loop over the 14 binaries
+already built on the MacBook (`target/x64f/elf64/bin`): 817 functions, the reference ran 815,
+identical 809, the counts of master in "ELF64 analysis". The full bars were not run again as a
+whole: the pass of 61b2a3a1a7 (round 2, the last commit that changes what the decompiler
+prints) gave 124 of the 133 lines, each equal to the baseline's, and since then the decompiler
+only gained `decomp::callfixup_pcode`, which the analysis calls; the mercs2 prelude the bars
+read is the one this build writes (`cksum` 304429596). The nine pairs that pass did not reach
+(`pc-r pc-t pcc-r pcc-t pcd pmd` on `simple`, `pcc-r pcc-t swfsc-t` on `switch`) are run for
+the merge. No unit test was added for the new branch of `decode_ops` (the tests have no
+
+fixture with a folded-address LOAD); its check is Hatred's 0x1d46180 in the facts comparison.
+### The own-facts gap remeasured: causes by count (branch `s10-gap`, 2026-11-25)
+
+Measured on the MacBook with the build of `dwarf-params` round 7 (03f7b64c40), mercs2, against
+the facts and the C of the Java 12.3 project (`target/ghidra-ref`, copied from the desktop).
+Nothing is ported on this branch: this section is the measurement and the ranking.
+
+`analyze --facts --functions-from <Java's function entries> --protos win32.protos`,
+`tools/facts-diff.sh`:
+
+| kind | equal | different | missing | extra | Java | equal |
+|---|---|---|---|---|---|---|
+| func | 41,219 | 3,758 | 13 | 0 | 44,990 | 91.6% |
+| body | 44,586 | 391 | 13 | 0 | 44,990 | 99.1% |
+| data | 232,192 | 10,645 | 28,665 | 10,623 | 271,502 | 85.5% |
+| label | 206,555 | 1,111 | 10,429 | 5,409 | 218,095 | 94.7% |
+| string | 23,924 | 1,978 | 518 | 31 | 26,420 | 90.6% |
+| override | 2,731 | 0 | 634 | 511 | 3,365 | 81.2% |
+| type | 263 | 0 | 102 | 3 | 365 | 72.1% |
+| ns | 0 | 0 | 797 | 0 | 797 | 0.0% |
+
+`underived` records: 8,674 (7,969 labels, 705 functions).
+
+Silent `func` records (different, and no `underived` record of the function, its locals or its
+overrides): 3,333 of the 3,758. By the parts that differ (`tools/facts-func-why.sh`; a record
+counts once, under all its parts):
+
+| parts that differ | records |
+|---|---|
+| extrapop, unknown here and known in Java | 865 |
+| extrapop, known here and unknown in Java | 592 |
+| stack variables differ | 424 |
+| stack variables only here | 289 |
+| extrapop unknown here, stack variables only in Java | 184 |
+| extrapop unknown in Java, stack variables only here | 184 |
+| model, return, stack variables only in Java | 172 |
+| stack variables only in Java | 131 |
+| model, return, stack variables differ | 121 |
+| model, return | 98 |
+| extrapop unknown in Java, stack variables differ | 88 |
+| every other set | 185 |
+
+The causes, largest first:
+
+1. No purge and no stack variables here where Java has them (865 + 184, and most of the 131 +
+   172 "only in Java"): the functions of Java's list that discovery does not find. They stand
+   for functions a script made after auto-analysis and get neither (the choice of S10 slice 2,
+   `DESIGN.md` "Open questions", 2026-11-17). Not changed here: it waits for that decision.
+2. A purge here where Java's is unknown (592 + 184 + 88): Java's X86 Function Callee Purge
+   ran before the function's body was complete, or took a callee's purge of that moment
+   ("Ghidra's task queue and the purge"). The count there was 1,778 over all `func` records;
+   864 of the silent ones have it now.
+3. Stack variables that differ where both have some (424 + 121 + 88): by offsets and sizes
+   (`rust/target/s10/locals-why.awk` on the MacBook, not in the repository) 275 records have
+   variables only Java makes, 223 variables only ghidra-rs makes, 106 a 4-byte variable where
+   Java has 1 byte at the same offset, 37 an 8-byte one where Java has 4. Not traced.
+4. Stack variables only here (289 + 184): 473 records where Java has none. Not traced.
+
+M500 and M8 against Java's C (`tools/ghidra-diff.sh`: identical of the functions Java finishes,
+then loud and silent):
+
+| row (own facts) | 2026-11-21 ("Repair Flow Damage") | now |
+|---|---|---|
+| Java's list | 419 (18, 62), M8 5 | 413 (18, 68), M8 5 / 7 (1, 1) |
+| plain discovery | 246 (120, 133), M8 2 | 243 (120, 136), M8 2 / 7 (1, 4) |
+
+Superseded: "419 (18, 62)" and "246 (120, 133)" of "Repair Flow Damage" as the current rows.
+Both rows lost functions since then, 6 and 3, all of them silent now. Not explained yet. One
+thing is ruled out: with the facts master's build writes (14ba1171b8, Java's list) and this
+build's decompiler the row is the same 413 (18, 68) with the same miss list, so the facts this
+branch changes are not the cause. Left to tell apart: master's changes since 2026-11-21 and the
+decompiler changes of `dwarf-params` rounds 1 and 2 (the facts path: `locked.rs`,
+`mapstate.rs`, `printc.rs`). Two rows that tell were started and not read:
+`rust/target/s10/check-engine.sh` on the MacBook writes `rows-check.txt` next to it (Java's
+facts with this build, 488 (11, 0) on 2026-11-21; and master's build as the decompiler with
+its own facts). The miss lists of the 2026-11-21 rows were not kept, so the 6 and 3 functions
+are not named here.
+
+## MIPS32 and the PSP (MIPS-1, branch `mips-m1`, 2026-11-26)
+
+The first MIPS target is SOCOM U.S. Navy SEALs Fireteam Bravo's `BOOT.BIN` (`../DESIGN.md`,
+2026-11-26; the plan and the later milestones are in `../docs/plans/mips-psp.md`). MIPS-1 is
+`disasm` only: load, relocate, disassemble, p-code. `analyze` and the decompiler do not take
+MIPS. Superseded (2026-11-26, branch `mips-m3`): `analyze` takes a PSP PRX, see "Function
+discovery on MIPS (MIPS-3)"; the decompiler still does not.
+
+### The PRX loader (`psp.rs`)
+
+A PSP PRX is an ELF32 little-endian MIPS file of type 0xffa0, linked at address 0 and
+relocated when loaded. `psp::load`:
+
+1. lays the `PT_LOAD` segments out at their link addresses in one block (memory past a
+   segment's file bytes, `.bss`, is zero);
+2. applies every section of type 0x700000a0 (`SHT_MIPS_PSPREL`) that belongs to a loaded
+   section, for the load base;
+3. lists the loaded sections at their loaded addresses, for `disasm`.
+
+The load base is `psp::DEFAULT_BASE`, 0x08804000. Ghidra has no rule to port here:
+`MIPS_ElfExtension.java` names the file type and the section type, applies nothing
+("relocations not supported") and leaves the image at its link address. The base is the one
+the ghidra-allegrex loader's README recommends for games; PPSSPP allocates the module in user
+memory (from 0x08800000). No option changes it yet.
+
+A relocation entry is an `Elf32_Rel`. Its `r_info` holds the type (bits 0-7), the program
+header the offset is relative to (bits 8-15) and the program header whose loaded address is
+added (bits 16-23); the words in the file are relative to that second segment's start. The
+rules follow PPSSPP's `ElfReader::LoadRelocations` (read 2026-11-26):
+
+| type | rule |
+|---|---|
+| `R_MIPS_32` (2) | the word plus the segment's loaded address |
+| `R_MIPS_26` (4) | the 26-bit jump field plus that address / 4 |
+| `R_MIPS_HI16` (5) | with the next `R_MIPS_LO16` entry of its section: the high half of (high << 16) + signed low + address, rounded for the signed low half |
+| `R_MIPS_LO16` (6) | the low 16 bits plus the address |
+| `R_MIPS_NONE` (0) | nothing |
+
+Every word is read before any is changed (PPSSPP's two passes). Nothing is skipped silently:
+an entry of any other type is counted under "unknown type" and left as it is (`R_MIPS_16` and
+`R_MIPS_GPREL16`, which PPSSPP handles, are among them: no file to check them on yet), as are
+a `HI16` with no `LO16` after it, an entry outside the image, and the entries of standard
+`SHT_REL`/`SHT_RELA` sections (they need symbols; not applied). Type B relocations (program
+header 0x700000a1) fail the load.
+
+On `BOOT.BIN` (4,708,752 bytes; 9 relocation sections):
+
+| | entries |
+|---|---|
+| `R_MIPS_32` | 12,661 |
+| `R_MIPS_26` | 44,782 |
+| `R_MIPS_HI16` | 22,821 |
+| `R_MIPS_LO16` | 27,496 |
+| applied | 107,760 |
+| unknown type, `HI16` without `LO16`, outside the image, standard REL/RELA | 0 each |
+
+95,099 of `.text`'s 868,720 words change (its 26, HI16 and LO16 entries).
+
+### Delay slots (`sleigh.rs`)
+
+A MIPS branch executes the instruction after it first. As in the C++ engine
+(`Sleigh::oneInstruction`, `SleighBuilder::delaySlot`): `decode` returns the branch's own
+length (4), also decodes the delay slot instruction from the bytes after it, and `pcode` puts
+that instruction's whole p-code where the branch's template says, with `inst_next` past the
+slot (`Parse::fall` is the length with the slot). The sweep then decodes the slot instruction
+again on its own, as Ghidra's listing shows it. A branch whose slot does not decode, or is
+itself a branch with a slot, has no p-code, as in the C++ engine.
+
+### Against the C++ engine (2026-11-26)
+
+`tools/sleigh_ref.cc` takes `mips32le.sla` (the context defaults of `mips32.pspec`; a word
+that does not decode is skipped whole, as in `disasm`). The whole relocated `.text` of
+`BOOT.BIN` at 0x08804000, linear sweep, text and p-code (the raw file is rebuilt from the
+bytes column, so both decode the same relocated bytes). Superseded (2026-11-26, branch
+`mips-m2`): `disasm` now takes `allegrex.sla` for a PRX, so the stock numbers below need
+`--sla ../../../Ghidra/Processors/MIPS/data/languages/mips32le.sla` on the `disasm` line; the
+current check and numbers are in "Allegrex (MIPS-2)". The stock run was repeated on 2026-11-26
+for the mnemonics only (2,436 words not decodable, as below), not for p-code.
+
+```sh
+cd target && mkdir -p mips-check && cd mips-check
+../release/ghidra-rs disasm BOOT.BIN --addr 8804000 --count 1000000000 --pcode > rs-full.txt
+grep '^0' rs-full.txt | cut -c19-49 | sed 's/(bad.*//' | xxd -r -p > text.raw
+../sleigh_ref ../../../Ghidra/Processors/MIPS/data/languages/mips32le.sla text.raw 8804000 pcode > ref.txt
+sed -E 's/^([0-9a-f]{16})  ([0-9a-f]{2} ?)+ +/\1  /; s/^([0-9a-f]{16})  \(bad.*/\1  (bad)/; s/    <no p-code.*/    <no p-code>/' rs-full.txt > rs.txt
+cmp rs.txt ref.txt
+```
+
+Superseded (2026-11-26, branch `mips-m5`): `disasm` now prints names on a PRX, so the last
+`sed` of this check needs two more expressions, `/^[^0 ]/d; s/  ; .*//` (see "PSP module info,
+imports and NID names (MIPS-5)").
+
+| | words |
+|---|---|
+| `.text` | 868,720 |
+| decoded, text and p-code identical to the C++ engine | 866,259 |
+| decoded, no p-code in either (`bc2tl` with a slot that does not decode) | 25 |
+| not decodable in either | 2,436 |
+| differing lines (of 3,252,586) | 0 |
+
+The stock spec is plain MIPS32: it has none of Allegrex's own instructions. Superseded
+(2026-11-26): "MIPS-2, not started"; with the Allegrex spec all of these words decode, and the
+right-hand column below is checked ("Allegrex (MIPS-2)"). The 2,436 words that do not decode,
+by opcode bits (bits 31-26):
+
+| opcode | words | on Allegrex (from the PSP opcode map as remembered, not checked here) |
+|---|---|---|
+| 0x34 (110100) | 1,652 | VFPU |
+| 0x3c (111100) | 282 | VFPU |
+| 0x1b (011011) | 259 | VFPU |
+| 0x37 (110111) | 229 | VFPU |
+| 0x00, function 0x16 | 12 | an Allegrex integer instruction |
+| 0x1f, function 0x20, shift field 3 | 2 | an Allegrex integer instruction |
+
+More words decode, identically in both engines, as an instruction the PSP does not have,
+because Allegrex reuses the encoding: `daddiu` 757 and `daddi` 27 (opcodes 0x19, 0x18), `dadd`
+7 and `daddu` 25 (function 0x2c, 0x2d), `lwc2` 1,522, `swc2` 1,535, `ldc2` 1,948, `sdc2`
+1,194, `bc2t` 7, `bc2tl` 25. These are counted from the mnemonics; what each really is waits
+for the Allegrex spec. Superseded (2026-11-26): see the table in "Allegrex (MIPS-2)".
+
+Not checked: a little-endian MIPS32 ELF that is not a PRX (no such file was at hand; it takes
+the path of the x86 files, with no relocations), big-endian MIPS, MIPS16 and microMIPS code
+(the spec has them; none was decoded here), and Java Ghidra's listing (the check is against
+the C++ engine only).
+
+## Allegrex (MIPS-2, branch `mips-m2`, 2026-11-26)
+
+The PSP's CPU has instructions plain MIPS32 lacks: the VFPU (a vector and matrix unit) and a
+few integer ones. Their definitions are the SLEIGH spec of ghidra-allegrex
+(https://github.com/kotcrab/ghidra-allegrex, commit `4e46aa146a6e8fc3369cf4a7e4053f3ea5b05a1d`,
+tag `v21.6`, Apache License 2.0), copied unmodified to `processors/Allegrex/data/languages`
+and compiled by `build-sla.sh` like Ghidra's own specs (`../DESIGN.md`, 2026-11-26;
+`processors/Allegrex/NOTICE`). `disasm` takes `allegrex.sla` and `allegrex.pspec` for a PSP PRX
+(`psp::is_prx`); `--sla` still selects the stock `mips32le.sla`. Only the spec is used: what
+ghidra-allegrex does in Java and Kotlin is listed in `../docs/plans/mips-psp.md`, MIPS-2. In
+p-code a VFPU operation is a `CALLOTHER` user op (the spec defines 340 user ops in all); the
+helper ops that read and write vector registers are not expanded.
+
+### Against the C++ engine
+
+The check of MIPS-1 with `allegrex.sla` in both engines (`sleigh_ref` takes the context
+default of `allegrex.pspec` for a path containing `allegrex.sla`):
+
+```sh
+cd target && mkdir -p mips-check && cd mips-check
+../release/ghidra-rs disasm BOOT.BIN --addr 8804000 --count 1000000000 --pcode > rs-full.txt
+grep '^0' rs-full.txt | cut -c19-49 | sed 's/(bad.*//' | xxd -r -p > text.raw
+../sleigh_ref ../../processors/Allegrex/data/languages/allegrex.sla text.raw 8804000 pcode > ref.txt
+sed -E 's/^([0-9a-f]{16})  ([0-9a-f]{2} ?)+ +/\1  /; s/^([0-9a-f]{16})  \(bad.*/\1  (bad)/; s/    <no p-code.*/    <no p-code>/' rs-full.txt > rs.txt
+cmp rs.txt ref.txt
+```
+
+Superseded (2026-11-26, branch `mips-m5`): `disasm` now prints names on a PRX, so the last
+`sed` of this check needs two more expressions, `/^[^0 ]/d; s/  ; .*//` (see "PSP module info,
+imports and NID names (MIPS-5)").
+
+| | words |
+|---|---|
+| `.text` | 868,720 |
+| decoded, text and p-code identical to the C++ engine | 868,720 |
+| decoded, no p-code | 0 |
+| not decodable | 0 |
+| differing lines (of 3,170,155) | 0 |
+
+No word is left undecodable, so there is nothing to sort into data or spec gaps; whether
+`.text` holds data words that happen to decode is not known (the sweep is linear).
+
+What the words the stock spec got wrong are, by mnemonic in the same sweep with each spec:
+
+| stock `mips32le.sla` | words | with `allegrex.sla` |
+|---|---|---|
+| not decodable | 2,436 | `vsqrt.s` 298, `vcmp.s` 259, `vzero.s` 239, `vrsq.s` 228, `vpfxd` 227, `vcmovt.s` 227, `vcst.s` 188, `vtfm4.q` 159, `vone.s` 147, `vcos.s` 70, `vocp.s` 66, `vsin.s` 57, `vmmul.q` 52, `vasin.s` 50, `vsgn.s` 25, `vmidt.q` 24, `vneg.t` 20, `vzero.t` 19, `vtfm3.t` 19, `vcrsp.t` 16, `clz` 12, `vrot.p` 11, `vlog2.s` 7, `vexp2.s` 4, `wsbw` 2, `vrcp.s` 2, `vpfxs` 2, `vi2f.q` 2, `vqmul.q` 1, `vmov.t` 1, `vi2uc.q` 1, `vf2in.q` 1 |
+| `daddiu` | 757 | `vdot.t` 304, `vscl.t` 232, `vmul.s` 215, `vscl.p` 3, `vscl.q` 2, `vdot.p` 1 |
+| `daddi` | 27 | `vdiv.s` 11, `vsub.t` 7, `vsub.s` 4, `vadd.t` 3, `vadd.p` 1, `vadd.q` 1 |
+| `dadd` | 7 | `max` |
+| `daddu` | 25 | `min` |
+| `lwc2` | 1,522 | `lv.s` |
+| `swc2` | 1,535 | `sv.s` |
+| `ldc2` | 1,948 | `lv.q` |
+| `sdc2` | 1,194 | `sv.q` |
+| `bc2t` | 7 | `bvt` |
+| `bc2tl` | 25 | `bvtl` (with p-code now: the delay slots decode) |
+
+So the grouping MIPS-1 gave from memory holds: opcodes 0x34, 0x3c, 0x1b and 0x37 are VFPU, and
+the 14 other words are `clz` (function 0x16) and `wsbw`. In all, 9,437 words are VFPU
+instructions (48 mnemonics), all of them among the 9,483 words above; the other 46 are `clz`,
+`wsbw`, `max` and `min`.
+
+Another 136,701 words keep their meaning and change their text only, because ghidra-allegrex
+names them differently from Ghidra's MIPS spec: `or` to `move` (65,385) or `li` (8,997), `ori`
+to `li` (33,936), `clear` to `li` (1,952), and the single-precision float instructions in
+lower case (`mul.S` to `mul.s` and 13 more, 26,431). Their p-code was not compared between the
+two specs.
+
+### Against PPSSPP's tables
+
+The C++ engine checks the engine, not the spec. For the spec, PPSSPP's instruction tables
+(`Core/MIPS/MIPSTables.cpp`, with `MIPSDisVFPU.cpp` and `MIPSVFPUUtils.cpp`, master at
+`c771d8544180c3cf0d10e83073b50e188b02cd11`, fetched 2026-11-26 and read as data) were walked
+by a throwaway script the way `MIPSGetInstruction` walks them, for every word of `.text`:
+
+- Instruction name: PPSSPP has an instruction for each of the 868,720 words, and its name is
+  the Allegrex mnemonic (without the `.s`/`.p`/`.t`/`.q` size suffix PPSSPP adds when
+  printing) for all but aliases: `move`, `li`, `nop`, `b` (PPSSPP's tables name the plain
+  `or`, `ori`, `addiu`, `addu`, `sll`, `beq`), `rotr` (51, under `srl`), `vcmovt` (227, under
+  `vcmov`), `vtfm3`/`vtfm4` (178, under `v(h)tfm3`/`v(h)tfm4`) and `vcrsp`/`vqmul` (17, one
+  entry).
+- VFPU register operands: PPSSPP's notation rules (`GetVectorNotation`, `GetMatrixNotation`
+  and the operand order of 16 of its `Dis_` functions), transcribed into the script, give the
+  same register names in the same order as `disasm` prints for 9,084 of the 9,437 VFPU words
+  (41 mnemonics: `lv.s`, `sv.s`, `lv.q`, `sv.q`, `vdot`, `vscl`, `vmul`, `vadd`, `vsub`,
+  `vdiv`, `vsqrt`, `vrsq`, `vcmp`, `vcmovt`, `vcst`, `vzero`, `vone`, `vtfm3`, `vtfm4`,
+  `vmmul`, `vmidt`, `vrot`, `vcrsp`, `vqmul`, `vi2f`, `vf2in` and the other two-operand ones),
+  with no difference. Example: 0x64808001 is `vdot.t S010, C000, C000` in both.
+
+Not checked: the register operands of the other 353 VFPU words (`vpfxd`, `vocp.s`, `vsgn.s`,
+`bvt`, `bvtl`, `vpfxs`, `vi2uc.q`); immediates, offsets, condition and constant names (`LT`,
+`2/PI`); and all p-code semantics of the Allegrex spec. The comparison is with a transcription
+of PPSSPP's rules, not with PPSSPP running, and on this one file. Java Ghidra with the
+ghidra-allegrex extension was not run.
+
+## Function discovery on MIPS (MIPS-3, branch `mips-m3`, 2026-11-26)
+
+`ghidra-rs analyze` takes a PSP PRX: the image `disasm` loads (`psp::load`, relocated at
+0x08804000), decoded as Allegrex, through the same task queue, analyzers and writers as the x86
+images (`--functions`, `--gaps`, `--purges`; `--facts`, `--decomp-prelude`, `--store` and
+`--abi-callers` refuse a PRX: MIPS-4; still so after MIPS-4's first step, whose check builds its
+own prelude). `analysis::Image` took the PRX with one new flag, `mips`
+(`Image::from_prx`: the loaded sections as blocks, read-only and zero-filled as the section
+headers say, the ELF entry point as the only entry). No export, import or `sceModuleInfo` is
+read: that is MIPS-5.
+
+```sh
+ghidra-rs analyze BOOT.BIN --functions functions.csv --gaps gaps.csv --purges purges.txt
+```
+
+What is MIPS's own in the analysis (`analysis.rs`; the rest is the code the x86 images run):
+
+- **Delay slots.** A branch and its delay slot instruction are one unit, 8 bytes, with the
+  p-code the engine gives the branch (the slot's p-code inside it). Bodies, sizes and gaps are
+  the ones Java's two instructions give. A flow into a delay slot is lost and counted in a
+  warning (none on `BOOT.BIN`).
+- **Flow types** come from the p-code as on x86: `jal`/`bal` a call, `jalr` a computed call,
+  `jr ra` a return (the spec's `RETURN`), another `jr` a computed jump, `j`/`b` a jump. A
+  branch-likely or `bc1t`/`bvt` (`if (!cond) goto inst_next; ...; goto target`) is a
+  conditional jump. A branch to itself (`b .`) is a jump, not x86's `REP`.
+- **Constants** (Java: the Allegrex Constant Reference Analyzer, ghidra-allegrex's copy of
+  `MipsAddressAnalyzer`, over `SymbolicPropogator`): the fold of the x86 analysis with `sp`,
+  the `<killedbycall>` registers `at`, `v0`, `v1` and the stack shift 0 of `allegrex.cspec`'s
+  default prototype (the names are written in `analysis.rs`: the cspec is not in this repo
+  yet). The address a `lui`/`addiu` or `lui`/`ori` pair makes (an `INT_ADD` or `INT_OR` of a
+  register's constant and an immediate) is a reference of the instruction: a data reference,
+  or a code constant when it points into an executable section.
+- **Computed calls.** A `jalr` whose register the constants give calls a function there
+  (Java: its COMPUTED_CALL reference, then Subroutine References). An instruction can have
+  several targets, one per flow that reaches it (`Analysis::computed_calls`).
+- **Reference task** (Java: the Reference and Data Reference analyzers; priority 600, on each
+  batch of functions, MIPS only): `Analysis::disassemble` with constants, inside the queue. It
+  disassembles, without making a function, the code at code constants (callbacks passed in a
+  register) and at pointers in referenced data, by the rules it already had for x86; the calls
+  in that code make their functions.
+- **Function Start Search** with ghidra-allegrex's `Allegrex_patterns.xml`
+  (`processors/Allegrex/data/patterns`, copied unmodified, read at build time): one search at
+  4-byte alignment; a `<funcstart/>` match at undefined bytes is disassembled and made a
+  function; a `<possiblefuncstart/>` match is disassembled and made a function later
+  ("Function Start Search delayed", priority 701) if it is in no function and no conditional
+  jump goes there, as `PossibleDelayedFunctionCreator`.
+- **Switch tables** (`Analysis::mips_switch_table`): a pattern over the instruction words,
+  where Java uses the decompiler (Decompiler Switch Analysis): `lw r,lo(x)` of a table word,
+  `x` a `lui`/`addiu` constant plus a register, then `jr r`; the entry count from the
+  `slti`/`sltiu` whose `beq`/`bne` on the flag guards it, through an `addiu` that moves the
+  index, in the straight-line history and that of the first jump that reached the block. A
+  `jr` it does not resolve is counted in a warning.
+- Not run on MIPS: the callee purge analyzer (x86's), RTTI, Function ID.
+
+Not ported: the `gp` value and the `t9` assumption of the address analyzer (`gp` stays an
+unknown register here; `BOOT.BIN` never uses `gp` and Java's `t9` assumption does nothing on
+it: "`gp` and `t9`", below), its
+`ra`-constant call override, `MIPS UnAlligned Instruction Fix` (`lwl`/`lwr` pairs: no flow),
+a pattern match at an instruction outside every function, and the decompiler's jump-table
+recovery.
+
+### Against Java (`BOOT.BIN`, 2026-11-26)
+
+Java cannot relocate a PRX, so the reference is Java on the image ghidra-rs loads:
+`ghidra-rs prx-elf` writes it as a plain ELF32 executable (the two `PT_LOAD` segments and the
+50 loaded sections at their loaded addresses, the file's names, flags and `e_flags`, the
+loaded entry point), and headless Ghidra 12.2 (`/opt/ghidra`, build 2026-11-10) imports it as
+`Allegrex:LE:32:default` and runs its plain auto-analysis. The language is ghidra-allegrex's:
+its release v21.6 for Ghidra 12.2 (`ghidra_12.2_PUBLIC_20261031_ghidra-allegrex.zip`, whose
+`allegrex.sla` is byte for byte the one `build-sla.sh` compiles) is unpacked into a throwaway
+settings directory (`XDG_CONFIG_HOME` and `XDG_CACHE_HOME` set for the run), not into
+`~/.config/ghidra` or the install. With the extension present Ghidra picked its loader for
+the ELF ("PSP Executable (ELF)"), not the stock ELF loader; what that loader does beyond the
+stock one on a file with no relocation sections was not examined.
+
+```sh
+JAVA_HOME=/usr/lib/jvm/java-25-openjdk OUT=<a path with no component starting with "."> \
+    tools/mips-ref.sh BOOT.BIN
+```
+
+The script compares `tools/ghidra/DumpPurges.java`'s lines with `analyze --purges` (entry,
+purge, thunk, body minimum, body maximum, address count, no-return):
+
+| | functions |
+|---|---|
+| Java | 11,399 |
+| ghidra-rs | 11,399 |
+| entry in both | 11,398 |
+| only Java | 1 (0x08add548) |
+| only ghidra-rs | 1 (0x08add92c) |
+| in both, the whole line identical | 11,384 |
+| in both, the body differs | 14 |
+
+Java's analysis took 64 s by its own report, ghidra-rs's 3.6 to 4.0 s (one run each, not a
+benchmark). `--functions` writes 11,164 rows (the functions in `.text`; the other 235 are in
+the `.sceStub.text.*` sections) and reports a coverage of 3,373,992 of 3,474,880 `.text`
+bytes; `--gaps` writes 16 `padding` and 1,575 `unexamined` ranges (120 and 100,768 bytes).
+
+How the functions came, step by step (each row adds to the one before):
+
+| | ghidra-rs | in both | only Java |
+|---|---|---|---|
+| the entry point, calls, patterns, address tables, shared returns, switch pattern | 11,276 | 11,276 | 123 |
+| `jalr` targets of the local fold | 11,296 | 11,295 | 104 |
+| the Reference task: code at `lui`/`addiu` constants and at pointers in data | 11,378 | 11,377 | 22 |
+| every flow's `jalr` target; the constants of a delay slot count as the slot's | 11,399 | 11,398 | 1 |
+
+The causes of what is left, each looked at in the bytes:
+
+- **The two functions** (one each way) are two cases of one dispatcher that set `t0` and share
+  a tail into the same `jalr t0` at 0x08add054:
+  `08add108 lui v1,0x8ae` (`ae 08 03 3c`), `08add10c addiu t0,v1,-0x2ab8` (`48 d5 68 24`),
+  falling into `08add114 bne a0,v0,...` (`d5 ff 82 14`) and `08add11c j 0x8add044`; and
+  `08add1e0 lui v1,0x8ae`, `08add1e4 addiu t0,v1,-0x26d4` (`2c d9 68 24`),
+  `08add1e8 j 0x8add114` (`45 74 2b 0a`). The constant propagation of each side carries only
+  the first of the two flows through 0x08add114 on to the `jalr`: Java the first
+  (0x08add548), ghidra-rs the second (0x08add92c). The order in which Java's
+  `SymbolicPropogator` takes the saved flows is not reproduced.
+- **The 14 bodies** all hold a `jr` through a table. Of the 282 `jr` of a register other than
+  `ra` a linear sweep of `.text` shows (243 `jr at`, 39 `jr a0`), 272 are instructions in
+  Java: 267 with computed-jump references, 5 without. ghidra-rs resolves 268 and counts 5 as
+  not resolved. The number of distinct targets is the same at 251 of Java's 272 (the count
+  was compared, not each target). The 14:
+  - 4 where Java's body is larger: the pattern finds no bound (0x0896b514, 0x089746e8,
+    0x08a50928, 0x08adddf4). Example: `0896b4f4 sltiu a0,a0,0xa` (`0a 00 84 2c`) overwrites the
+    index with the flag, and `0896b500 lw a0,0x1b0(sp)` (`b0 01 a4 8f`) reloads it from the
+    stack before `sll`: tying the bound to the index needs the stack values the decompiler
+    tracks. (The fifth miss, 0x0896083c, has one target in Java; its body is the same.)
+  - 4 where ghidra-rs's body is larger because Java has no table at the `jr` (0x0885213c,
+    0x089ea45c, 0x08a10b68, 0x08ad58c4). Example: 0x0885213c lies behind a comparison tree
+    (`088520e8 slti a2,a1,0x3c`, `088520f4 slti a2,a1,0x12`, `088520fc slti a2,a1,0x21`, then
+    `08852124 bne a2,zero,...`, `08852128 addiu a1,a1,-0x21`): the pattern reads 0x3c - 0x21 =
+    27 entries from it. Why Java's decompiler recovers none there was not found.
+  - 6 where ghidra-rs's body is larger and Java's targets at the `jr` are others: one target
+    in Java at 0x088f79c0, 0x0897ed80, 0x089811cc, 0x08a4ac78 and 0x08a4ad88; at 0x0899f5f0
+    Java has 7 distinct targets and the pattern 3. Java logs decompiler warnings in two of
+    these functions (0x08a4abe0, 0x08a4acf0: "Unable to read bytes"). Which side has the
+    table right was not worked out.
+
+  The pattern is a stand-in, so where it finds a table Java does not, that is its imprecision,
+  not a fix to keep: the decompiler's jump-table recovery on MIPS (MIPS-4) replaces it.
+
+Not checked: Java's instruction set against ghidra-rs's (only functions and bodies were
+compared; one `jr`, 0x08b06148, is an instruction with a table here and no instruction in
+Java), references, the `callees`, `callers` and `data_refs` columns of `--functions` (no Java
+export was made for them), any other PRX, and a MIPS ELF that is not a PRX (`analyze` takes
+only the PRX). Function names, imports and exports are MIPS-5.
+
+### The module tables in `analyze` (branch `mips-m3-psp`, 2026-11-26)
+
+`Image::from_prx` now takes the exports and imports `psp::load` reads (`Prx::module`, MIPS-5):
+
+- **Exports.** Each exported function is an entry point, like a PE export, and has its name
+  and `exported` 1 in `--functions`. An exported variable (`module_info`) is not an entry.
+- **Imports.** An import is keyed by its stub (the two instructions the firmware fills in),
+  where a PE has the slot of its import table: `Image::imports`, stub -> (library, name). The
+  summary line counts them. A stub is a function only when the analysis reaches it (a `jal`),
+  as an x86 import has a thunk only where the code has one; no stub is seeded. In `--purges`
+  a function at a stub has `EXTERNAL` in the thunk column, as an x86 thunk through an import
+  slot has.
+- **Names in the outputs.** x86 writes import names in no `analyze` file but `--facts`, which
+  refuses a PRX, so there was no format to follow. The minimum added here (Claude's call): on
+  a PRX `--functions` also writes a row for each function at an import stub (those are outside
+  `.text`), with the import's name in `name` and `exported` 0. x86 files are unchanged.
+- An import's name makes no function no-return on a PRX (x86's list of names is not applied):
+  Java reads no import of one. `sceKernelExitGame` and the like therefore return here, as in
+  Java; treating them as no-return would be a fix beating Ghidra and is not done.
+- If `sceModuleInfo` cannot be read, the image still loads with no exports and no imports and
+  `analyze` prints why as a warning; the notes of the tables are warnings too.
+
+On `BOOT.BIN`: "11399 functions (247 imports)". The function set, the bodies and `--gaps` are
+the ones of master's build (`ed70ec7cd2`), byte for byte but for the thunk column: both
+exports (`module_start` at 0x0880435c and at 0x08808d60, the ELF entry) were functions
+already, 0x0880435c by the one `jal` to it. `--purges` has `EXTERNAL` on 235 lines.
+`--functions` writes 11,399 rows: the 11,164 of `.text`, 2 of them now named `module_start`,
+and 235 stubs under their import names. The other 12 of the 247 stubs have no `jal` in `.text`
+and are functions on neither side.
+
+Superseded: "the ELF entry point as the only entry. No export, import or `sceModuleInfo` is
+read: that is MIPS-5", "`--functions` writes 11,164 rows" and "Function names, imports and
+exports are MIPS-5" (above, as merged from `mips-m3`).
+
+#### `gp` and `t9` (read from the bytes, 2026-11-26)
+
+`BOOT.BIN` never uses `gp`. Of the 868,720 words of `.text`, decoded as Allegrex, 0 print
+`gp` as an operand: no load or store with `gp` as its base, no instruction that writes it
+(none in the two `module_start`, none anywhere). A scan of the raw words for register 28 as
+the base of a load or store (opcodes 0x20 and up) finds 24, all `vmidt.q` (`a0 80 83 f3`), a
+VFPU instruction whose bits there are not a register; 0 words write register 28 by an
+immediate instruction or a three-register one. The stubs are `jr ra` and `nop`. The module
+has no `.sdata`, `.sbss` or `.got` section, and the `gp` field of `sceModuleInfo` is 0. Java
+agrees: after its analysis no function entry has a `gp` context value and no `_gp` or
+`_mips_gp_value` symbol exists. So nothing was ported: there is no value to give `gp` and no
+reference that needs one. `analyze` still warns that `gp` is not ported, for a PRX that uses
+it.
+
+The `t9` assumption (ghidra-allegrex's `AllegrexAddressAnalyzer`, "Assume T9 set to Function
+entry", on by default: when an instruction reads a `t9` no one set, `t9` is given the
+function's entry address there and the function is analysed again) applies to this language
+but did nothing on this file: after Java's analysis 0 of its functions have a `t9` context
+value at the entry. 470 instructions of `.text` name `t9`, none of them a `jalr t9` or a
+`jr t9` (the calls through a register are `jalr a2`, `a3`, `a1`, `t0`, `v0` and so on): the
+code is not position-independent and `t9` is an ordinary temporary. Not ported; the warning
+keeps it.
+
+#### Against Java again (`BOOT.BIN`, 2026-11-26)
+
+Java's result on this image is not the same from run to run. Three runs of `tools/mips-ref.sh`
+on the same `prx-elf` file (byte-identical each time), same Ghidra 12.2 and ghidra-allegrex
+v21.6:
+
+| | Java run 1 | run 2 | run 3 | a line of any run |
+|---|---|---|---|---|
+| Java's functions | 11,395 | 11,389 | 11,397 | 11,399 entries |
+| entry in both | 11,394 | 11,388 | 11,396 | 11,398 |
+| only ghidra-rs | 5 | 11 | 3 | 1 (0x08add92c) |
+| only Java | 1 | 1 | 1 | 1 (0x08add548) |
+| whole line identical, `EXTERNAL` read as `-` | 11,373 | 11,371 | 11,377 | 11,384 |
+| whole line identical, as written | 11,138 | 11,136 | 11,142 | |
+
+- **Java's variation.** 32 distinct lines are not in all three runs. What varies is which
+  switch tables Java's decompiler recovers: a function's body is smaller in one run
+  (0x0885ca28: 1,480 addresses in run 1, 2,092 in runs 2 and 3 and in ghidra-rs), and the
+  functions only the lost cases call are missing (run 1 lacks 0x0899bf9c, 0x0899ca4c,
+  0x0899ca54 and 0x0899d854; each of the sampled ones, 0x0899bf9c, 0x0899ca4c and 0x0899d854,
+  has exactly one `jal` in `.text`). Why Java varies was not found; the machine was busy
+  during the runs (load average 4 to 8 on 12 cores, another build running). Taken together
+  the three runs give the numbers of the single run of `mips-m3` (11,399, 11,398, 11,384): the
+  two functions and the 14 bodies of "Against Java" above, unchanged, and nothing new.
+- **`EXTERNAL`.** 235 lines differ from Java's in the thunk column alone: the functions at
+  import stubs. Java has `-` there because it reads no import of a PRX (below).
+  `tools/mips-ref.sh` now prints both counts.
+- **Names.** There is nothing to compare. Java has one named function, `entry` at
+  0x08808d60 (the ELF entry point, which is `module_start` here); the other functions of run 1
+  (11,394) have default names, and the program has no external library. ghidra-allegrex
+  v21.6 (`4e46aa14`, its source read as data) has no code for `sceModuleInfo`, `.lib.ent`,
+  `.lib.stub` or NIDs: its "PSP Executable (ELF)" loader is Ghidra's ELF loader with the PSP
+  relocations, and its names come from PPSSPP `.sym` files through two scripts. So the 237
+  names `analyze` writes (2 exports, 235 stubs) have no Java counterpart; they were checked in
+  MIPS-5 against PSPSDK and by SHA-1, not against Java.
+
+Not checked: as in "Against Java" above; a PRX that uses `gp`, one with imported variables
+(an imported variable is not put in `Image::imports`), and one whose `sceModuleInfo` does not
+read (only the warning's code path exists, no test).
+## PSP module info, imports and NID names (MIPS-5, branch `mips-m5`, 2026-11-26)
+
+`psp::load` now also reads the module's own tables from the relocated image
+(`psp::parse_module`; `Prx::module`), and `disasm` prints the names they give. `analyze` does
+not use them yet (`Module::names` is there for it). Superseded (branch `mips-m3-psp`):
+`analyze` takes the exports and the import stubs from `Prx::module` ("The module tables in
+`analyze`", above); `Module::names` stays `disasm`'s.
+
+### The tables (`psp.rs`)
+
+The layouts are PPSSPP's `PspModuleInfo` (`Core/HLE/sceKernelModule.h`), `PspLibStubEntry` and
+`PspLibEntEntry` and the loops over them in `Core/HLE/sceKernelModule.cpp` (master at
+`c771d8544180c3cf0d10e83073b50e188b02cd11`, read as data 2026-11-26), with PSPSDK's
+`_sceModuleInfo` (`src/user/pspmoduleinfo.h`) for the same first structure. All pointers are
+loaded addresses: the relocations of MIPS-1 have already rebased them.
+
+- `sceModuleInfo` (52 bytes) is found from the first program header, as PPSSPP does when no
+  section names it: the physical address field is the structure's file offset, so its address
+  is virtual address + physical address - file offset. It holds the attributes and version
+  (16 bits each), the name (28 bytes), `gp`, and the start and end of the export table and of
+  the import stub table.
+- The import stub table has one entry per library, of 5, 6 or 7 words: the name's address,
+  version and flags, the entry's size in words, the count of variables (8 bits) and of
+  functions (16 bits), the address of the NIDs (one word per function) and the address of the
+  first stub. Function `i` has stub `first + 8 * i`: two instructions (`jr ra` and `nop` in the
+  file) that the firmware replaces. From 6 words on there is a table of variables, (address of
+  the list of references, NID) pairs.
+- The export table has entries of 4 or 5 words: name (0 for the module's own exports, listed
+  under the module's name), version and flags, size, the counts, and the address of a table
+  of all NIDs followed by as many addresses, functions first.
+
+The section headers (`.rodata.sceModuleInfo`, `.lib.ent`, `.lib.stub`) are a cross-check only:
+a section that differs from what `sceModuleInfo` gives is a note. Nothing is skipped silently:
+an entry that cannot be read as above (a size below the format's, an address outside the
+image) is a note printed on stderr, and its table is cut off there; only an unreadable
+`sceModuleInfo` leaves `Prx::module` an error, and the image still loads. A name from the file
+keeps printable ASCII only (anything else becomes `_`) and ends at 255 bytes. More than
+65,536 imports or exports are not read (a `lean:` limit against tables made to overlap).
+`.rodata.sceNid` and `.sceStub.text.*` are not looked up by name: the entries point into them.
+
+### Names
+
+An import is `<library>_0x<NID>` (eight upper-case hex digits), or the name PSPSDK gives that
+NID in that library. The table is `psp-nids/pspsdk-nids.txt`, compiled into the binary: the
+3,159 `IMPORT_FUNC` lines of PSPSDK's 101 import files (https://github.com/pspdev/pspsdk,
+commit `40da14ada3342368ebdfaac8fd3f769e99fd26ac`, BSD licence; `psp-nids/NOTICE` has the
+extraction command). A lookup is by library and NID, never by NID alone. A NID PSPSDK does not
+list is then looked up in `SEARCHED_NIDS` (`psp.rs`): names found by hashing candidate names,
+since a NID is the first four bytes of its name's SHA-1, little-endian. It holds one,
+`sceMpeg` 0x4571CC64 `sceMpegAvcDecodeFlush`: on 2026-11-26 the only match among 39,449,440
+names of the form `sceMpeg` + 1 to 4 parts from a fixed word list (chance matches expected for
+that many tries: 39,449,440 / 2^32, about 0.009). It is computed, like the `module_*` names
+below, not copied from any source. PSPSDK's name wins when both have one. Imported variables
+are not in PSPSDK's files and keep the NID form. The module's own exports are named from ten
+fixed NIDs (`module_start`, `module_stop`, `module_info` and the like: PPSSPP's `NID_MODULE_*`
+constants; each is the first four bytes, little-endian, of the SHA-1 of its name, which was
+checked for all ten).
+
+`disasm` on a PRX prints, besides the relocation line, one line on stderr with the module's
+name, attributes, version, `gp` and the counts, then each note. In the listing a `<name>:`
+line stands before the instruction at an import stub or an exported function, and a `j` or
+`jal` whose target is one ends in `  ; <name>`. x86 files print no names in `disasm`, so there
+was no format to follow; this is the minimum (Claude's call). The target is read from the
+instruction word, so a call through a register gets no name.
+
+```
+$ ghidra-rs disasm BOOT.BIN --addr 8b545c0 --count 4
+sceUsbStart:
+0000000008b545c0  08 00 e0 03                    jr ra
+0000000008b545c4  00 00 00 00                    nop 
+sceUsbStop:
+0000000008b545c8  08 00 e0 03                    jr ra
+0000000008b545cc  00 00 00 00                    nop 
+```
+
+### On `BOOT.BIN` (2026-11-26)
+
+| | |
+|---|---|
+| module name | `APP_APPLICATION_NAME` |
+| attributes, version | 0x0000 (user), 0x0101 |
+| `gp` | 0 (the field is zero in the file and has no relocation) |
+| `sceModuleInfo` | 0x08b55018, as the section `.rodata.sceModuleInfo` |
+| import libraries | 32 (as many as `.sceStub.text.*` sections) |
+| imported functions | 247 (the stub sections hold 247 stubs, 1,976 bytes) |
+| imported variables | 0 |
+| named from the PSPSDK table | 246 |
+| named by SHA-1 search | 1 (`sceMpegAvcDecodeFlush`, NID 0x4571CC64; branch `mips-m5-hash`) |
+| by NID only | 0 |
+| exported functions | 2: NID 0xD632ACDB (`module_start`) twice, at 0x0880435c and at 0x08808d60 (the ELF entry point) |
+| exported variables | 1 (`module_info`, at `sceModuleInfo`) |
+| notes | 0 |
+| `jal` to an import stub in `.text` | 539, to 236 of the 247 stubs |
+| `<name>:` lines in `.text` | 2 (the two exports) |
+
+245 of the 246 names give their NID by SHA-1; `sceImposeBatteryIconStatus` (0x8C943191) does
+not, so it is PSPSDK's name, not a verified one.
+
+Superseded (branch `mips-m3-psp`): "539, to 236 of the 247 stubs". The 539 named `jal`s go to
+236 targets, of which 235 are stubs (538 `jal`s) and one is the export `module_start` at
+0x0880435c (1 `jal`); 12 stubs have no `jal`.
+
+Superseded: "by NID only: 1 (`sceMpeg_0x4571CC64`)" (as merged from `mips-m5-uofw`). With
+`SEARCHED_NIDS` (branch `mips-m5-hash`) `disasm`'s stderr line reads "247 named by NID table,
+0 by NID only", and the one `jal` to that stub (at 0x08936044) ends in
+`; sceMpegAvcDecodeFlush`. The 539 named `jal`s are unchanged.
+
+With the names filtered out (`sed -E '/^[^0 ]/d; s/  ; .*//'`), the `--pcode` listing of the
+whole `.text` is the 3,170,155 lines the `disasm` of branch `mips-m3`'s build prints (a build
+from before this change; byte-identical). The check against the C++ engine ("Allegrex
+(MIPS-2)") was not rerun: `sleigh_ref` was not built here.
+
+### NID sources looked at (2026-11-26)
+
+| source | licence | used |
+|---|---|---|
+| PSPSDK, `src/*/*.S` (pspdev/pspsdk, `40da14ad`) | BSD 3-clause (`LICENSE`; `tools/PrxEncrypter` is GPL-3, not touched) | yes: the table above |
+| ghidra-allegrex (`4e46aa14`) | Apache-2.0 | nothing to use: it ships no NID data (two scripts for PPSSPP `.sym` files) |
+| PPSSPP, the HLE function tables in `Core/HLE` (`c771d854`) | GPL-2.0 or later (file headers) | no: not compatible with Apache-2.0. Read for the structure layouts only |
+| pspdev/psp-ghidra-scripts (`f6bf867a`), `ppsspp_niddb*.xml`, `500_psplibdoc_191008.xml` | repository `LICENSE` is Apache-2.0, but its README says the XML files are from the PSP PRX Libraries Documentation Project, and the file names say PPSSPP | no: the data's own licence is not clear |
+| mathieulh/PSP-PRX-Libraries-Documentation-Project (`3a129e46`), Spenon-dev/PSPLibDoc (`c2834ef4`) | GPL-2.0 (as GitHub reports them; the files were not read) | no |
+| uOFW (uofw/uofw, `f7b06231`) | MIT, with PSPSDK parts under BSD (`COPYING` and README) | no: compatible, but has no name for the one NID PSPSDK lacks here (`sceMpeg` 0x4571CC64): read 2026-11-26, the NID is in no file and no `exports.exp` has a library `sceMpeg` (`src/kd/avcodec` exports `sceMpegbase` only); its `kirk`, `power` and `gh-pages` branches neither |
+
+Superseded: the uOFW row's "only the licence was read; whether it holds a usable NID list was
+not looked at" (as merged from `mips-m5`). uOFW was then read for 0x4571CC64 on branch
+`mips-m5-uofw` (`docs/plans/mips-psp.md`, MIPS-5); `sceMpeg_0x4571CC64` keeps the NID form.
+Superseded (branch `mips-m5-hash`): the NID is now named `sceMpegAvcDecodeFlush` by SHA-1
+search (Names, above), not from a NID source.
+
+Not done: names for imported variables and for other modules' exports beyond the PSPSDK
+table; a second table for what PSPSDK lacks (Superseded in part: `SEARCHED_NIDS`, branch
+`mips-m5-hash`, names the one NID SOCOM's `BOOT.BIN` needed); a PRX with imported variables, with entries of 7
+words or with named export libraries (the target has none, so those paths are only run by the
+hand-made test, which covers one variable import and the module's own export entry).
+
+## The decompiler on MIPS (MIPS-4, branch `mips-m4`, 2026-11-26)
+
+First step: both engines decompile functions of a relocated PSP PRX with the Allegrex language
+and ghidra-allegrex's `allegrex.cspec`, and are compared on samples of SOCOM FTB's `BOOT.BIN`.
+The decisions (the calling convention, the VFPU user ops) and their evidence are in
+`docs/plans/mips-psp.md`, "MIPS-4".
+
+```sh
+rust/build-sla.sh                                # allegrex.sla, with the others
+rust/tools/decomp-ref.sh                         # decomp_dbg, as for x86
+rust/tools/mips-decomp.sh <psp-prx> [corpus]     # default corpus: tools/corpus/socom50.txt
+ghidra-rs prx-xml <psp-prx> <out.xml>            # the image both engines load
+ghidra-rs decompile -i <script>                  # `load file` takes the PRX or the .xml
+```
+
+### How the reference runs
+
+- The system's libbfd reads no MIPS ELF (`objdump -i` lists no MIPS target), so `decomp_dbg`
+  cannot `load file` the PRX or the ELF of `prx-elf`. It loads a `<binaryimage>` file instead
+  (`LoadImageXml`, the format of the upstream datatests): `ghidra-rs prx-xml` writes the image
+  `Image::from_prx` loads (relocated at 0x08804000), one `<bytechunk>` per section, `readonly`
+  as the section is, without the bytes of `SHT_NOBITS` sections (unmapped on both engines).
+  For `BOOT.BIN` the file is 7.8 MB.
+- Its `arch` is `Allegrex:LE:32:default:default`, which `decomp_dbg` resolves through
+  `allegrex.ldefs`. The language directory is given with `-s <dir>`: `mips-decomp.sh` makes
+  one under its output directory, with links to `allegrex.sla`, `allegrex.pspec` and
+  `allegrex.ldefs` and a copy of `allegrex.cspec` without its 15 `<callotherfixup>` elements.
+  Those are `dynamic` (Java's `AllegrexPcodeInjectLibrary` supplies their p-code) and
+  `decomp_dbg` stops with "Missing dynamic inject" at the first VFPU user op that has one. The
+  files in `rust/processors/Allegrex` stay as copied.
+- The prelude is `map function <address>` for each row of `analyze --functions`, then `map
+  function <address> <name>` for each import stub a `jal` of `.text` reaches (the names
+  `disasm` prints). `analyze --decomp-prelude` still refuses a PRX.
+- `mips-decomp.sh` then calls `decomp-diff.sh` unchanged (one script per function for both
+  engines, `PRINT` defaulting to `print C`, the reference cache off).
+
+### What ghidra-rs took
+
+- `console.rs`: `load file` takes a PSP PRX (`Image::from_prx`) or a `<binaryimage>` of the
+  arch above; either is Allegrex with `allegrex.cspec`. A `<binaryimage>` with another arch or
+  a `<symbol>` is refused, so the upstream datatests still do not load.
+- `flow.rs`: an instruction's length is `Sleigh::oneInstruction`'s, with the delay slot. Before,
+  the fall-through of a branch or call was its delay slot, whose p-code then ran a second time
+  (a store in a `jal`'s delay slot printed before and after the call).
+- `cspec.rs`: `<funcptr align=..>` (`funcptr_align`: `ActionDeindirect` drops the low bits of
+  a constant call target, `RuleFuncPtrEncoding` removes the AND that clears them, `JumpBasic`
+  and `JumpAssisted` mask their targets); a prototype's `<localrange>` (`LocalMap`, the
+  local scope's ranges and `getLocalRange`; refused in a `<resolveprototype>`);
+  `<spacebase>` is read, and a function whose p-code holds a varnode at that register (`gp`)
+  is refused: the second spacebase space is not ported; a `dynamic` `<callotherfixup>` is
+  skipped, which leaves its user op a `CALLOTHER`, as in the reference's spec.
+- Nothing else: the return address in `ra`, the float and `join` parameter entries, jump-table
+  recovery and the constant folding that joins `lui`/`addiu` pairs ran as ported for x86.
+
+### On `BOOT.BIN` (2026-11-26)
+
+`print C`, with the reference of `decomp-ref.sh` at master `ed70ec7cd2`:
+
+| corpus | reference ran | identical | differs | ghidra-rs fails | reference fails |
+|---|---|---|---|---|---|
+| `socom50` (stratified) | 50 / 50 | 50 | 0 | 0 | 0 |
+| `socom500` (random) | 500 / 500 | 497 | 1 | 2 | 0 |
+
+- `socom50`: 14 leaf functions of 8 to 96 bytes, 12 with a `jal` to a named import, 12 with a
+  `jr` of another register than `ra`, 12 with a VFPU instruction (the criteria are in the
+  file). Of the 12 with a `jr`, 11 print a `switch`; in one both engines print the same
+  "Could not recover jumptable ... Too many branches".
+- `socom500`: the two failures are "ActionParamDouble: joining double-precision call inputs
+  not implemented in ghidra-rs yet" (0x089200a8, 0x089ecbbc); the difference is `return
+  (bool)0;` for the reference's `return false;` (0x08a6fecc). Both are in the shared
+  decompiler, not in MIPS code.
+- x86 after the change: `PRINT="print C" decomp-diff.sh m8` 8 / 8, `m500` 500 / 500.
+- Test: `mips_delay_slot_print_c` (`tests/console.rs`) decompiles a hand-made function from
+  `tests/data/mips-delay.xml` and compares with `decomp_dbg`'s C.
+
+Not done: the other 10,664 functions; `gp` (no function of this PRX uses it, so the refusal
+never fired); the VFPU injection (the user ops print as calls: `axVar1 = vfpuReadT(fVar3);`);
+`--decomp-prelude` and `--facts` for a PRX; a comparison with Java Ghidra's C.
 
 ## Speed
 
@@ -7608,7 +8904,10 @@ with output sent to `/dev/null`:
 
 ## Limits
 
-- One processor family: x86 (`x86-64.sla` and the 32-bit `x86.sla`). `analyze` takes 32-bit
+- Two processor families: x86 (`x86-64.sla` and the 32-bit `x86.sla`) and, in `disasm` only,
+  little-endian MIPS32 (`mips32le.sla`, stock) and the PSP's Allegrex (`allegrex.sla`, for a
+  PRX). Superseded (2026-11-26, branch `mips-m1`): "One processor family: x86". Superseded
+  (2026-11-26, branch `mips-m2`): "stock: no Allegrex instructions". `analyze` takes 32-bit
   PE files and ELF x86-64 files (functions, bodies, gaps; see "ELF64 analysis"); `--decomp-prelude`
   and the decompiler take both (see "The decompiler on x86-64"); `--abi-callers`, `--store`,
   `edit` and `export` take 32-bit PE files only. Superseded (2026-11-21): "`analyze` takes 32-bit
@@ -7616,8 +8915,9 @@ with output sent to `/dev/null`:
   decompiler take 32-bit PE files only".
 - Context starts from the `.pspec` defaults. Context commits (`globalset`) are recorded per
   address in the `Parse` and apply to later decodes there (flowing ones from that address on);
-  the x86 specs do not use them. Delay slots, `crossbuild`, `inst_next2` and flowref/flowdest
-  are not implemented.
+  the x86 specs do not use them. `crossbuild`, `inst_next2` and flowref/flowdest are not
+  implemented. Superseded (2026-11-26, branch `mips-m1`): "Delay slots ... are not
+  implemented"; they are ("MIPS32 and the PSP (MIPS-1)").
 
 ## Verifying against the C++ engine
 
@@ -7649,7 +8949,10 @@ Results on 2026-11-11 (text and p-code identical in every case):
 | /usr/lib/libcrypto.so.3 | 845,611 | 0 (with p-code) |
 | /usr/lib/libLLVM.so.21.1 | 21,830,419 | 0 (text only) |
 
-`sleigh_ref` uses the 64-bit context defaults for a `.sla` whose path contains `x86-64`, and
+`sleigh_ref` uses the 64-bit context defaults for a `.sla` whose path contains `x86-64`, those
+of `allegrex.pspec` for one whose path contains `allegrex.sla`, of `mips32.pspec` for another one
+whose path contains `mips` (see "MIPS32 and the PSP (MIPS-1)"; a directory named `mips...` on
+the path counts too, so an x86 `.sla` under one gets the wrong defaults), and
 the 32-bit ones of `x86.pspec` (`addrsize=1`, `opsize=1`) otherwise. `ghidra-rs disasm` picks
 `x86.sla` by itself for a 32-bit binary.
 
