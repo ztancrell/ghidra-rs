@@ -59,6 +59,7 @@ fn addr_by_slot(list: &ParamList, i: usize, slot: &mut i32, sz: i32, talign: i32
             Storage::Space { space, offset, .. } => Storage::Space { space: *space, offset: *offset, size: sz as u32 },
             Storage::Stack { offset, .. } => Storage::Stack { offset: *offset, size: sz as u32 },
             Storage::Join(p) => Storage::Join(p.clone()),
+            Storage::FloatExt { .. } => return None,
         });
     }
     if talign > e.align {
@@ -76,7 +77,7 @@ fn addr_by_slot(list: &ParamList, i: usize, slot: &mut i32, sz: i32, talign: i32
     Some(match &e.storage {
         Storage::Space { space, offset, .. } => Storage::Space { space: *space, offset: offset + off, size: sz as u32 },
         Storage::Stack { offset, .. } => Storage::Stack { offset: offset + off, size: sz as u32 },
-        Storage::Join(_) => return None,
+        Storage::Join(_) | Storage::FloatExt { .. } => return None,
     })
 }
 
@@ -158,6 +159,8 @@ pub(crate) fn location(fd: &mut Funcdata, st: &Storage) -> Result<(Space, u64, u
             let size = p.iter().map(|x| x.2).sum();
             (Space::Join, fd.join_pieces(p.clone())?, size)
         }
+        // the varnode has the logical size (`JoinRecord::getUnified`)
+        Storage::FloatExt { piece, logical } => (Space::Join, fd.find_add_join(vec![*piece], *logical)?, *logical),
     })
 }
 
@@ -167,7 +170,7 @@ pub(crate) fn containment(st: &Storage, space: Space, off: u64, size: u32) -> Co
     let (s, base, sz) = match st {
         Storage::Space { space, offset, size } => (Space::Sleigh(*space), *offset, *size),
         Storage::Stack { offset, size } => (Space::Stack, *offset, *size),
-        Storage::Join(_) => return Containment::None,
+        Storage::Join(_) | Storage::FloatExt { .. } => return Containment::None,
     };
     if s != space {
         return Containment::None;
@@ -370,7 +373,13 @@ pub(crate) fn func_link(fd: &mut Funcdata, arch: &Arch, c: CallId) -> Result<boo
         if matches!(st, Storage::Stack { .. }) {
             return err("a locked stack return value: not implemented in ghidra-rs yet");
         }
-        if type_class(&fd.types, locked.output.ty) == TypeClass::Float && fd.types.size(locked.output.ty) != 10 {
+        // a storage the model assigned (`ParamEntry::getAddrBySlot`) makes no float extension
+        // (`smallsize_floatext`, `constructFloatExtensionAddress`) yet; one of the facts is a
+        // join the heritage extends (`Heritage::processJoins`)
+        if matches!(st, Storage::Space { .. })
+            && type_class(&fd.types, locked.output.ty) == TypeClass::Float
+            && fd.types.size(locked.output.ty) != 10
+        {
             return err("a locked float return value needing an extension: not implemented in ghidra-rs yet");
         }
         if fd.types.meta(locked.output.ty) == Meta::Bool {
