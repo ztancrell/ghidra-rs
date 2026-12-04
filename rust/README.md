@@ -691,6 +691,41 @@ byte for byte the same. The `data-pointer-missed` rows (data sites in vtables no
 references, e.g. 0xbcd238) are still missing: they need the slot itself as a reference, which
 only `--data-pointers` makes.
 
+The 19 `data-pointer-missed` sites traced (2026-12-04, master e4222f9bf3, branch
+`abi-missing2`; no code change). The shadow diff of that master: same 56,101, differ 124, Java
+only 150, ghidra-rs only 782; 39 site rows of the ledger are still missing (19 + 16 + 4), and
+six more are stale and marked so in the ledger (0x60dbc0 at 0xbbc0bc, 0x640d00 at 0xbc2d1c,
+0x6e65a0 at 0xbd1310, 0x70b680 at 0xbd200c, 0x70b710 at 0xbd2014, 0x627bf0 at 0x24f8bba:
+ghidra-rs has them as Java). What ends the table at each of the 19, read from a dump of the
+references `address_tables` goes by on its first pass:
+
+- every slot lies in a run of 2 to 4 address words between two reference destinations, both
+  made by instructions (each vtable's start, set by a constructor or destructor); the ledger
+  names the run and the instructions per row. E.g. 0xbcd238: 0xbcd22c..0xbcd238 between the
+  references to 0xbcd22c (from 0x6718db) and to 0xbcd23c (from 0x671be8 and 0xb03580). In two
+  of them the run ends at a word that is no address (a zero at 0xbb1334, a string at 0xbb1464);
+- `table_entry` does there what `AddressTable.getEntry` does: a word after the second that has
+  a reference ends the run (`count > 1 && getReferenceCountTo(currentAddr) > 0`), the table is
+  cut at the next reference destination after its top (`getReferenceDestinationIterator`), and
+  fewer than `minimumTableSize` (5) entries are no table. `OperandReferenceAnalyzer.
+  getAddressTable` at the referenced first word finds the same run, below 5 too. The first
+  word of each run is a site here (an instruction references it); the others are the holes;
+- Java has the pointers, so by the same code it made its table when one of the two references
+  was not there yet: the code that holds it was disassembled later. Java's analysis goes in
+  steps (`AddressTableAnalyzer.added` makes one table per task at 899 and queues the rest
+  again, `processAddressTable` queues its entries for disassembly; `OperandReferenceAnalyzer`
+  at 600 asks `getAddressTable` with the references of the code decoded so far). Here
+  `--functions-from` seeds every function of Java's list at once, so `disassemble` sees every
+  reference before its first table. E.g. 0x671be8 lies in 0x671be0, which Java's
+  `abi_callers.csv` shows referenced from data only (0xbcd21c, 0xbcd23c): the vtable names the
+  function whose reference would cut it. Which of the two references Java lacked is not known
+  for 17 of the 19 (no log of Java's order); for 0xbb1330 and 0xbb1458 it is the first (to
+  0xbb1324 from 0x4cf282, to 0xbb1454 from 0x4f2b1d), since the run cannot go on after them;
+- not ported: it needs Java's order of discovery, which a run from Java's function list does
+  not have (see `../DESIGN.md`, Open). RTTI vftables were ruled out before (branch
+  `abi-missing`: no CompleteObjectLocator before these runs). The 16 `missed-code-undecoded`
+  and 4 `missed-ref-securom-section` sites were not looked at.
+
 Every `violation` site of the reference is written with that status: the eight missing
 before the coverage changes (0x4793ff, 0x47940e, 0x479440, 0x479445, 0x479450, 0x47945b,
 0x479466 through the folded pointer at 0x553224, and 0x6fd52b through the address table at
