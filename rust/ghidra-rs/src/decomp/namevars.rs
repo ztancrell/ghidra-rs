@@ -347,7 +347,7 @@ fn link_symbol(fd: &mut Funcdata, arch: &Arch, vn: VarnodeId) -> Result<Option<S
     let sym = fd.symtab.add_symbol(LOCAL, "", Some(ty), None, Some(entry))?;
     if space == Space::Join {
         // Scope::addMap: each piece of the join is mapped too, from the least significant
-        let pieces = usize::try_from(offset).ok().and_then(|i| fd.joins.get(i)).cloned();
+        let pieces = usize::try_from(offset).ok().and_then(|i| fd.joins.get(i)).map(|j| j.pieces.clone());
         let pieces = pieces.ok_or_else(|| LowlevelError("join address without a record".into()))?;
         let mut off = 0;
         for &(s, o, z) in pieces.iter().rev() {

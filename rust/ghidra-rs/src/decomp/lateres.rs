@@ -16,7 +16,7 @@ fn range(st: &Storage) -> Option<(Space, u64, u32)> {
     match st {
         Storage::Space { space, offset, size } => Some((Space::Sleigh(*space), *offset, *size)),
         Storage::Stack { offset, size } => Some((Space::Stack, *offset, *size)),
-        Storage::Join(_) => None,
+        Storage::Join(_) | Storage::FloatExt { .. } => None,
     }
 }
 
