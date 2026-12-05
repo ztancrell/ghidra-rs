@@ -748,12 +748,42 @@ clear <first>-<last>               instructions overlapping the range are remove
 noreturn <addr> on|off             the no-return flag of a function (or import slot)
 switch <jump> <target>...          the targets of a computed jump
 code <addr>                        disassemble from here (flow is followed)
-override <addr> call_returnreflow <entry>                     fixupFunctionBody: the body is the flow from the entry again
-|none   the flow override of an instruction
+override <addr> call_return|none   the flow override of an instruction
+reflow <entry>                     fixupFunctionBody: the body is the flow from the entry again
 function <entry> create|remove     a function analysis lacks, or one it has
 body <entry> <first>-<last>...     a fixed body in place of the flow from the entry
 thunk <entry> off|<target>         the function is (not) a thunk
+name <entry> <name>                the function's name (console `rename`)
+var <entry> <from> <to>            the variable the decompiler names <from> is named <to>
+comment <addr> <text>              a pre comment at the address (console `comment`)
 ```
+
+### The decompiler's edits
+
+```sh
+ghidra-rs decompile -i <script> --store <file> [--new-store]
+```
+
+The console (`decompile -i`) reads the same store at `load file` (the binary must be the one the
+store names; a store it makes names the analysis without seeds), and two console commands edit
+it. Each is written to the store at once (`<file>.part`, then renamed) and reaches every
+`decompile` from then on, in this run and the next:
+
+- `rename <old> <new>`: the current function (`name`: its `map function`, `load function` and
+  `load addr` take the stored name, and calls to it print it), or a variable of the function
+  decompiled last (`var`, keyed by the name the decompiler gives it; applied when a decompile
+  completes, and to the decompiled function at once).
+- `comment <addr> <text>`: a pre comment (`user2`) at the address, which `print C` places.
+
+Not done: retyping a parameter or local. Ghidra commits a retyped parameter as a locked
+prototype; tried here as one (`parse line extern` on the recovered signature), the decompile
+of a function with a stack parameter fails "restructure_varnode: a locked prototype with a
+parameter on the stack or in a join: not ported" (0x58d030), so the command was left out.
+
+`name`, `var` and `comment` hold the final state, sorted by address after `thunk`;
+`Store::apply` (the analysis) does not read them, so `edit` and `analyze --store` keep them as
+they are. Code: `ghidra-rs/src/console.rs` (the commands), `ghidra-rs/src/decomp/mod.rs`
+(`rename_variable`, `add_comment`).
 
 Superseded (2026-11-17, review of `m3-int6`): version 1 (first line `ghidra-rs-store 1`) wrote
 every kind sorted by address and applied all `clear`, then all `noreturn`, then all `code`
@@ -1219,7 +1249,8 @@ rust/tools/decomp-diff.sh --script <file>      # one script on both engines, ful
   branch `pe-overrides`: 3,369 such lines for mercs2).
 - `decompile -i` reads `load file`, `source`, `map function`, `map externalref`, `readonly`,
   `option`, `fixup apply`, `load function`, `load addr`, `break start`, `decompile`,
-  `print raw`, `continue` and `quit`, and echoes them as `decomp_dbg -i` does. `decompile`
+  `print raw`, `continue` and `quit` (and the store's `rename` and `comment`, see
+  "The decompiler's edits"), and echoes them as `decomp_dbg -i` does. `decompile`
   runs up to the `break start` action (stage S4: at most `assignhigh`, see "Stage S4") and
   `continue` resumes it; a function mapped `nocode` prints `No code for <name>` instead. `print
   C|tree block` fail with "not implemented in ghidra-rs yet (milestone 3, later stages)";

@@ -484,3 +484,22 @@ pub fn parse_line(arch: &mut Arch, text: &str, find: &dyn Fn(&str) -> Option<u64
         }
     }
 }
+
+/// The edits of the project store (`crate::store`, the console's `rename` and `comment`) as the
+/// decompiler takes them.
+///
+/// Renames the variable `from` of the decompiled function's local scope to `to` (`IfcRename`);
+/// false when it has no variable `from`. A name taken in the scope is an error.
+pub fn rename_variable(fd: &mut Funcdata, from: &str, to: &str) -> Result<bool> {
+    let Some(sym) = fd.symtab.find_first_by_name(scope::LOCAL, from) else { return Ok(false) };
+    if fd.symtab.find_first_by_name(scope::LOCAL, to).is_some() {
+        return err(format!("rename: {to} is already a variable of the function"));
+    }
+    fd.symtab.rename_symbol(sym, to);
+    Ok(true)
+}
+
+/// A user's comment at `addr`: a pre comment of the listing (`user2`), which `print C` shows.
+pub fn add_comment(fd: &mut Funcdata, addr: u64, text: &str) {
+    fd.listing_comments.push(facts::ListingComment { kind: "user2".into(), addr, text: text.into() });
+}
