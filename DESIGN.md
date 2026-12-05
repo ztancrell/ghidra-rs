@@ -853,3 +853,5 @@ Open (asked 2026-11-26, with MIPS-1; details in `docs/plans/mips-psp.md`):
   purge already did. Open with it, not decided: whether an owner that FoldSlotFragments made
   again after its thunk was deleted counts as script-made (no purge; 612 records). It belongs
   with the 2026-11-17 `--seeds` question.
+  Superseded (2026-12-04): confirmed by the user, merged; the `--seeds` part is decided (see
+  Decided). Open: the re-made owners (612 records).
