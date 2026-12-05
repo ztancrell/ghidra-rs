@@ -396,6 +396,9 @@ pub fn is_prx(data: &[u8]) -> bool {
     data.starts_with(b"\x7fELF\x01\x01") && u16_at(data, 16) == Ok(ET_MIPS_PSP_PRX) && u16_at(data, 18) == Ok(EM_MIPS)
 }
 
+/// One relocation entry: (type, address, segment added, the word before any relocation).
+type RelEntry = (u8, Option<u32>, Option<u32>, Option<u32>);
+
 /// Apply the entries `rels` of one PSP relocation section to `mem` (the image at its link
 /// addresses, from 0) for load base `base`. `segs[i]` is the link address of program header
 /// `i`, `None` when it is no `PT_LOAD`.
@@ -403,8 +406,10 @@ pub fn relocate(mem: &mut [u8], segs: &[Option<u32>], base: u32, rels: &[u8], st
     let seg = |i: u32| segs.get((i & 0xff) as usize).copied().flatten();
     let word = |mem: &[u8], a: Option<u32>| a.and_then(|a| u32_at(mem, a as usize).ok());
     // (type, address, segment added, the word before any relocation), as PPSSPP's first pass
-    let entries: Vec<(u8, Option<u32>, Option<u32>, Option<u32>)> = rels
-        .chunks_exact(8)
+    let entries: Vec<RelEntry> = rels
+        .as_chunks::<8>()
+        .0
+        .iter()
         .map(|e| {
             let (off, info) = (u32_at(e, 0).unwrap(), u32_at(e, 4).unwrap());
             let addr = seg(info >> 8).and_then(|v| v.checked_add(off));
