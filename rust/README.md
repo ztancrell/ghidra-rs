@@ -8,6 +8,7 @@ as the mercs2 project's Ghidra scripts ExportFunctions.java and ExportGaps.java.
 and the PSP (MIPS-1)"). MIPS-2 (2026-11-26): a PSP PRX is decoded as Allegrex, with the VFPU
 ("Allegrex (MIPS-2)"). MIPS-3 (2026-11-26): `analyze` takes a PSP PRX ("Function discovery on
 MIPS (MIPS-3)"); it uses the PRX's exports and import stubs ("The module tables in `analyze`").
+AArch64 step 1 (2026-12-05): `disasm` also takes a little-endian AArch64 ELF ("AArch64, step 1").
 See `../DESIGN.md` for the scope and plan.
 
 ## Status (2026-11-27): on hold
@@ -20,7 +21,7 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
 | 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-04): 417 / 499 (83.6%) with Java's function list, 243 / 499 (48.7%) with plain discovery |
 | 3. Decompiler | most stages ported | M500 with Java's facts on master: 489 / 499 (98.0%), 0 silent; branch `m3-rest` 493 / 499, not merged |
-| 4. More processors, project DB | in part | MIPS-1, -2, -5 done; MIPS-3 11,398 / 11,399 of Java's functions (switch tables by pattern); MIPS-4 first step 497 / 500 (99.4%) `print C` identical; ARM/AArch64 not started; project store in part |
+| 4. More processors, project DB | in part | MIPS-1, -2, -5 done; MIPS-3 11,398 / 11,399 of Java's functions (switch tables by pattern); MIPS-4 first step 497 / 500 (99.4%) `print C` identical; AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`, analysis and decompiler not started; ARM (32-bit) not started; project store in part |
 
 There is no single overall percentage: two of four milestones are done, and the open work
 in 3 and 4 is not sized. Waiting when work resumes: the `m3-rest` full check pass (rerun
@@ -62,7 +63,8 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
   (through `ghidra-rs prx-xml`), on `tools/corpus/socom50.txt` or another list ("The
   decompiler on MIPS (MIPS-4)").
 - `ghidra-rs/tests/decode.rs`: decodes a fixed byte sequence and checks text and p-code; a
-  MIPS32 `jal` with its delay slot; an Allegrex VFPU `vdot.t` and integer `max`.
+  MIPS32 `jal` with its delay slot; an Allegrex VFPU `vdot.t` and integer `max`; an AArch64
+  `stp`.
 - `ghidra-rs/src/abi.rs`: port of CheckAbiCallers.java: per-byte register liveness walks
   over p-code register reads and writes.
 - `ghidra-rs/tests/analysis.rs`: function discovery and both CSV writers on a fixed 32-bit blob;
@@ -93,7 +95,7 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
 - `ghidra-rs/tests/abi.rs`: register reads and writes (sub-registers as base-register bytes)
   of a few fixed instructions.
 - `build-sla.sh`: builds Ghidra's SLEIGH compiler and compiles `x86-64.sla`, `x86.sla`,
-  MIPS's `mips32le.sla` and the PSP's `allegrex.sla`.
+  MIPS's `mips32le.sla`, `AARCH64.sla` and the PSP's `allegrex.sla`.
 - `processors/Allegrex/`: the Allegrex (PSP) SLEIGH spec of ghidra-allegrex, copied unmodified
   (`data/languages`), with its `LICENSE` (Apache 2.0) and a `NOTICE` naming the source commit
   ("Allegrex (MIPS-2)").
@@ -156,7 +158,7 @@ Needs Rust (stable), and g++, make and zlib headers for the SLEIGH compiler.
 
 ```sh
 cd rust
-./build-sla.sh             # once, and again whenever the x86, MIPS or Allegrex .slaspec/.sinc files change
+./build-sla.sh             # once, and again whenever the x86, MIPS, AArch64 or Allegrex .slaspec/.sinc files change
 cargo build --release
 cargo test --release
 ```
@@ -166,7 +168,8 @@ cargo test --release
 `build-sla.sh` copies the C++ sources from `Ghidra/Features/Decompiler/src/decompile/cpp`
 into `rust/target/sleigh-build`, builds the `sleigh_opt` target there (using the checked-in
 bison/flex outputs, so the upstream tree is not touched) and runs, for `x86-64`, `x86`,
-`mips32le` (in `Ghidra/Processors/MIPS/data/languages`; 166 KB) and `allegrex` (in
+`mips32le` (in `Ghidra/Processors/MIPS/data/languages`; 166 KB), `AARCH64` (in
+`Ghidra/Processors/AARCH64/data/languages`; 495 KB) and `allegrex` (in
 `rust/processors/Allegrex/data/languages`; 68 KB):
 
 ```sh
@@ -188,7 +191,8 @@ option selects one yet. A little-endian MIPS binary gets `mips32le.sla` with `mi
 (the language `MIPS:LE:32:default` of `mips.ldefs`), unless it is a PSP PRX: that gets
 `allegrex.sla` with `allegrex.pspec` ("Allegrex (MIPS-2)"). With `--sla` or `GHIDRA_RS_SLA` a
 MIPS file gets the `.pspec` named after the given `.sla` when there is one, `mips32.pspec` next
-to it otherwise.
+to it otherwise. A little-endian AArch64 ELF gets `AARCH64.sla` with `AARCH64.pspec` (the
+language `AARCH64:LE:64:v8A` of `AARCH64.ldefs`; "AArch64, step 1").
 
 ## Usage
 
@@ -197,7 +201,7 @@ ghidra-rs disasm <binary|psp-prx> [--func <symbol>|--addr <hex>] [--count N] [--
 ```
 
 The binary is an ELF, PE or Mach-O file for x86-64 or 32-bit x86, a little-endian MIPS32 ELF,
-or a PSP PRX (loaded at 0x08804000 with its relocations applied; addresses are loaded
+a little-endian AArch64 ELF ("AArch64, step 1"), or a PSP PRX (loaded at 0x08804000 with its relocations applied; addresses are loaded
 addresses, a line on stderr counts the relocations, and `--func` is refused). For a PRX a
 second line on stderr describes the module, a `<name>:` line precedes each import stub and
 exported function, and a `j` or `jal` to one ends in `  ; <name>` ("PSP module info, imports
@@ -212,8 +216,8 @@ and NID names (MIPS-5)"). No other file gets names in `disasm`.
 - `--pcode`: print the p-code ops under each instruction.
 
 Output is `address  bytes  MNEMONIC operands` in Ghidra's spelling. Bytes Ghidra's spec
-cannot decode print as `(bad: ...)`, and the sweep moves on one byte (on MIPS: the whole
-4-byte word).
+cannot decode print as `(bad: ...)`, and the sweep moves on one byte (on MIPS and AArch64: the
+whole 4-byte word).
 
 ```
 $ ghidra-rs disasm /usr/bin/ls --count 2 --pcode
@@ -8970,6 +8974,71 @@ Not done: the other 10,664 functions; `gp` (no function of this PRX uses it, so 
 never fired); the VFPU injection (the user ops print as calls: `axVar1 = vfpuReadT(fVar3);`);
 `--decomp-prelude` and `--facts` for a PRX; a comparison with Java Ghidra's C.
 
+## AArch64, step 1 (branch `worktree-agent-a47228cb75bd7aaf7`, 2026-12-05)
+
+`disasm` takes a little-endian AArch64 ELF: milestone 1 (load, decode, p-code) for the
+language `AARCH64:LE:64:v8A` of `AARCH64.ldefs`. Nothing else does: `analyze`, the decompiler
+and the facts are not wired for AArch64, and 32-bit ARM (ARM/Thumb) is not started.
+
+- `build-sla.sh` compiles `Ghidra/Processors/AARCH64/data/languages/AARCH64.slaspec` into
+  `AARCH64.sla` next to it (495 KB).
+- `disasm` picks that `.sla` for a file whose machine is AArch64 and whose data is little
+  endian (`Sleigh::aarch64_sla_path`); `Sleigh::load` finds `AARCH64.pspec` next to it, whose
+  `<context_set>` puts `ShowPAC`, `PAC_clobber`, `ShowBTI` and `ShowMemTag` at 0. A word that
+  does not decode is skipped whole (4 bytes), as on MIPS.
+- The decoder itself did not change: this binary needed nothing of the engine that the x86 and
+  MIPS specs had not already brought.
+- Not handled: a big-endian file (`AARCH64BE.sla`) and an ILP32 file (the languages
+  `AARCH64:LE:32:ilp32` and `AARCH64:BE:32:ilp32`, which truncate the `ram` space) are refused;
+  the Apple Silicon language (`AARCH64_AppleSilicon.slaspec`) is not built, so a Mach-O arm64
+  file is decoded with the plain v8A spec, unchecked.
+
+### The sample
+
+Debian's `coreutils` 9.7-3 for arm64 (trixie), from the official mirror; only `ls` is taken
+out of it, as data (nothing of the package is run):
+
+| | |
+|---|---|
+| package | `coreutils_9.7-3_arm64.deb` (`https://deb.debian.org/debian/pool/main/c/coreutils/`) |
+| sha256 of the `.deb` | `99b2531e8d16e4f2d3f239ae3cb57913ec1f43764d2d6cd5c69154cbb1e57f3e` (the value of trixie's `main/binary-arm64/Packages` index) |
+| sha256 of `usr/bin/ls` | `0c062cc32ec13a8b0542c25659bd52faec0659f49b9efdd45eb383b26f1e10f5` |
+| `.text` | 0x4480, 0x17694 bytes (95,892) |
+
+```sh
+mkdir -p target/corpus-arm64/x && cd target/corpus-arm64
+curl -fsS -O https://deb.debian.org/debian/pool/main/c/coreutils/coreutils_9.7-3_arm64.deb
+ar x coreutils_9.7-3_arm64.deb data.tar.xz && tar -xf data.tar.xz -C x ./usr/bin/ls && rm data.tar.xz
+```
+
+### Against the C++ engine (2026-12-05)
+
+`tools/sleigh_ref.cc` takes `AARCH64.sla` (the context defaults of `AARCH64.pspec`; a word
+that does not decode is skipped whole, as in `disasm`). The whole `.text` of that `ls`, linear
+sweep, text and p-code. The raw file is rebuilt from the bytes column as in the MIPS check; it
+is the same as the 95,892 bytes at offset 0x4480 of the file (`dd` and `cmp`).
+
+```sh
+cd target && mkdir -p aarch64-check && cd aarch64-check
+../release/ghidra-rs disasm ../corpus-arm64/x/usr/bin/ls --addr 4480 --count 1000000000 --pcode > rs-full.txt
+grep '^0' rs-full.txt | cut -c19-49 | sed 's/(bad.*//' | xxd -r -p > text.raw
+../sleigh_ref ../../../Ghidra/Processors/AARCH64/data/languages/AARCH64.sla text.raw 4480 pcode > ref.txt
+sed -E 's/^([0-9a-f]{16})  ([0-9a-f]{2} ?)+ +/\1  /; s/^([0-9a-f]{16})  \(bad.*/\1  (bad)/; s/    <no p-code.*/    <no p-code>/' rs-full.txt > rs.txt
+cmp rs.txt ref.txt
+```
+
+| | words |
+|---|---|
+| `.text` | 23,973 |
+| decoded, text and p-code identical to the C++ engine | 23,973 |
+| decoded, no p-code | 0 |
+| not decodable | 0 |
+| differing lines (of 102,391) | 0 |
+
+What this run does not show: it is one small binary of 106 distinct mnemonics, so most of
+the spec (SVE, most of NEON, the system instructions) was not decoded once; no larger arm64
+file was tried. Test: `decode_aarch64` (`tests/decode.rs`) holds one `stp` of it.
+
 ## Speed
 
 Measured on 2026-11-11 with a release build on a 12-thread machine (one thread used). The
@@ -8986,7 +9055,8 @@ with output sent to `/dev/null`:
 
 - Two processor families: x86 (`x86-64.sla` and the 32-bit `x86.sla`) and, in `disasm` only,
   little-endian MIPS32 (`mips32le.sla`, stock) and the PSP's Allegrex (`allegrex.sla`, for a
-  PRX). Superseded (2026-11-26, branch `mips-m1`): "One processor family: x86". Superseded
+  PRX). A third in `disasm` only (2026-12-05): little-endian AArch64 (`AARCH64.sla`; "AArch64,
+  step 1"). Superseded (2026-11-26, branch `mips-m1`): "One processor family: x86". Superseded
   (2026-11-26, branch `mips-m2`): "stock: no Allegrex instructions". `analyze` takes 32-bit
   PE files and ELF x86-64 files (functions, bodies, gaps; see "ELF64 analysis"); `--decomp-prelude`
   and the decompiler take both (see "The decompiler on x86-64"); `--abi-callers`, `--store`,
@@ -9030,6 +9100,7 @@ Results on 2026-11-11 (text and p-code identical in every case):
 | /usr/lib/libLLVM.so.21.1 | 21,830,419 | 0 (text only) |
 
 `sleigh_ref` uses the 64-bit context defaults for a `.sla` whose path contains `x86-64`, those
+of `AARCH64.pspec` for one whose path contains `AARCH64.sla` ("AArch64, step 1"), those
 of `allegrex.pspec` for one whose path contains `allegrex.sla`, of `mips32.pspec` for another one
 whose path contains `mips` (see "MIPS32 and the PSP (MIPS-1)"; a directory named `mips...` on
 the path counts too, so an x86 `.sla` under one gets the wrong defaults), and
