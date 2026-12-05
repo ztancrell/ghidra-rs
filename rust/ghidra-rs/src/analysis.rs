@@ -674,7 +674,8 @@ pub struct Analysis {
     /// has one `computed`; Java makes a COMPUTED_CALL reference for each value a flow brings
     /// (cases of a switch that set a register and share one `jalr`).
     computed_calls: BTreeSet<u32>,
-    /// MIPS: the `<possiblefuncstart/>` matches of Function Start Search, for its delayed task.
+    /// The `<possiblefuncstart/>` matches of the last Function Start Search, for its delayed
+    /// task (MIPS, and x86 with x86win_patterns.xml).
     possible_starts: BTreeSet<u32>,
     /// Function Start Search on x86-64: undefined bytes after something defined where a
     /// `<funcstart after="defined"/>` pattern matches (`start_search_gcc64`; none is applied).
@@ -783,6 +784,26 @@ const POST_FILL: [Pat; 19] = [
     &[(0x55, 0xff), (0x57, 0xff), (0x56, 0xff), (0x53, 0xff)],
 ];
 const POST_JMP: [Pat; 4] = [POST_FILL[0], POST_FILL[4], POST_FILL[5], POST_FILL[6]];
+// x86win_patterns.xml, the two <patternpairs> of <possiblefuncstart/>: `PUSH imm8 : PUSH imm32 :
+// CALL` after `CC` filler, and (`after="defined"`) `PUSH reg : MOV reg,[ESP + small]` after
+// filler, a return or a jump.
+const PRE_CC: [Pat; 3] = [&[(0xcc, 0xff); 2], &[(0xcc, 0xff); 3], &[(0xcc, 0xff); 4]];
+const POST_PUSH_CALL: [Pat; 1] = [&[(0x6a, 0xff), (0, 0), (0x68, 0xff), (0, 0), (0, 0), (0, 0), (0, 0), (0xe8, 0xff)]];
+const PRE_DEFINED: [Pat; 8] =
+    [PRE_FILL[0], PRE_FILL[1], PRE_FILL[2], PRE_FILL[3], PRE_FILL[4], PRE_FILL[5], PRE_JMP[0], PRE_JMP[1]];
+const POST_PUSH_MOV: [Pat; 1] = [&[(0x50, 0xf8), (0x8b, 0xff), (0x44, 0xc7), (0x24, 0x3f), (0x00, 0xe3)]];
+
+/// What one search of Function Start Search found (FunctionStartAnalyzer's `funcResult`,
+/// `potentialFuncResult` and `disassemResult`, FunctionStartAnalyzer.java:86-89).
+#[derive(Default, Debug, PartialEq, Eq)]
+struct StartHits {
+    /// `<funcstart/>` matches to make a function at
+    funcs: BTreeSet<u32>,
+    /// `<possiblefuncstart/>` matches, for the delayed creator; none is in `funcs`
+    possible: BTreeSet<u32>,
+    /// the matches of both at undefined bytes: to disassemble
+    disassemble: BTreeSet<u32>,
+}
 
 fn matches(bytes: &[u8], pat: &[(u8, u8)]) -> bool {
     bytes.len() >= pat.len() && pat.iter().zip(bytes).all(|(&(v, m), &b)| b & m == v & m)
@@ -1108,6 +1129,7 @@ impl Analysis {
             Rtti,
             AddressTables,
             StartSearchAfterData,
+            StartSearchAfterCode,
             SharedReturns,
             SlotJumps,
             Purge,
@@ -1142,15 +1164,28 @@ impl Analysis {
             // ConstantPropagationAnalyzer (REFERENCE_ANALYSIS.before() x4) on each batch: only its
             // jumps through a pointer, with the thunks the Reference analyzer makes of them
             analyzer("Constant Reference Analyzer", Kind::Function, priority::REFERENCE_ANALYSIS - 4, Task::SlotJumps),
-            // PossibleDelayedFunctionCreator (DATA_ANALYSIS.after()), which Function Start Search
-            // schedules once on its `<possiblefuncstart/>` matches (MIPS only here)
-            analyzer(
-                "Function Start Search delayed",
-                Kind::Instruction,
-                priority::DATA_ANALYSIS + 1,
-                Task::StartDelayed,
-            ),
+            // PossibleDelayedFunctionCreator (DATA_ANALYSIS.after(), FunctionStartAnalyzer.java:
+            // 986-1010), which a Function Start Search schedules once on its
+            // `<possiblefuncstart/>` matches (MIPS, and x86 with x86win_patterns.xml)
+            analyzer("Function Start Search delayed", Kind::OneTime, priority::DATA_ANALYSIS + 1, Task::StartDelayed),
         ];
+        // FunctionStartPostAnalyzer (FunctionStartPostAnalyzer.java:28-30,
+        // DATA_TYPE_PROPOGATION.before().before()): the search again, over the instructions
+        // added. It runs where a pattern must follow code (canAnalyze, hasCodeConstraints):
+        // x86win_patterns.xml has `after="defined"`.
+        // lean: not on x86-64, whose `<funcstart after="defined"/>` patterns are not applied
+        // (`start_search_gcc64`). Upgrade: with those patterns
+        let after_code = !img.elf64 && !img.mips;
+        if after_code {
+            analyzers.push(analyzer(
+                "Function Start Search After Code",
+                Kind::Instruction,
+                priority::DATA_TYPE_PROPOGATION - 2,
+                Task::StartSearchAfterCode,
+            ));
+        }
+        // the instruction starts the instruction analyzers were told of (codeDefined)
+        let mut told = vec![false; if after_code { (an.code_hi - an.code_lo) as usize } else { 0 }];
         if img.mips {
             // the Reference and Data Reference analyzers (REFERENCE_ANALYSIS, after the constants
             // of the address analyzer): on each batch of functions
@@ -1218,8 +1253,9 @@ impl Analysis {
                 Task::StartSearchAfterData if img.mips => {}
                 Task::StartSearch if img.mips => {
                     an.start_search_mips(img, sl, &mut p, &mut owner, &mut queue)?;
-                    mgr.notify(Kind::Instruction, &an.possible_starts);
+                    mgr.notify(Kind::OneTime, &an.possible_starts);
                 }
+                Task::StartSearchAfterCode if !after_code => {}
                 // MIPS: the code Java disassembles at the code addresses instructions make
                 // (`lui`/`addiu` pairs: callbacks) and at pointers in data, by `disassemble`'s
                 // rules; no function is made there, but its calls make theirs. Then the functions
@@ -1251,9 +1287,20 @@ impl Analysis {
                         .collect();
                     an.funcs.extend(new);
                 }
-                Task::StartSearch | Task::StartSearchAfterData => {
-                    an.start_search(img, sl, &mut p, &mut owner, &mut queue)
+                // x86win_patterns.xml. Function Start Search: one search of the executable
+                // blocks, as the program is before any of its matches is disassembled
+                Task::StartSearch => {
+                    let all = exec().flat_map(|s| s.addr..s.addr + s.data.len() as u32);
+                    let hits = an.start_hits_x86(img, &owner, all, &HashSet::new());
+                    an.start_apply(img, sl, &mut p, &mut owner, &mut queue, hits, true);
+                    mgr.notify(Kind::OneTime, &an.possible_starts);
                 }
+                Task::StartSearchAfterCode => {
+                    let hits = an.start_hits_x86(img, &owner, set.iter().copied(), &an.pure_data_refs());
+                    an.start_apply(img, sl, &mut p, &mut owner, &mut queue, hits, false);
+                    mgr.notify(Kind::OneTime, &an.possible_starts);
+                }
+                Task::StartSearchAfterData => an.start_search(img, sl, &mut p, &mut owner, &mut queue),
                 Task::SharedReturns => an.shared_returns(&set),
                 Task::SlotJumps => slot_thunks = an.slot_jumps(img, sl, &mut p, &mut owner, &set),
                 // X86FunctionPurgeAnalyzer.canAnalyze: 32-bit only
@@ -1301,6 +1348,17 @@ impl Analysis {
                 }
                 body_noreturn = std::mem::replace(&mut an.noreturn, known);
                 mgr.notify(Kind::Function, &defined);
+            }
+            // AutoAnalysisManager.codeDefined: the instructions the task added
+            if after_code {
+                let mut added = BTreeSet::new();
+                for (o, (&b, t)) in owner.iter().zip(told.iter_mut()).enumerate() {
+                    if b == 1 && !*t {
+                        added.insert(an.code_lo + o as u32);
+                    }
+                    *t = b == 1;
+                }
+                mgr.notify(Kind::Instruction, &added);
             }
         }
         if exact {
@@ -2245,6 +2303,149 @@ impl Analysis {
             .map(|i| img.read_u32(table.checked_add(4 * i)?).filter(|&t| t % 4 == 0 && t >= sec.addr && t < end))
             .collect();
         Some((table, cases?))
+    }
+
+    /// `Listing.getInstructionContaining`, from the bytes' owners: the instruction that holds `a`.
+    fn instruction_containing(&self, owner: &[u8], a: u32) -> Option<u32> {
+        if a < self.code_lo || a >= self.code_hi {
+            return None;
+        }
+        let mut o = (a - self.code_lo) as usize;
+        while o > 0 && owner[o] == 2 {
+            o -= 1;
+        }
+        (owner[o] == 1).then(|| self.code_lo + o as u32)
+    }
+
+    /// FunctionStartAction.checkAlreadyInFunctionAbove (FunctionStartAnalyzer.java:475-530).
+    /// With a function right above (holding the byte before `a`): whether `a` is in that same
+    /// function. Without one: whether the instruction before falls through to `a`, or a
+    /// reference that is not a plain data reference comes to `a` (`flows`: every flow, READ and
+    /// WRITE destination).
+    fn in_function_above(&self, owner: &[u8], a: u32, flows: &HashSet<u32>) -> bool {
+        let before = a.checked_sub(1).and_then(|b| self.instruction_containing(owner, b));
+        if let Some(above) = before.and_then(|b| self.body_owner.get(&b)) {
+            return self.body_owner.get(&a) == Some(above);
+        }
+        let falls = |b: u32| {
+            self.insns.get(&b).is_some_and(|i| i.falls_through() && !self.call_return(b, i) && b + i.len as u32 == a)
+        };
+        before.is_some_and(falls) || flows.contains(&a)
+    }
+
+    /// FunctionStartAction.checkAfterName for `after="defined"` (FunctionStartAnalyzer.java:
+    /// 392-447): `a` starts its block, or an instruction holds the byte before (and `a` is not
+    /// in the function above), or defined data does (here: the bytes of a switch table), or
+    /// only plain data references come to `a` (`pure_data`: their destinations).
+    fn after_defined(&self, img: &Image, owner: &[u8], a: u32, flows: &HashSet<u32>, pure_data: &HashSet<u32>) -> bool {
+        if img.block_of(a).is_none_or(|s| s.addr == a) {
+            return true;
+        }
+        if self.instruction_containing(owner, a - 1).is_some() {
+            return !self.in_function_above(owner, a, flows);
+        }
+        let data = a > self.code_lo && owner.get((a - 1 - self.code_lo) as usize) == Some(&3);
+        data || pure_data.contains(&a) && !flows.contains(&a)
+    }
+
+    /// The destinations of the plain data references (pureDataReferencesOnly,
+    /// FunctionStartAnalyzer.java:457-473): of the instructions' constants that are no READ or
+    /// WRITE, and of the pointers of the address tables.
+    // lean: Java's references here are those its Reference, Data Reference and constant
+    // analyzers made by then; these are the constants the local fold sees. Upgrade: a reference
+    // store kept by the analyzers of the queue
+    fn pure_data_refs(&self) -> HashSet<u32> {
+        let mut refs: HashSet<u32> = self.table_slots.values().copied().collect();
+        for i in self.insns.values() {
+            refs.extend(i.refs.iter().filter(|r| !i.rw.contains(r)));
+            refs.extend(&i.code_imms);
+        }
+        refs
+    }
+
+    /// The search of FunctionStartAnalyzer.added (FunctionStartAnalyzer.java:795-812) over
+    /// `addrs`, with the four `<patternpairs>` of x86win_patterns.xml: each match goes through
+    /// its action's prerequisite (checkAfterName) and applyActionToSet
+    /// (FunctionStartAnalyzer.java:288-325). A match at undefined bytes is to be disassembled;
+    /// a match at an instruction in no function is taken unless `in_function_above`; a match
+    /// inside an instruction or in a function does nothing. `pure_data`: `pure_data_refs`, or
+    /// none where no analyzer has made a data reference yet.
+    // lean: the other patterns of the file are not searched: `<funcstart after="data"/>`, the
+    // labelled starts (`__alloca_probe`, `__EH_epilog3`, ...) and `validcode="function"`.
+    // Upgrade: read the file with `start_patterns` and port those attributes
+    fn start_hits_x86(
+        &self,
+        img: &Image,
+        owner: &[u8],
+        addrs: impl Iterator<Item = u32>,
+        pure_data: &HashSet<u32>,
+    ) -> StartHits {
+        let mut flows: HashSet<u32> = self.tables.values().flatten().copied().collect();
+        for i in self.insns.values() {
+            flows.extend(i.target);
+            flows.extend(i.computed);
+            flows.extend(&i.rw);
+        }
+        let mut hits = StartHits::default();
+        let mut sec: Option<&Section> = None;
+        for a in addrs.filter(|&a| a >= self.code_lo && a < self.code_hi) {
+            if sec.is_none_or(|s| a < s.addr || ((a - s.addr) as usize) >= s.data.len()) {
+                sec = img.block_of(a);
+            }
+            let Some(s) = sec.filter(|s| s.exec) else { continue };
+            let (d, o) = (&s.data, (a - s.addr) as usize);
+            let func = pair_hit(d, o, &PRE_FILL, &POST_FILL) || pair_hit(d, o, &PRE_JMP, &POST_JMP);
+            let possible = pair_hit(d, o, &PRE_CC, &POST_PUSH_CALL)
+                || pair_hit(d, o, &PRE_DEFINED, &POST_PUSH_MOV) && self.after_defined(img, owner, a, &flows, pure_data);
+            if !func && !possible {
+                continue;
+            }
+            let take = match owner[(a - self.code_lo) as usize] {
+                0 => hits.disassemble.insert(a),
+                1 => !self.body_owner.contains_key(&a) && !self.in_function_above(owner, a, &flows),
+                _ => false,
+            };
+            if take {
+                // potentialFuncResult.subtract(funcResult)
+                let set = if func { &mut hits.funcs } else { &mut hits.possible };
+                set.insert(a);
+            }
+        }
+        hits
+    }
+
+    /// What FunctionStartAnalyzer.added does with its search's results
+    /// (FunctionStartAnalyzer.java:814-840): the function starts are disassembled now and made
+    /// functions (by the caller's CreateFunctionCmd), the possible starts are disassembled
+    /// after them and left in `possible_starts` for the delayed creator. With `sweep`, the
+    /// function starts at undefined bytes are left to `start_search`, which runs in between.
+    #[allow(clippy::too_many_arguments)]
+    fn start_apply(
+        &mut self,
+        img: &Image,
+        sl: &Sleigh,
+        p: &mut crate::sleigh::Parse,
+        owner: &mut [u8],
+        queue: &mut Vec<u32>,
+        hits: StartHits,
+        sweep: bool,
+    ) {
+        for &a in &hits.funcs {
+            let undefined = hits.disassemble.contains(&a);
+            if !(undefined && sweep) {
+                self.funcs.insert(a);
+            }
+            if undefined && !sweep {
+                queue.push(a);
+            }
+        }
+        self.descend(img, sl, p, owner, queue, &mut Vec::new());
+        if sweep {
+            self.start_search(img, sl, p, owner, queue);
+        }
+        queue.extend(hits.disassemble.iter().filter(|a| !hits.funcs.contains(a)));
+        self.descend(img, sl, p, owner, queue, &mut Vec::new());
+        self.possible_starts = hits.possible;
     }
 
     /// Function Start Search: functions at prologue patterns in bytes no code covers yet, each
@@ -3922,6 +4123,45 @@ mod tests {
         s.add(0, u32::MAX);
         s.remove(0, 5);
         assert_eq!(s.ranges().collect::<Vec<_>>(), [(6, u32::MAX)]);
+    }
+
+    #[test]
+    fn start_match_at_an_instruction_outside_every_function() {
+        // 0x10 `RET` ends function 0x10; 0x11 is code in no function after it; 0x20 `NOP`
+        // (in no function) falls into 0x21; 0x31 follows undefined bytes
+        let insns = [
+            (0x10, Flow::Return, None),
+            (0x11, Flow::Return, None),
+            (0x20, Flow::Fall, None),
+            (0x21, Flow::Return, None),
+        ];
+        let (mut an, _) = bare(&insns, &[0x10]);
+        an.code_hi = 0x40;
+        let mut owner = [0u8; 0x40];
+        for a in [0x10, 0x11, 0x20, 0x21] {
+            owner[a] = 1;
+        }
+        let none = HashSet::new();
+        assert!(!an.in_function_above(&owner, 0x11, &none));
+        assert!(an.in_function_above(&owner, 0x21, &none));
+        // a flow (or READ, WRITE) reference makes it part of other code
+        assert!(an.in_function_above(&owner, 0x31, &HashSet::from([0x31])));
+        assert!(!an.in_function_above(&owner, 0x31, &none));
+        // `C3` then `PUSH ESI : MOV ESI,[ESP + 8]` (`possiblefuncstart after="defined"`) at an
+        // instruction, at undefined bytes after an instruction, and after undefined bytes
+        let mut data = vec![0u8; 0x40];
+        data[0x10] = 0xc3;
+        data[0x11..0x16].copy_from_slice(&[0x56, 0x8b, 0x74, 0x24, 0x08]);
+        data[0x2f] = 0xc3;
+        data[0x30..0x35].copy_from_slice(&[0x56, 0x8b, 0x74, 0x24, 0x08]);
+        let text = Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0, data };
+        let img = Image { sections: vec![text], ..Image::default() };
+        let hits = an.start_hits_x86(&img, &owner, 0..0x40, &none);
+        assert_eq!((hits.funcs.len(), hits.possible), (0, BTreeSet::from([0x11])));
+        owner[0x2f] = 1;
+        let hits = an.start_hits_x86(&img, &owner, 0..0x40, &none);
+        assert_eq!(hits.possible, BTreeSet::from([0x11, 0x30]));
+        assert_eq!(hits.disassemble, BTreeSet::from([0x30]));
     }
 
     /// An analysis of `insns` alone (no image), with a function at each of `funcs` made in

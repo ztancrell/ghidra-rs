@@ -962,6 +962,8 @@ are call targets Java reaches from code ghidra-rs does not decode yet; they had 
 `CC` + `SUB ESP`). Not fixed: porting Function Start Search After Code with its delayed creator
 over the code the constants pass reaches gave 22,389 / 900 / 272 and made none of the 297, because
 the constants pass does not disassemble those targets (0x4036e0, 0x4129b0); that pass comes first.
+Superseded (2026-12-05): the port is in the code now, see "Function starts at code outside every
+function"; it makes 30 functions and still none of these, for the same cause.
 Superseded: 22,390 / 899 / 325 as the current plain-discovery count. With the fix, own plain facts
 (`analyze --protos --facts`, 71 s) against Java: M500 identical 177 / 499 (loud 128, silent 194;
 before 177, 122, 200), M8 identical 2 / 7 (loud 2, silent 3, as before). The shadow check's command
@@ -8290,6 +8292,66 @@ warnings` fails on the MacBook's toolchain in four places this branch does not t
 `pop-equal locals-equal params-differ` (634 records) is not the Stack analyzer: Java has the
 parameters of a prototype it applied by name (0x1cdc53c `__heap_alloc`, `size_t _Size`). Not
 looked at further.
+
+### Function starts at code outside every function (branch `start-after-code`, 2026-12-05)
+
+Three pieces of Java's Function Start Search, ported for x86 with `x86win_patterns.xml`
+(`analysis.rs`: `start_hits_x86`, `in_function_above`, `after_defined`, `start_apply`):
+
+- **A match at an instruction in no function** (`applyActionToSet`,
+  FunctionStartAnalyzer.java:288-325) is a start unless `checkAlreadyInFunctionAbove`
+  (:475-530): the function holding the byte before also holds the match, or, with no function
+  above, the instruction before falls through to it or a flow, READ or WRITE reference comes
+  to it. A match at undefined bytes is disassembled; a match inside an instruction or in a
+  function does nothing.
+- **The two `<possiblefuncstart/>` pair sets** (`CC CC` + `PUSH imm8 : PUSH imm32 : CALL`, and
+  with `after="defined"` filler, a return or a jump + `PUSH reg : MOV reg,[ESP + small]`) are
+  searched with the two `<funcstart/>` sets. `after="defined"` is `checkAfterName` (:392-447).
+  Their matches are disassembled after the function starts and go to
+  `PossibleDelayedFunctionCreator` ("Function Start Search delayed", 701, now on x86 too): a
+  function unless a conditional jump goes there or a function holds it. The delayed task is of
+  the queue's new kind `OneTime` (`scheduleOneTimeAnalysis`), so code notifications do not reach it.
+- **Function Start Search After Code** (FunctionStartPostAnalyzer, an instruction analyzer at
+  898): the same search over the instructions added since its last run. The queue now sends
+  the instruction starts each task added to the instruction analyzers (`codeDefined`).
+
+Function Start Search (402) searches once, on the program as it is before any match is
+disassembled; the old sweep of the `<funcstart/>` pairs over undefined bytes still runs after it,
+and alone as Function Start Search After Data (not Java's; to port).
+
+Not ported: the file's other patterns (`<funcstart after="data"/>`, the labelled starts,
+`validcode="function"`); After Code on x86-64 (its `after="defined"` patterns are not applied).
+The plain data references of `pureDataReferencesOnly` are the constants of the local fold and
+the address-table pointers, not Java's reference store, and none at 402.
+
+**Measured** (mercs2, the Mac, against the 12.3 facts; before is master `8df55292d4`):
+
+| | before | after |
+|---|---|---|
+| purge unknown here, known in Java (`facts-locals-why.awk`, `pop-ours-unknown`, Java's list) | 1,148 | 1,120 |
+| `func` records equal / different (Java's list) | 41,520 / 3,457 | 41,546 / 3,431 |
+| plain discovery: functions | 29,721 | 29,751 |
+| plain discovery against the 44,990 of Java's facts: both / Java only / ghidra-rs only | 27,341 / 17,649 / 2,380 | 27,370 / 17,620 / 2,381 |
+| own facts on M500, Java's list | 417 / 499 | 417 / 499 (loud 18, silent 64) |
+| own facts on M500, plain | 243 / 499 | 243 / 499 (loud 120, silent 136) |
+| own facts on M8, Java's list / plain | not rerun | 5 / 7, 2 / 7 |
+
+30 functions are new, 29 of them in Java's facts (the other: 0x9e138b); none is lost.
+
+**The blocker stands.** None of the five samples of the 2026-11-18 trace is made (0x4036e0,
+0x4129b0, 0x429480, 0x464590, 0x4353c0). Their bytes follow `CC` filler that is no instruction,
+so at 402 `after="defined"` needs a plain data reference, and there is none yet (in Java
+neither). Java gets them later: its Reference analyzers disassemble the target of the code
+constant or data pointer inside the queue, and After Code then matches at the new
+instruction. Here that disassembly (`Analysis::disassemble` with constants) is a task of the
+queue on MIPS only; on x86 the facts make only a `LAB_` label there, after the queue. Next
+step: the Reference task in the queue on x86, then this port finds those starts. The 319 after
+Subroutine References and the 112 after Shared Return Calls are other causes.
+
+Superseded: "porting Function Start Search After Code with its delayed creator ... gave
+22,389 / 900 / 272 and made none of the 297" in "Causes of the plain-discovery differences
+(2026-11-18)" was an attempt that was not kept; this port is in the code, and the cause it
+names (the constants pass does not disassemble those targets) is the one above.
 
 ## MIPS32 and the PSP (MIPS-1, branch `mips-m1`, 2026-11-26)
 
