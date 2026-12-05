@@ -153,6 +153,11 @@ fn binaryimage(text: &str) -> Result<Image, String> {
 }
 
 impl Console {
+    /// The program `load file` loaded (the MCP server reads its image and SLEIGH).
+    pub(crate) fn arch(&self) -> Option<&Arch> {
+        self.arch.as_ref()
+    }
+
     /// Run (or resume) the actions on the current function and print where they stopped, as
     /// `IfcDecompile`/`IfcContinue` do. `set` is the outcome of setting the breakpoint. An error
     /// is reported and drops the function, and the script goes on (`abortFunction`).
