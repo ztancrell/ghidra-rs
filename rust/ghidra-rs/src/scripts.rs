@@ -261,7 +261,7 @@ pub fn export_gaps(img: &Image, an: &Analysis, out: &mut dyn Write) -> std::io::
 /// address count, no-return.
 pub fn dump_purges(img: &Image, an: &Analysis, out: &mut dyn Write) -> std::io::Result<usize> {
     for (&f, body) in &an.bodies {
-        let slot = an.slot_thunk(f).or(Some(f).filter(|_| img.mips)).filter(|s| img.imports.contains_key(s));
+        let slot = an.slot_thunk(f).or(img.mips.then_some(f)).filter(|s| img.imports.contains_key(s));
         let thunk = match (an.thunk_of.get(&f), slot) {
             (Some(t), _) => format!("{t:08x}"),
             (None, Some(_)) => "EXTERNAL".into(),

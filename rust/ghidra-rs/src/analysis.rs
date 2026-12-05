@@ -2198,7 +2198,7 @@ impl Analysis {
                     10 | 11 => {
                         cmp = Some((rt, rs, imm));
                         regs[rt] = NONE;
-                        wrote = Some(rt).filter(|_| rt != rs);
+                        wrote = (rt != rs).then_some(rt);
                     }
                     // beq, bne, beql, bnel on the flag of the comparison, against `zero`: index < N
                     // where beq falls through or bne is taken, index >= N otherwise
