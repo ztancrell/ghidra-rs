@@ -106,6 +106,9 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
   Ghidra's console decompiler (`decompile -i`) and the datatest runner (port of
   `testfunction.cc`). See "Decompiler harness (Milestone 3, stage S0)" below.
 - `ghidra-rs/src/xml.rs`: the small XML reader for the `.pspec`/`.cspec` files and the datatests.
+- `ghidra-rs/src/mcp.rs`: `ghidra-rs mcp`, the read-only MCP server over the console and the
+  analysis (see "MCP server" below); `ghidra-rs/src/json.rs`: the small JSON reader and writer
+  it speaks JSON-RPC with.
 - `ghidra-rs/tests/console.rs`: console commands not ported yet fail; a datatest XML parses.
 - `ghidra-rs/src/decomp/`: the decompiler (milestone 3), one module per C++ concern:
   `mod.rs` (`Arch`: image, SLEIGH engine, compiler spec, mapped functions and external
@@ -225,6 +228,16 @@ $ ghidra-rs disasm /usr/bin/ls --count 2 --pcode
 
 Varnodes print as a register name when one matches exactly, `0x5:4` for constants and
 `space[offset]:size` otherwise.
+
+## MCP server
+
+`ghidra-rs mcp` is a read-only MCP server for AI agents: JSON-RPC 2.0 on stdin/stdout, one
+message per line, with five tools: `open(path)`, `functions(filter)`, `decompile(addr)`,
+`disasm(addr, n)` and `xrefs(addr)`. Output is compact plain text. `open` runs `load file` and
+the analysis's decompiler prelude (as `analyze --decomp-prelude` writes it) through the
+console, so `decompile` prints what `decompile -i` prints for the same function (`load addr`,
+`decompile`, `print C`). It reads `GHIDRA_RS_SLA` and `GHIDRA_RS_FID` as `analyze` does. The
+client config, the tools and their output are in `../docs/mcp.md`.
 
 ## Analysis (Milestone 2): the mercs2 Ghidra scripts
 
