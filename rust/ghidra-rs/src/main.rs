@@ -28,7 +28,7 @@ const USAGE: &str = "usage: ghidra-rs disasm <binary|psp-prx> [--func <symbol>|-
        ghidra-rs prx-xml <psp-prx> <out.xml>        (the same image as a `<binaryimage>` file, which `decomp_dbg` and `ghidra-rs decompile` load: the input of tools/mips-decomp.sh)
        ghidra-rs gdt-protos <archive.gdt> <out>     (the prototype file of tools/ghidra-protos.sh, from the archive)
        ghidra-rs dwarf <elf> <out>                  (the DWARF import's data types and signatures, as tools/ghidra/DumpDwarf.java)
-       ghidra-rs decompile -i <script>
+       ghidra-rs decompile -i <script> [--store <file> [--new-store]]
        ghidra-rs mcp                (a read-only MCP server on stdio: open, functions, decompile, disasm, xrefs; docs/mcp.md)
        ghidra-rs datatest [--ref <decomp_dbg>] <test.xml|dir>...
        ghidra-rs gnu-demangle <names.txt>   (one name per line; the line demangler_gnu_v2_41 prints for each)
@@ -84,10 +84,18 @@ fn run() -> Result<(), String> {
         );
         return std::fs::write(&args[2], text).map_err(|e| format!("{}: {e}", args[2]));
     }
-    if args.len() == 3 && args[0] == "decompile" && args[1] == "-i" {
+    if args.len() >= 3 && args[0] == "decompile" && args[1] == "-i" {
+        let mut console = match &args[3..] {
+            [] => ghidra_rs::console::Console::default(),
+            [s, f] if s == "--store" => ghidra_rs::console::Console::with_store(f.clone(), false),
+            [s, f, n] if s == "--store" && n == "--new-store" => {
+                ghidra_rs::console::Console::with_store(f.clone(), true)
+            }
+            _ => return Err(USAGE.into()),
+        };
         let stdout = std::io::stdout();
         let mut out = std::io::BufWriter::new(stdout.lock());
-        let r = ghidra_rs::console::Console::default().run_file(&args[2], &mut out);
+        let r = console.run_file(&args[2], &mut out);
         out.flush().map_err(|e| e.to_string())?;
         return r.map(|_| ());
     }

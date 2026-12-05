@@ -158,3 +158,23 @@ fn a_store_it_cannot_hold_fails() {
         assert!(err.contains(why), "{err}");
     }
 }
+
+#[test]
+fn the_decompilers_edits_round_trip() {
+    const H: &str = "ghidra-rs-store 2 binary 0x0000000000000000 seeds 0x0000000000000000\n";
+    let text = format!(
+        "{H}name 0x00401000 main\nvar 0x00401000 param_1 count\n\
+         comment 0x00401004 two  spaces kept\n"
+    );
+    let s = Store::parse(&text).unwrap();
+    assert_eq!(s.to_string(), text);
+    assert_eq!(s.comments[&0x401004], "two  spaces kept");
+    for (text, why) in [
+        (format!("{H}name 0x00401000 1main\n"), "unknown record"),
+        (format!("{H}var 0x00401000 param_1 a-b\n"), "unknown record"),
+        (format!("{H}comment 0x00401000\n"), "unknown record"),
+        (format!("{H}name 0x00401000 a\nname 0x00401000 b\n"), "second record"),
+    ] {
+        assert!(Store::parse(&text).unwrap_err().contains(why), "{text}");
+    }
+}
