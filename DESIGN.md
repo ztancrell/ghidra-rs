@@ -2,13 +2,23 @@
 
 ## Idea
 
-A fast, headless reverse-engineering core in Rust that lives next to upstream Ghidra.
-It reuses Ghidra's processor specs (SLEIGH) as data and doesn't rewrite Ghidra 1:1.
-It covers load → disassemble → p-code → function/xref analysis, as a CLI and a library,
-so large binaries and batch runs are much faster than Ghidra's Java pipeline.
+A fast, headless reverse-engineering tool in Rust that replaces Java Ghidra for headless
+and AI-agent work: load → disassemble → p-code → analysis → decompile → edit, with no Java
+at run time. It reuses Ghidra's processor specs (SLEIGH) as data. Agents drive it through
+a small MCP server and a CLI with compact output; people and scripts use the same CLI and
+library. The GUI, debugger and version tracking stay in Java Ghidra.
+
+Superseded (2026-12-05): "a core that lives next to upstream Ghidra" and "doesn't rewrite
+Ghidra 1:1", the idea until 2026-12-05.
 
 ## Decided
 
+- 2026-12-05: Goal: replace Java Ghidra for headless and agent reverse engineering (the
+  user's decision, after looking at wrong-nebula/forma, a Rust tool for AI agents). Done
+  means: analysis without Java's facts matches Java's, the decompiler is checked on more
+  than mercs2, an agent can edit (rename, retype, comment) and see the C, and an MCP
+  server exists. Supersedes the 2026-11-11 "core, not a full rewrite" entry for the
+  headless part; no GUI still holds.
 - 2026-11-11: Scope is a headless Rust core, not a full rewrite. No GUI for now.
 - 2026-11-11: Rust code lives in `rust/` (a Cargo workspace). The upstream Java/C++ tree stays as it is.
 - 2026-11-11: Processor support comes from compiled `.sla` files that Ghidra's existing
