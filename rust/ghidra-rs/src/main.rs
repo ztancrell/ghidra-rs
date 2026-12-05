@@ -29,6 +29,7 @@ const USAGE: &str = "usage: ghidra-rs disasm <binary|psp-prx> [--func <symbol>|-
        ghidra-rs gdt-protos <archive.gdt> <out>     (the prototype file of tools/ghidra-protos.sh, from the archive)
        ghidra-rs dwarf <elf> <out>                  (the DWARF import's data types and signatures, as tools/ghidra/DumpDwarf.java)
        ghidra-rs decompile -i <script>
+       ghidra-rs mcp                (a read-only MCP server on stdio: open, functions, decompile, disasm, xrefs; docs/mcp.md)
        ghidra-rs datatest [--ref <decomp_dbg>] <test.xml|dir>...
        ghidra-rs gnu-demangle <names.txt>   (one name per line; the line demangler_gnu_v2_41 prints for each)
        ghidra-rs gnu-parse <tsv>     (mangled<TAB>native demangler text per line; the line format of tools/ghidra/GnuParseDump.java)";
@@ -89,6 +90,9 @@ fn run() -> Result<(), String> {
         let r = ghidra_rs::console::Console::default().run_file(&args[2], &mut out);
         out.flush().map_err(|e| e.to_string())?;
         return r.map(|_| ());
+    }
+    if args.len() == 1 && args[0] == "mcp" {
+        return ghidra_rs::mcp::serve(std::io::stdin().lock(), &mut std::io::stdout().lock());
     }
     if args.len() == 2 && args[0] == "gnu-demangle" {
         return gnu_demangle(&args[1]);
@@ -778,15 +782,10 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
     let create = |p: &str| std::fs::File::create(p).map(std::io::BufWriter::new).map_err(|e| format!("{p}: {e}"));
     if functions.is_some() || prelude.is_some() || facts.is_some() {
         let t = std::time::Instant::now();
-        // the databases are x86:LE:32's; Function ID on x86-64 is not ported (warned)
-        let no_fid = img.elf64 || img.mips;
-        let files = if no_fid { Vec::new() } else { ghidra_rs::fid::default_files() };
-        let dbs = files.iter().map(|f| ghidra_rs::fid::FidDb::open(f)).collect::<Result<Vec<_>, _>>()?;
-        let fid = if no_fid { Default::default() } else { ghidra_rs::fid::apply(&img, &an, &sl, &dbs)? };
+        let (fid, dbs) = ghidra_rs::fid::apply_default(&img, &an, &sl)?;
         eprintln!(
-            "function id: {} functions named from {} databases in {:.1}s",
+            "function id: {} functions named from {dbs} databases in {:.1}s",
             fid.len(),
-            dbs.len(),
             t.elapsed().as_secs_f64()
         );
         if let Some(p) = functions {

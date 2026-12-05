@@ -111,7 +111,7 @@ pub fn vftables(img: &Image) -> BTreeMap<u32, String> {
 }
 
 /// The function whose body holds each instruction (lowest entry wins where bodies overlap).
-fn containing(an: &Analysis) -> HashMap<u32, u32> {
+pub(crate) fn containing(an: &Analysis) -> HashMap<u32, u32> {
     let mut m = HashMap::new();
     for (&f, body) in &an.bodies {
         for &a in body {

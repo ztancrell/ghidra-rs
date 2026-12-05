@@ -12,6 +12,8 @@ pub mod gccexcept;
 pub mod gdt;
 pub mod gnudemangle;
 pub mod gnuparse;
+mod json;
+pub mod mcp;
 pub mod mdmang;
 pub mod psp;
 pub mod queue;
