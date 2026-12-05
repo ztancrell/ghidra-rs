@@ -315,6 +315,12 @@ Ghidra 1:1", the idea until 2026-12-05.
   project ran its analyzers on about 106 of the ~17,000 seed-only functions. User's decision.
   Open: which seed-only functions Java did analyze, and why (3 M500 functions, 0x5b48e0, 0x5c1880,
   0x6fc7e0, are identical only under the other rule).
+- 2026-12-05: The project store's four open choices, as proposed (user's decision): one store file per
+  project, passed as `--store` (not a directory); the store keeps the final state, not a log of
+  edits; no function is created where nothing decodes (Java makes a one-byte one); derived flow
+  overrides and thunks are stored only as exceptions. The decompiler's edits (function and
+  variable names, comments) go in the same file
+  (`rust/README.md`, "Project store").
 
 ## Milestones
 
@@ -841,6 +847,7 @@ Open (asked 2026-11-17, with the project store):
   as `--store` (not a directory); final state, not a log of edits; a function is not created
   where nothing decodes (Java makes a one-byte function); derived flow overrides and thunks
   with only the exceptions stored.
+  Superseded (2026-12-05): decided, see Decided.
 - Whether ExportBindings `--recover` and AuditRecoveredFunctions `--remove-empty` get ported
   (both fail by name now), and whether mercs2 switches its pipeline to the store.
 
