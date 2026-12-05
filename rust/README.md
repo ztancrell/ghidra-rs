@@ -18,7 +18,7 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | Milestone | State | Measured |
 |-----------|-------|----------|
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
-| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-11-25): 413 / 499 (82.8%) with Java's function list, 243 / 499 (48.7%) with plain discovery |
+| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-04): 417 / 499 (83.6%) with Java's function list, 243 / 499 (48.7%) with plain discovery |
 | 3. Decompiler | most stages ported | M500 with Java's facts on master: 489 / 499 (98.0%), 0 silent; branch `m3-rest` 493 / 499, not merged |
 | 4. More processors, project DB | in part | MIPS-1, -2, -5 done; MIPS-3 11,398 / 11,399 of Java's functions (switch tables by pattern); MIPS-4 first step 497 / 500 (99.4%) `print C` identical; ARM/AArch64 not started; project store in part |
 
@@ -4768,6 +4768,9 @@ propagation analyzers did not run on most of them (16,632 of them have `extrapop
 and no stack variables in the Java facts). `--facts` with `--seeds` or `--functions-from`
 models that: discovery runs once without the seeds, and a function only the seeds bring gets
 no `extrapop`, no stack variables, and its instructions size no data.
+Since 2026-12-04 (branch `facts-gap2`) the stack variables of a function discovery also finds
+are walked on the run without the seeds, as its purge is: see "Stack variables from the analysis
+without seeds".
 
 **The comparison** (`tools/facts-diff.sh <ours> <java>`): per record kind, `equal` (the same
 key and text), `different`, `missing` (only Java) and `extra` (only ours), with every such
@@ -8206,6 +8209,87 @@ decompiler changes of `dwarf-params` rounds 1 and 2 (the facts path: `locked.rs`
 facts with this build, 488 (11, 0) on 2026-11-21; and master's build as the decompiler with
 its own facts). The miss lists of the 2026-11-21 rows were not kept, so the 6 and 3 functions
 are not named here.
+
+### Stack variables from the analysis without seeds (branch `facts-gap2`, 2026-12-04)
+
+Base: master e4222f9bf3. Measured on the MacBook, mercs2, against the Java 12.3 facts and C.
+The base build gives the table and the rows of the section above again (`func` 41,219 equal,
+3,758 different; 413 (18, 68) and 243 (120, 136)).
+
+**What was found.** `tools/facts-locals-why.awk` (new) splits the `func` records that differ by
+purge, by the stack variables at negative offsets (the Stack analyzer's; the others are
+parameters) and by whether Java's body has a chunk far from its entry. With Java's function
+list, of the 3,758:
+
+| | records | far chunk | near |
+|---|---|---|---|
+| purge known here, unknown in Java (cause 2) | 872 | 612 | 260 |
+| stack variables only here (cause 4) | 452 | 418 | 34 |
+| stack variables differ (cause 3) | 511 | 43 | 468 |
+| stack variables only in Java, purge equal | 128 | 1 | 127 |
+
+The far chunks are SecuROM fragments. In Java's auto-analysis a fragment was a function of its
+own; mercs2's FoldSlotFragments removed it afterwards and set its owner's body over it
+(`fold-slot-fragments`: about 2,160 removed, 1,430 refit). Ghidra's analyzers did not run
+again, so the owner keeps the stack variables of its old body (0x401890: purge 20 in both,
+none in Java, `local_10` and `local_14` here from the fragment at 0x51904a). An owner that was
+a thunk of the fragment (0x401000, `JMP 0x513c20`) was deleted with it
+(`FunctionManagerDB.removeFunction`: "Delete thunks for now") and made again by the script:
+no purge, no stack variables. That reading of the thunks comes from the Java source and the
+records, not from a trace of the script. With `--functions-from`, ghidra-rs walked the final
+body. Superseded: causes 2 and 4 of the section above as analyzer differences ("Java's X86
+Function Callee Purge ran before the function's body was complete", "Not traced"): 612 of the
+872 and 418 of the 452 are these script edits.
+
+**What changed.** With `--seeds` or `--functions-from`, the stack variables of a function are
+walked on the analysis without seeds (`Inputs::analyzed`, now that whole analysis; `main.rs`
+swaps its own call purges and call fixups into it): its body there, and none where it is a
+thunk there (NewFunctionStackAnalysisCmd skips a thunk). The purges already came from that
+run. Without seeds nothing changes: the plain facts are byte for byte the base's.
+
+| own facts, Java's function list | base | now |
+|---|---|---|
+| `func` equal / different | 41,219 / 3,758 | 41,520 / 3,457 |
+| stack variables only here | 452 | 40 |
+| stack variables differ | 511 | 476 |
+| stack variables only in Java (all purge classes) | 315 | 316 |
+| purge known here, unknown in Java | 872 | 872 |
+| M500 | 413 (18, 68) | 417 (18, 64) |
+| M8 | 5 / 7 (1, 1) | 5 / 7 (1, 1) |
+
+No other record kind changes. M500: 0x41c570, 0x42f070, 0x57c400 and 0x74c9b0 are fixed, none
+newly misses. Plain discovery: 243 (120, 136) and M8 2 / 7 (1, 4), unchanged. The M8 gate
+(`CORPORA=m8 tools/bars.sh`, 57 checks) prints the same lines with both builds. `analyze
+--facts --functions-from` keeps the second analysis in memory until the facts are written.
+Not run: the full check pass, the store row, Hatred (ELF), `cargo test`. `cargo clippy -- -D
+warnings` fails on the MacBook's toolchain in four places this branch does not touch
+(`analysis.rs:2201`, `psp.rs:406` and `407`, `scripts.rs:264`).
+
+**Left, the purge** (872, not changed):
+
+- far chunk, 612: the owner was a thunk the script's removal deleted. It is a function a
+  script made after auto-analysis although discovery finds it, so it belongs to the open
+  choice on such functions (`../DESIGN.md`, "Open questions", 2026-11-17). Not decided here.
+- near, 260: the order of Java's tasks. Not ported: `CreateThunkFunctionCmd`
+  (`getReferencedFunction`, `getThunkedAddr`, the body containment check of `applyTo`) and
+  Shared Return Calls on each batch with the body of that moment ("Not modelled" under
+  "Ghidra's task queue and the purge"). Not traced record by record here.
+
+**Left, the stack variables** (832 records):
+
+- differ, 476, and only here, 40: `StackVariableAnalyzer` is not in the queue. Java runs
+  `NewFunctionStackAnalysisCmd` at 903 on each batch of new or re-bodied functions, with the
+  purges and the body of that moment, and `analyzeFunction` runs again only while the
+  function has no stack variable with a reference; here one walk runs at the end with every
+  purge. The walk itself is a fold, not `SymbolicPropogator.flowConstants` with
+  `VarnodeContext`: 0x1d39f0c has `local_81` here, after `LEA EBX,[EBP + -0x80]`, which Java
+  does not make. Not split between the two.
+- only in Java, 316: 184 have no purge here either (most are functions only the seeds bring:
+  the open choice). The other 132 are not traced.
+
+`pop-equal locals-equal params-differ` (634 records) is not the Stack analyzer: Java has the
+parameters of a prototype it applied by name (0x1cdc53c `__heap_alloc`, `size_t _Size`). Not
+looked at further.
 
 ## MIPS32 and the PSP (MIPS-1, branch `mips-m1`, 2026-11-26)
 
