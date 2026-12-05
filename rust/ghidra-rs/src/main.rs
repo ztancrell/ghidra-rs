@@ -126,6 +126,7 @@ fn run() -> Result<(), String> {
     let file = object::File::parse(&*data).map_err(|e| format!("{path}: {e}"))?;
     let own_sla = std::env::var_os("GHIDRA_RS_SLA").is_some() || args.iter().any(|a| a == "--sla");
     let mips = file.architecture() == Architecture::Mips;
+    let aarch64 = file.architecture() == Architecture::Aarch64;
     match file.architecture() {
         Architecture::X86_64 => {}
         Architecture::I386 if !own_sla => sla = Sleigh::sla_path("x86"),
@@ -136,7 +137,14 @@ fn run() -> Result<(), String> {
         }
         Architecture::Mips if file.is_little_endian() && !own_sla => sla = Sleigh::mips32le_sla_path(),
         Architecture::Mips if file.is_little_endian() => {}
-        a => return Err(format!("{path}: only x86, x86-64 and little-endian MIPS32 are supported (found {a:?})")),
+        // AARCH64:LE:64:v8A of AARCH64.ldefs; its processor spec is `AARCH64.pspec`, which `load` finds
+        Architecture::Aarch64 if file.is_little_endian() && !own_sla => sla = Sleigh::aarch64_sla_path(),
+        Architecture::Aarch64 if file.is_little_endian() => {}
+        a => {
+            return Err(format!(
+                "{path}: only x86, x86-64, little-endian MIPS32 and little-endian AArch64 are supported (found {a:?})"
+            ))
+        }
     }
     // a PSP PRX is loaded at `psp::DEFAULT_BASE` with its relocations applied
     let prx = match ghidra_rs::psp::is_prx(&data) {
@@ -199,8 +207,9 @@ fn run() -> Result<(), String> {
         true => Sleigh::load_with_pspec(&sla, Some(&sla.with_file_name("mips32.pspec")))?,
         false => Sleigh::load(&sla)?,
     };
-    // a word that does not decode is skipped whole on MIPS32 and Allegrex (fixed 4-byte instructions)
-    let bad_step = if mips { 4 } else { 1 };
+    // a word that does not decode is skipped whole on MIPS32, Allegrex and AArch64 (fixed 4-byte
+    // instructions)
+    let bad_step = if mips || aarch64 { 4 } else { 1 };
     // the names of a PRX's import stubs and exported functions: a `<name>:` line at the address
     // and `  ; <name>` after a `j` or `jal` to it (no other file gets names in `disasm`)
     let names = prx.as_ref().and_then(|p| p.module.as_ref().ok()).map(|m| m.names()).unwrap_or_default();
