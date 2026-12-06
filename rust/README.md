@@ -11,9 +11,10 @@ MIPS (MIPS-3)"); it uses the PRX's exports and import stubs ("The module tables 
 AArch64 step 1 (2026-12-05): `disasm` also takes a little-endian AArch64 ELF ("AArch64, step 1").
 See `../DESIGN.md` for the scope and plan.
 
-## Status (2026-11-27): on hold
+## Status (2026-12-05)
 
-Work is paused: the MacBook that runs all builds and checks is not charging. Progress by
+Superseded: "on hold: the MacBook that runs all builds and checks is not charging"
+(2026-11-27). Work resumed; the measurements below go up to 2026-12-05. Progress by
 milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 
 | Milestone | State | Measured |
@@ -8451,6 +8452,70 @@ are not (not traced). 645 functions are new, 589 of them in Java's facts. **10 a
 of them in Java's facts (0x4be3c0, 0x62ede0, 0x973280, 0x2562450, 0x2562800) and 5 not
 (0x404030, 0x495aa0, 0x97f970, 0x2020155, 0x25600d0); none is traced. The M500 rows are counts:
 which functions moved was not compared.
+
+#### The ten lost functions, traced (branch `ref-task-x86-fix`, 2026-12-05)
+
+Superseded: "none is traced", above. A trace of each lost address (its state after every queue task, each
+target the Reference task accepted with its source instruction, each jump Shared Return Calls
+could scan) gives three causes. One was a port bug and is fixed.
+
+**Fixed: runs of one repeated byte are no subroutine** (0x2562450, 0x2562800, both in Java's
+facts). A SecuROM stub is `PUSH data; PUSH a; PUSH b; PUSHFD; SUB [ESP+4],n; POPFD; RET`, and
+`data` is the address right after the `RET`: bytes, then zeros up to the next stub. The
+Reference task took the constant (`PUSH 0x256241a` at 0x2562400, `PUSH 0x25627ca` at
+0x25627b0), `valid_subroutine` accepted the bytes (they decode, and the flow runs on through
+the next stub to its `RET`), and the instructions made of them covered the next stub's entry
+(an instruction at entry - 1), so the Constant Reference task could make no function there.
+Java's `PseudoDisassembler` gives its disassembler a limit of four instructions in a row made
+of one repeated byte (`MAX_REPEAT_BYTES_LIMIT`, PseudoDisassembler.java:70 and 879;
+`RepeatInstructionByteTracker.exceedsRepeatBytePattern`; `PseudoInstruction.getRepeatedByte`,
+PseudoInstruction.java:154): the fifth is a parse conflict of its block (Disassembler.java:
+1068), and `checkValidSubroutine` refuses an instruction of a block with a conflict
+(PseudoDisassembler.java:673). A block is a run of fallthroughs, ended by a call
+(`endBlockOnCall`). `valid_subroutine` now counts the same (`repeated_byte`,
+`MAX_REPEAT_BYTES_LIMIT`), where it stands for `isValidSubroutine` (`must_terminate`); Java's
+`isValidCode`, which Create Address Tables asks, has no such test and gets none. Test:
+`repeated_byte_run_is_no_subroutine_x86_32`.
+
+**As Java, left** (0x25600d0, 0x404030, 0x2020155; none is in Java's facts). 0x25600ba, the
+constant of `PUSH 0x25600ba` at 0x25600b0, has only three `00 00` in a row, so Java accepts it
+too, and its instructions cover 0x25600d0. 0x40402d, the constant of `PUSH 0x40402d` at
+0x256d675, is the middle of a `JMP` no flow had reached; the bytes from there are a valid
+subroutine and cover 0x404030. The pointer at 0xb922a8 holds 0x2020100, which
+`isValidSubroutine(target, true)` accepts (`ADD AL,0x24; RET 4`); master made 0x2020155 from
+0x2020101, one byte into that instruction, which Create Address Tables' rough queue
+disassembled first.
+
+**Not fixed: the targets of adjustor stubs** (0x4be3c0, 0x62ede0, 0x973280 in Java's facts;
+0x97f970, 0x495aa0 not). Each is the target of a jump in code that lies in no function here:
+`SUB ECX,0x14; JMP 0x4be3c0` at 0x4ccd20, `SUB ECX,4; JMP 0x97f970` at 0x97a110,
+`SUB ECX,4; JMP 0x973280` at 0x97a120, a jump at 0x62e640 to 0x62ede0, a jump at 0x62ee15 to
+0x495aa0. Those stubs are reached only through pointer tables. Shared Return Calls scans the
+jumps between the functions around each function of its batch. On master Create Address
+Tables disassembled stub and target in one task, and a function made in that task had the
+stub in its range. Here the Reference task disassembles the target in a later task than the
+one that made the functions around the stub, and no later batch has a function there: at
+every Shared Return Calls turn after the target exists, the stub's jump is outside the scan
+(traced for all five). `shared_returns` does there what `SharedReturnAnalysisCmd` does: Java
+also refuses a target with no instruction (`checkIfCouldHaveFallThruTo`,
+SharedReturnAnalysisCmd.java:318) and scans a jump only around the functions of its set.
+What differs is before it: Java has functions at the stubs themselves (0x4ccd20, 0x4ccd30,
+0x97a110, 0x97a120, 0x62e620 .. 0x62e6b0 are in Java's facts and in neither list here), and
+a function made there brings the stubs' jumps into Shared Return Calls' set. Which Java
+analyzer makes those functions is not found: Create Address Tables and the Reference
+analyzers make none (`createFunctions`, AddressTableAnalyzer.java:283-299), no pattern of
+`x86win_patterns.xml` matches the stubs, and the tables have no RTTI locator before them.
+Until that is ported, these three of Java's functions stay lost. Not done: rescanning every
+jump at each turn, which Java does not do.
+
+**Measured: not finished.** The Mac was shared with other runs (load average 17) and the facts
+stage alone took over 25 minutes, past this task's budget. Known: the new test passes;
+`cargo fmt --check` is clean; plain `analyze --facts` reports 30,477 functions with the 1,022
+imports (30,496 on `ref-task-x86`, the same line of its log), so the rule also keeps the
+Reference task from code it disassembled before. Which functions those are, whether 0x2562450
+and 0x2562800 are made again, and every row of the table above are not measured: that table is
+`ref-task-x86`'s and stands until the rows are (`target/rt/f1` of the Mac worktree
+`ref-task-x86-fix`: `rows-facts.txt`, `rows-checks.txt`, `rows-diff.txt`, still running).
 
 ## MIPS32 and the PSP (MIPS-1, branch `mips-m1`, 2026-11-26)
 
