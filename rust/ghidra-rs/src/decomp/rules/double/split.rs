@@ -595,7 +595,8 @@ fn symbol_of(fd: &Funcdata, arch: &Arch, vn: VarnodeId) -> Option<(Option<Entry>
     if fd.ram.is_some_and(|r| v.space == Space::Sleigh(r)) {
         return query_global(arch, v.offset, v.size).map(|e| (Some(e), None));
     }
-    param_symbol(fd, vn).map(|i| (None, Some(i)))
+    let local = || crate::decomp::locked::local_symbol(fd, vn).map(|i| usize::MAX - i);
+    param_symbol(fd, vn).or_else(local).map(|i| (None, Some(i)))
 }
 
 /// The symbol test of `RuleDoubleOut::attemptMarking` and `isAddrTiedContiguous`: neither piece
