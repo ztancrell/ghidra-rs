@@ -189,6 +189,32 @@ impl Console {
         }
     }
 
+    /// The project store and the program's record of the function at `a` (its name and its
+    /// prototype, which a decompile locks from the store), for `restore` to put back.
+    pub(crate) fn snapshot(&self, a: u32) -> (Option<crate::store::Store>, Option<crate::decomp::Function>) {
+        let func = self.arch.as_ref().and_then(|arch| arch.functions.get(&u64::from(a)).cloned());
+        (self.store.clone(), func)
+    }
+
+    /// Undo edits: what `snapshot` took of the function at `a` is the state again, and the store
+    /// is written to the store file.
+    pub(crate) fn restore(
+        &mut self,
+        a: u32,
+        (store, func): (Option<crate::store::Store>, Option<crate::decomp::Function>),
+    ) -> Result<(), String> {
+        self.store = store;
+        if let (Some(arch), Some(func)) = (self.arch.as_mut(), func) {
+            if let Some((at, n)) = &mut self.function {
+                if *at == a {
+                    n.clone_from(&func.name);
+                }
+            }
+            arch.functions.insert(u64::from(a), func);
+        }
+        self.save_store()
+    }
+
     /// The name the store gives the function at `a`.
     fn stored_name(&self, a: u32) -> Option<String> {
         self.store.as_ref().and_then(|s| s.names.get(&a).cloned())
