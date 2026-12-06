@@ -23,6 +23,8 @@
 //! thunk <entry> off|<target>         the function is (not) a thunk
 //! name <entry> <name>                the function's name (console `rename`)
 //! var <entry> <from> <to>            the variable the decompiler names <from> is named <to>
+//! proto <entry> <declaration>        the function's locked prototype (console `retype` of a parameter)
+//! local <entry> <stack offset> <type> <name>   a locked stack local (console `retype` of a local)
 //! comment <addr> <text>              a pre comment at the address (console `comment`)
 //! ```
 //!
@@ -85,6 +87,11 @@ pub struct Store {
     pub names: BTreeMap<u32, String>,
     /// (function, the decompiler's name) -> the name given (`var`)
     pub vars: BTreeMap<(u32, String), String>,
+    /// function -> its locked prototype, a declaration (`proto`; console `retype` of a parameter)
+    pub protos: BTreeMap<u32, String>,
+    /// (function, stack offset) -> a locked local declared `<type> <name>` (`local`; console
+    /// `retype` of a local)
+    pub locals: BTreeMap<(u32, u32), String>,
     /// pre comments (`comment`)
     pub comments: BTreeMap<u32, String>,
 }
@@ -123,6 +130,12 @@ impl std::fmt::Display for Store {
         }
         for ((a, from), to) in &self.vars {
             writeln!(f, "var 0x{a:08x} {from} {to}")?;
+        }
+        for (a, d) in &self.protos {
+            writeln!(f, "proto 0x{a:08x} {d}")?;
+        }
+        for ((a, off), d) in &self.locals {
+            writeln!(f, "local 0x{a:08x} 0x{off:08x} {d}")?;
         }
         for (a, t) in &self.comments {
             writeln!(f, "comment 0x{a:08x} {t}")?;
@@ -198,6 +211,10 @@ impl Store {
                 ["name", a, n] if is_name(n) => s.names.insert(addr(a)?, n.to_string()).is_none(),
                 ["var", a, from, to] if is_name(from) && is_name(to) => {
                     s.vars.insert((addr(a)?, from.to_string()), to.to_string()).is_none()
+                }
+                ["proto", a, d @ ..] if !d.is_empty() => s.protos.insert(addr(a)?, d.join(" ")).is_none(),
+                ["local", a, off, d @ ..] if !d.is_empty() => {
+                    s.locals.insert((addr(a)?, addr(off)?), d.join(" ")).is_none()
                 }
                 ["comment", a, t @ ..] if !t.is_empty() => s.comments.insert(addr(a)?, t.join(" ")).is_none(),
                 _ => return Err(err("unknown record")),

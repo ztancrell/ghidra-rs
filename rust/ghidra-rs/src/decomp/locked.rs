@@ -37,6 +37,49 @@ pub(crate) struct Locked {
     pub(crate) output_size_locked: bool,
 }
 
+/// A type-locked local variable on the stack: what `IfcMapaddress` makes in the scope of the
+/// current function (`addSymbol`, then name- and type-locked), and what Ghidra commits for a
+/// retyped local. The store's `local` record.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LockedLocal {
+    pub(crate) offset: u64,
+    pub(crate) ty: TypeId,
+    pub(crate) name: String,
+}
+
+/// The symbols of `fd.locked_locals` in the local scope, valid everywhere, and their entries
+/// in the stack map. The scope keeps them over a restart in the C++; here `clear_analysis`
+/// clears the scope and the function start makes them again.
+pub(crate) fn local_symbols(fd: &mut Funcdata) -> Result<()> {
+    use super::scope::{SymbolEntry, LOCAL};
+    for l in fd.locked_locals.clone() {
+        let size = fd.types.size(l.ty);
+        let sym = match fd.symtab.find_first_by_name(LOCAL, &l.name) {
+            Some(sym) => sym,
+            None => {
+                let uselimit = Default::default();
+                let entry =
+                    SymbolEntry { space: Space::Stack, offset: l.offset, size, uselimit, conflict: false, piece: None };
+                let sym = fd.symtab.add_symbol(LOCAL, &l.name, Some(l.ty), None, Some(entry))?;
+                fd.symtab.lock_symbol(&fd.types, sym, true, true);
+                sym
+            }
+        };
+        fd.localmap.add_locked_sym(l.offset, u64::from(size), false, sym);
+    }
+    Ok(())
+}
+
+/// The locked local of the function that `vn` maps to (a stack varnode exactly at it), as its
+/// index in `fd.locked_locals`.
+pub(crate) fn local_symbol(fd: &Funcdata, vn: VarnodeId) -> Option<usize> {
+    let v = fd.vn(vn);
+    if v.space != Space::Stack {
+        return None;
+    }
+    fd.locked_locals.iter().position(|l| l.offset == v.offset && fd.types.size(l.ty) == v.size)
+}
+
 fn type_class(types: &TypeFactory, ty: TypeId) -> TypeClass {
     match types.meta(ty) {
         Meta::Float => TypeClass::Float,
@@ -277,6 +320,10 @@ fn param_symbols(fd: &mut Funcdata, arch: &Arch, locked: &Locked) -> Result<()> 
         let sym = fd.symtab.add_symbol(LOCAL, &p.name, Some(p.ty), None, Some(entry))?;
         fd.symtab.set_category(sym, 0, i as u32);
         fd.symtab.lock_symbol(&fd.types, sym, true, p.name_locked);
+        if space == Space::Stack {
+            // an entry of the stack map (`maptable`), whatever its use point
+            fd.localmap.add_locked_sym(offset, u64::from(size), true, sym);
+        }
     }
     if arch.spec.models.get(fd.proto.model.unwrap_or(arch.spec.models.default)).name == "__thiscall" {
         if let Some(&first) = fd.symtab.category(LOCAL, 0).first() {
