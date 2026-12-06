@@ -11,16 +11,16 @@ MIPS (MIPS-3)"); it uses the PRX's exports and import stubs ("The module tables 
 AArch64 step 1 (2026-12-05): `disasm` also takes a little-endian AArch64 ELF ("AArch64, step 1").
 See `../DESIGN.md` for the scope and plan.
 
-## Status (2026-12-05)
+## Status (2026-12-06)
 
 Superseded: "on hold: the MacBook that runs all builds and checks is not charging"
-(2026-11-27). Work resumed; the measurements below go up to 2026-12-05. Progress by
+(2026-11-27). Work resumed; the measurements below go up to 2026-12-06. Progress by
 milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 
 | Milestone | State | Measured |
 |-----------|-------|----------|
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
-| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-04): 417 / 499 (83.6%) with Java's function list; with plain discovery 246 / 499 (49.3%, 2026-12-05) |
+| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-06, branch `disc-ptr`): 419 / 499 (84.0%) with Java's function list; with plain discovery 254 / 499 (50.9%). Plain discovery against Java's auto-analysis list (23,323 functions): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 417 / 499 and 246 / 499 (2026-12-05) |
 | 3. Decompiler | most stages ported | M500 with Java's facts on master: 489 / 499 (98.0%), 0 silent; branch `m3-rest` 493 / 499, not merged |
 | 4. More processors, project DB | in part | MIPS-1, -2, -5 done; MIPS-3 11,398 / 11,399 of Java's functions (switch tables by pattern); MIPS-4 first step 497 / 500 (99.4%) `print C` identical; AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`, analysis and decompiler not started; ARM (32-bit) not started; project store in part |
 
@@ -312,7 +312,8 @@ What discovery does, after Ghidra's analyzers:
   (`MOVZX reg,byte ptr [idx + bytetable]` between them) the CMP bounds the byte table and the
   jump table has as many entries as its largest byte plus one;
 - Create Address Tables: runs of 2+ code pointers in data are disassembled, without making
-  functions;
+  functions (x86-64 and MIPS). Superseded on x86-32 (2026-12-06): Java's tables
+  (`address_tables`) in the queue, see "Create Address Tables in the queue on x86";
 - Shared Return Calls with contiguous functions (`Analysis::shared_returns`, a port of
   SharedReturnAnalysisCmd's walk): the jump scan set is built per function as Java's
   `checkAboveFunction`/`checkBelowFunction` build it, the sources are walked in address order
@@ -8431,7 +8432,8 @@ in the queue on x86-32 (`analysis.rs`: `Task::Reference`, `operand_targets`,
 `operand_targets` is the loop `disassemble` had inline; both use it. What stays after the
 queue on x86 (`disassemble` with constants, run for the facts, `--abi-callers` and a store):
 the references of the constant analyzer (`propagate`, not in the queue on x86) with the code
-they reach, and `address_tables`. It still makes no function. Not ported: Java's disassembly
+they reach, and `address_tables`. It still makes no function. Superseded (2026-12-06):
+`address_tables` runs in the queue too, see "Create Address Tables in the queue on x86", below. Not ported: Java's disassembly
 and Data Reference as queue items at 602 (both run inside the task at 600: the queue has no
 background commands); the task on x86-64 (the instructions added are not tracked there);
 strings at a reference. MIPS keeps its own Reference task (`Task::Constants`, on each batch of
@@ -8594,7 +8596,7 @@ of 899), not traced per function:
 
 | where | count | evidence | Java analyzer (inferred) |
 |---|---|---|---|
-| in no function here, no caller in Java | 210 | 0x464590, 0x45dfe0, 0x4609b0; 16 are thunks of six bytes or less (0x4dd960, 0x4e9100) | Function Start Search with its delayed creator and After Code, at code only a pointer names |
+| in no function here, no caller in Java | 210 | 0x464590, 0x45dfe0, 0x4609b0; 16 are thunks of six bytes or less (0x4dd960, 0x4e9100) | Function Start Search with its delayed creator and After Code, at code only a pointer names. Superseded (2026-12-06): Create Address Tables and Subroutine References for 185, see "Create Address Tables in the queue on x86" |
 | in no function here, called in Java | 161 | 0x4353c0, 0x407653, 0x41509e; 6 are thunks (0x4d96a0) | Subroutine References, from code ghidra-rs does not disassemble |
 | inside a function's range here | 35 | 0x595a97, 0x60d3c7 (18 called); 0x50e340, 0x56c700 (16 no caller); 1 thunk (0x7f8fe0) | Shared Return Calls, or a call or pointer into what is one function here |
 
@@ -8614,6 +8616,126 @@ there is nothing to port for them, and master made the three by another road. 0x
 Java's facts, 0x404030 is in the auto-analysis list (the pipeline removed it later), so "As
 Java, left" is open for that one. Of the five samples, the two not made (0x464590, 0x4353c0)
 are auto-analysis functions (rows one and two of the table).
+
+### Create Address Tables in the queue on x86 (branch `disc-ptr`, 2026-12-06)
+
+Java's Create Address Tables (`AddressTableAnalyzer`, a byte analyzer at
+`DATA_TYPE_PROPOGATION.before()`, 899; on where `getDefaultEnablement` finds a threshold run,
+AddressTableAnalyzer.java:515) now runs as its queue task on x86-32 (`analysis.rs`:
+`Task::AddressTables if after_code`). The rules were ported before (`address_tables`:
+`AddressTable.getEntry`, `checkTable`, `getFunctionEntries`), but on x86-32 they ran only after
+the queue, inside `disassemble` with constants, where no analyzer sees the code they bring.
+The queue's own task was the rough rule (runs of 2+ code pointers). The task now does what
+`added` and `processAddressTable` do (AddressTableAnalyzer.java:123-300):
+
+- each table becomes pointers (`makeTable`), and the entries of a table that is all valid
+  code are disassembled (`getFunctionEntries`, `mgr.disassemble`, :267-293);
+- the pointers are data the Data Reference analyzer sees: the code one points to is
+  disassembled where `isValidSubroutine(target, true)` accepts it (`pointer_targets`), so a
+  table that mixes data and code pointers (name and function pairs, a `luaL_Reg` array)
+  reaches its code;
+- no function is made at either ("For Now, Never make functions from address tables",
+  :283-299). The calls in the new code make their functions (Subroutine References), and the
+  new instructions go to the instruction analyzers (Reference, Function Start Search After
+  Code).
+
+Not as Java (`lean:` in the code): one pass over all tables and then the disassembly, where
+Java makes one table a turn, queues its disassembly and comes back for the rest of its set
+(`scheduleOneTimeAnalysis`, :199-205). x86-64 and MIPS keep the rough rule. `disassemble` with
+constants still runs `address_tables` after the queue. Test:
+`address_table_of_pairs_reaches_its_code_x86_32`.
+
+**The "no caller" misses, traced.** Superseded: the first row of the table of 406 above
+("Function Start Search with its delayed creator and After Code", inferred). A probe that
+printed the state of 13 addresses after every queue task (temporary, not in the code), run
+before and after, and the instruction dumps of the run before (`target/dp/p0`: the
+instructions at the end of the queue and after the pass that follows it):
+
+- 0x464590, 0x45dfe0, 0x4609b0 and the six-byte thunks 0x4dd960 and 0x4e9100 had no
+  instruction at the end of the queue before, and one after the pass that follows it: the
+  tables reached them too late for any analyzer. Now all five are functions at the end of the
+  Create Address Tables task itself. None is a table entry or a pointer target; `descend`
+  made them from the code the tables brought, where it makes a function only at a call
+  target (Subroutine References). So in Java: Create Address Tables disassembles the code
+  (`mgr.disassemble`), and `SubroutineReferenceAnalyzer` makes the function at its call
+  (reasoned from the source and this run, not traced in Java). The list's `callers` column is
+  0 for them; it probably counts calling functions, and these callers lie in no function
+  (not checked).
+- The split, over the 226 misses with no caller in Java's list. Those are the 210 of the
+  table plus the 16 no-caller ones it counts as "inside a function's range"; the function
+  ranges of that day are not kept, so the 16 cannot be taken out again:
+
+| state before, at the miss | count | now |
+|---|---|---|
+| no instruction at the end of the queue, one after it (code only Java's tables reach) | 185 (29 of six bytes or less) | 185 found |
+| an instruction at the end of the queue, no function | 36 | 13 found, 23 missing (0x50e340, 0x56c700, 0x5ac712, 0x60dcf0) |
+| no instruction at all | 5 | 5 missing (0x404030, 0x5b2510, 0x6bd320, 0x6bd900, 0xa09c60) |
+
+  Why the 13 are found and the 23 not is not traced. Of the 180 misses with a caller, 28 are
+  found (27 of them had their instruction only after the queue) and 152 are still missing.
+
+**Measured** (mercs2, the Mac, against the 12.3 facts; before is `cae88bae21`, the "after"
+column of the `ref-task-x86-fix` table above; after is `target/dp/a1`):
+
+| | before | after |
+|---|---|---|
+| purge unknown here, known in Java (cause 1, Java's list) | 567 | 351 |
+| `func` records equal / different (Java's list) | 42,107 / 2,870 | 42,336 / 2,641 |
+| plain discovery: functions | 30,373 | 30,504 |
+| plain discovery against the 44,990 of Java's facts: both / Java only / ghidra-rs only | 27,954 / 17,036 / 2,419 | 28,163 / 16,827 / 2,341 |
+| own facts on M500, Java's list | 417 / 499 (loud 18, silent 64) | 419 / 499 (loud 18, silent 62) |
+| own facts on M500, plain | 246 / 499 (loud 116, silent 137) | 254 / 499 (loud 106, silent 139) |
+| own facts on M8, Java's list / plain | 5 / 7 (loud 1, silent 1), 2 / 7 (loud 1, silent 4) | the same |
+| plain discovery below 0x1000000 against Java's auto-analysis list (23,323): functions; both / Java only / ghidra-rs only | 23,102; 22,917 / 406 / 185 | 23,244; 23,137 / 186 / 107 |
+
+Superseded: "22,917 in both, 406 Java only, 185 ghidra-rs only", above. Plain `analyze
+--facts` reports 2,529,267 instructions, 4,886,981 before: the rough runs are no longer
+disassembled (which instructions went was not compared).
+
+**Gained: 292**, 257 of them in Java's facts. 228 are below 0x1000000: 226 in the
+auto-analysis list (198 with no caller there, 28 with one) and 2 in neither list (0x5b23f0,
+0xa68210: table entries the task disassembled, made by the delayed creator); 64 are in the
+SecuROM sections. The 226 are `comm -12` of `target/dp/cmp/gained.txt` and the list.
+
+**Lost: 161**, 48 of them in Java's facts and **6 in Java's auto-analysis list**.
+
+- 75 are in the SecuROM sections, one in Java's facts (0x2567940). Not traced.
+- 80 are below 0x1000000 and not in the auto-analysis list: 41 are functions a mercs2 script
+  made (in the facts only, 0x40bf10, 0x435e10, 0x99d8f0), 39 are in no Java list (0x460770,
+  0x4b6e80, 0x971400). They leave "ghidra-rs only" (185 -> 107).
+- The 6 of the auto-analysis list: 0x41b7b0, 0x4d67e0, 0x66b2f0, 0x7768e0, 0x9e89e5,
+  0x9ee9a4. All six were made before through the rough rule, which Java does not have, and
+  not through anything Java does:
+  - 0x41b7b0, 0x66b2f0, 0x7768e0, 0x9e89e5 are each named by one pointer in `.rdata`
+    (0xba8cb0, 0xbccab4, 0xbd9628, 0xb69e04) that sat in a run of 2+ code pointers. The rough
+    rule disassembled them and the delayed creator made the functions (the trace: no
+    function after the tables task, one after "Function Start Search delayed"). Each is
+    `PUSH reg; MOV reg,[ESP + n]` after a return or `CC` filler, the possible-start pair of
+    `x86win_patterns.xml`. Now nothing disassembles them: 0x41b7b0's pointer is a table slot (`table_slots`), but
+    its target was asked as a pointer target and refused; the other three pointers are in
+    no table of Java's rules. The pattern search does not match the four at undefined bytes. Java has all
+    four with no caller (and no data reference to 0x41b7b0 and 0x7768e0), so it makes them
+    another way, most likely Function Start Search's possible start at undefined bytes
+    (`PossibleFunctionStartAction`, then `PossibleDelayedFunctionCreator`); why
+    `start_hits_x86` does not match there is not traced.
+  - 0x4d67e0 (`JMP [0x24dd124]`) and 0x9ee9a4 (`JMP [0xb053c0]`) are six-byte thunks that
+    became functions inside the rough tables task, as call targets of the code it
+    disassembled. 0x4d67e0 has one caller in Java's list and no instruction here now (the
+    second row of the table of 406: called from code not disassembled here). 0x9ee9a4 has
+    an instruction (the Reference task's) and no function; Java lists no caller for it, and
+    which analyzer makes it is not traced.
+  They are not put back: that would be keeping the rough rule next to Java's. They count in
+  the 186 "Java only" (33 with no caller in the list, 153 with one).
+
+Checks (the Mac, `target/dp/a4`, on the commit's tree): `cargo test --release --no-fail-fast -p
+ghidra-rs` exit 0, 226 passed and 0 failed in 13 test binaries; `cargo fmt --check` and `cargo
+clippy --release --all-targets -- -D warnings` clean. One test of the read-only scripts
+changed (`tests/exports.rs`, `scripts_on_a_small_image`): plain `Analysis::run` now makes the
+image's table of name and function pairs pointers (`table_slots`), so `call_contexts` lists
+the pointer's DATA reference to 0x401010 next to the call (2 references, 1 before), as
+`ExportCallContexts.java` would on a program Java analysed. The rows of the table were
+measured before that test changed; the two analysis files are the same blobs. The M500 rows
+are counts: which functions moved was not compared.
 
 ## MIPS32 and the PSP (MIPS-1, branch `mips-m1`, 2026-11-26)
 

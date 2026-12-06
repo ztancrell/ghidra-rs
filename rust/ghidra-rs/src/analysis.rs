@@ -1104,7 +1104,8 @@ impl Analysis {
         let mut owner = vec![0u8; (an.code_hi - an.code_lo) as usize];
         let mut queue: Vec<u32> = Vec::new();
         let mut tables_queue: Vec<u32> = Vec::new();
-        // Create Address Tables: runs of 2+ code pointers in data are disassembled after
+        // Create Address Tables on x86-64 and MIPS (x86-32: `address_tables`, in its task):
+        // runs of 2+ code pointers in data are disassembled after
         // everything else, without making functions. (Making functions of lone pointers or of
         // referenced tables matched Ghidra worse: more extra functions than found ones.)
         let w = img.ptr_size() as usize;
@@ -1250,7 +1251,31 @@ impl Analysis {
                     }
                     an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
                 }
-                // the tables come after everything the seeds reach, so stray pointers cannot
+                // x86-32: AddressTableAnalyzer.added and processAddressTable
+                // (AddressTableAnalyzer.java:147-300) over every block: each table
+                // (`address_tables`: AddressTable.getEntry, checkTable) becomes pointers, and
+                // the entries of a table that is all valid code are disassembled
+                // (getFunctionEntries, mgr.disassemble). The pointers are data the Data
+                // Reference analyzer sees (DataOperandReferenceAnalyzer): the code one points
+                // to is disassembled where isValidSubroutine(target, true) accepts it
+                // (`pointer_targets`), so a table of name and function pairs reaches its
+                // functions' code. No function is made at either ("Never make functions from
+                // address tables"); the calls in the new code make theirs.
+                // lean: one pass over all tables, then the disassembly; Java makes one table a
+                // turn, queues its disassembly at 899 and comes back for the rest of its set
+                // (scheduleOneTimeAnalysis), and Data Reference runs at 602 in between.
+                // Upgrade: background commands in the queue, and one table a turn
+                Task::AddressTables if after_code => {
+                    op_refs.dests.extend(an.table_slots.values());
+                    let mut targets = an.address_tables(img, sl, &mut p, &mut owner, &mut op_refs);
+                    targets.extend(an.pointer_targets(img, sl, &mut p, &owner, &op_refs, &BTreeSet::new(), &mut asked));
+                    targets.retain(|&t| owner[(t - an.code_lo) as usize] == 0);
+                    data.extend(&targets);
+                    queue.append(&mut targets);
+                    an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
+                }
+                // x86-64 and MIPS, not Java's (to port): the runs of 2+ code pointers. The
+                // tables come after everything the seeds reach, so stray pointers cannot
                 // claim their bytes
                 Task::AddressTables => {
                     data.extend(&tables_queue);
