@@ -19,10 +19,13 @@
 //! - a load or store guard whose pointer has a data-type needing resolution (`getTypeReadFacing`)
 //!   or points to a union,
 //! - a structure or union among the hints (`TypeStruct::getSubType`, partial structures),
-//! - a locked prototype with a parameter on the stack or in a join (its symbol is a fixed
-//!   hint). Superseded (2026-11-24, branch `dwarf-params`): "a locked prototype with
-//!   parameters (its symbols are not in the scope)"; register parameters are symbols of the
-//!   scope now (`locked::param_symbols`) and give no hint.
+//! - a locked prototype with a parameter in a join. Superseded (2026-12-05, branch `retype`):
+//!   "a locked prototype with a parameter on the stack or in a join"; a locked stack parameter
+//!   (`locked::param_symbols`) and a locked stack local (`locked::local_symbols`) are entries
+//!   of `LocalMap` that no pass clears, and fixed type-locked hints
+//!   (`MapState::gatherSymbols`, `RangeHint::typelock`). Superseded (2026-11-24, branch
+//!   `dwarf-params`): "a locked prototype with parameters (its symbols are not in the scope)";
+//!   register parameters are symbols of the scope and give no hint.
 //!
 //! A piece of an array symbol is a partial struct (`getTypePartialStruct`, in
 //! `ActionMappedLocalSync`), which `MapState::addFixedType` turns into an open hint of the
@@ -52,8 +55,9 @@ enum RangeType {
     Endpoint,
 }
 
-/// `RangeHint::copy_constant` and `backfill` (`typelock` is never set: no symbol of the scope
-/// is type-locked here).
+/// `RangeHint::typelock` (the hint of a type-locked symbol: a locked stack parameter or local),
+/// `copy_constant` and `backfill`. (Superseded: "`typelock` is never set".)
+const TYPELOCK: u32 = 1;
 const COPY_CONSTANT: u32 = 2;
 const BACKFILL: u32 = 4;
 
@@ -104,9 +108,13 @@ impl RangeHint {
         self.flags & BACKFILL != 0
     }
 
+    fn is_type_lock(&self) -> bool {
+        self.flags & TYPELOCK != 0
+    }
+
     /// `RangeHint::isConstAbsorbable`.
     fn is_const_absorbable(&self, b: &RangeHint, t: Types) -> bool {
-        if b.flags & COPY_CONSTANT == 0 || b.size < self.size {
+        if b.flags & COPY_CONSTANT == 0 || b.is_type_lock() || b.size < self.size {
             return false;
         }
         if !matches!(t.f.meta(self.ty), Meta::Int | Meta::Uint | Meta::Bool | Meta::Float) {
@@ -123,6 +131,9 @@ impl RangeHint {
     fn reconcile(&self, b: &RangeHint, t: Types) -> bool {
         // b is the one with the smaller aligned size
         let (a, b) = if t.align(self.ty) < t.align(b.ty) { (b, self) } else { (self, b) };
+        if b.is_type_lock() {
+            return false;
+        }
         let mut off = (b.sstart - a.sstart).rem_euclid(t.align(a.ty));
         let mut sub = Some(a.ty);
         while let Some(s) = sub.filter(|&s| t.align(s) > t.align(b.ty)) {
@@ -152,6 +163,14 @@ impl RangeHint {
     /// `RangeHint::preferred`.
     fn preferred(&self, b: &RangeHint, reconcile: bool, t: Types) -> bool {
         if self.start != b.start {
+            return true;
+        }
+        // the locked type is preferred
+        if b.is_type_lock() {
+            if !self.is_type_lock() {
+                return false;
+            }
+        } else if self.is_type_lock() {
             return true;
         }
         if self.rt == RangeType::Open && b.rt != RangeType::Open {
@@ -206,6 +225,9 @@ impl RangeHint {
                 _ if at != bt => return false,
                 _ => {}
             }
+        }
+        if self.is_type_lock() || b.is_type_lock() {
+            return false;
         }
         let diffsz = b.sstart - self.sstart;
         if diffsz % t.align(settype) != 0 || diffsz / t.align(settype) > i64::from(self.highind) {
@@ -281,17 +303,24 @@ impl RangeHint {
         }
     }
 
-    /// `RangeHint::merge` of an overlapping hint. (It never reports an overlap problem: that
-    /// needs a type-locked hint.)
+    /// `RangeHint::merge` of an overlapping hint. A type-locked hint keeps its range: a hint it
+    /// cannot be reconciled with is discarded unless it starts where the locked one does, and
+    /// two locked ones are an error. (It never reports an overlap problem: every path of the
+    /// C++ returns false.)
     fn merge(&mut self, b: &RangeHint, t: Types) -> Result<()> {
         if b.rt == RangeType::Endpoint {
             return err("RangeHint overlaps endpoint");
         }
         // 0: this, 1: b, 2: neither
+        let mut reconciled = false;
         let res = if !self.contain(b) {
-            2
+            if self.is_type_lock() {
+                0
+            } else {
+                2
+            }
         } else {
-            let reconciled = self.reconcile(b, t);
+            reconciled = self.reconcile(b, t);
             if !reconciled && self.start != b.start {
                 2
             } else if self.preferred(b, reconciled, t) {
@@ -300,6 +329,16 @@ impl RangeHint {
                 1
             }
         };
+        // the really problematic cases
+        if !reconciled && self.is_type_lock() {
+            if b.is_type_lock() {
+                let name = |ty| t.f.name(ty).unwrap_or_default().to_string();
+                return err(format!("Overlapping forced variable types : {}   {}", name(self.ty), name(b.ty)));
+            }
+            if self.start != b.start {
+                return Ok(()); // b is discarded entirely
+            }
+        }
         match res {
             0 => self.absorb(b, t),
             1 => {
@@ -664,7 +703,8 @@ fn add_guard(fd: &mut Funcdata, guard: &LoadGuard, opc: Opcode, out: &mut Vec<Ra
 
 /// Port of `ScopeLocal::adjustFit`; `tsize` is the size of the hint's data-type.
 fn adjust_fit(lm: &LocalMap, a: &mut RangeHint, tsize: u64) -> bool {
-    if a.size == 0 {
+    // a type-locked hint is a symbol already
+    if a.size == 0 || a.is_type_lock() {
         return false;
     }
     // a negative size is a huge `uintb` in the C++, which `longestFit` then cuts
@@ -733,25 +773,47 @@ fn restructure(fd: &mut Funcdata, state: &mut MapState, unk: [TypeId; 4]) -> Res
 }
 
 /// Port of `ScopeLocal::fakeInputSymbols`: a symbol of unknown bytes over each run of
-/// overlapping stack inputs in the parameter range.
+/// overlapping stack inputs in the parameter range, unless one of the run is type-locked or a
+/// parameter symbol holds the varnode the C++ asks about (a locked parameter of an unknown
+/// data-type does not type-lock its varnodes).
 fn fake_input_symbols(fd: &mut Funcdata) -> Result<()> {
-    let inputs: Vec<(u64, u64)> = fd
+    let params = fd.symtab.category(super::scope::LOCAL, 0);
+    let inputs: Vec<(Space, u64, u32, bool)> = fd
         .input_list()
         .into_iter()
         .map(|v| fd.vn(v))
-        .filter(|v| v.space == Space::Stack)
-        .map(|v| (v.offset, v.offset + u64::from(v.size) - 1))
+        .map(|v| (v.space, v.offset, v.size, v.has(VnFlags::TYPELOCK)))
         .collect();
     let mut i = 0;
     while i < inputs.len() {
-        let (off, mut endpoint) = inputs[i];
+        let (space, off, size, mut locked) = inputs[i];
+        // the C++ `vn` after the run: the input that ended it, else the last of the run
+        let mut vn = i;
         i += 1;
-        if !in_range(fd.localmap.params(), off, 1) {
+        if space != Space::Stack || !in_range(fd.localmap.params(), off, 1) {
             continue;
         }
-        while i < inputs.len() && inputs[i].0 <= endpoint {
-            endpoint = endpoint.max(inputs[i].1);
+        let mut endpoint = off + u64::from(size) - 1;
+        while i < inputs.len() {
+            vn = i;
+            let (sp, o, sz, l) = inputs[i];
+            if sp != Space::Stack || endpoint < o {
+                break;
+            }
+            endpoint = endpoint.max(o + u64::from(sz) - 1);
+            locked |= l;
             i += 1;
+        }
+        if locked {
+            continue;
+        }
+        if !params.is_empty() {
+            // queryProperties without a use point: an address-tied entry holding the varnode
+            let (sp, o, sz, _) = inputs[vn];
+            let entry = fd.symtab.find_container(super::scope::LOCAL, sp, o, sz, None)?;
+            if entry.is_some_and(|(sym, _)| params.contains(&sym)) {
+                continue;
+            }
         }
         let ct = fd.types.base((endpoint - off + 1) as u32, Meta::Unknown);
         fd.add_local_sym(off, ct, true)?;
@@ -760,12 +822,13 @@ fn fake_input_symbols(fd: &mut Funcdata) -> Result<()> {
 }
 
 /// Port of `ScopeLocal::markUnaliased`: a symbol no alias offset reaches is `nolocalalias`.
-/// (No symbol is typelocked, so none blocks an alias.)
-fn mark_unaliased(lm: &mut LocalMap, alias: &[u64]) {
-    let ranges = lm.ranges().to_vec();
+/// A type-locked structure or array blocks an alias (`alias_block_level` 2, the default).
+/// (Superseded: "No symbol is typelocked, so none blocks an alias".)
+fn mark_unaliased(fd: &mut Funcdata, alias: &[u64]) {
+    let ranges = fd.localmap.ranges().to_vec();
     let (mut aliason, mut curalias, mut i, mut ri) = (false, 0u64, 0, 0);
-    for s in lm.sym_list().to_vec() {
-        let curoff = lm.sym(s).last;
+    for s in fd.localmap.sym_list().to_vec() {
+        let curoff = fd.localmap.sym(s).last;
         while i < alias.len() && alias[i] <= curoff {
             aliason = true;
             curalias = alias[i];
@@ -788,7 +851,12 @@ fn mark_unaliased(lm: &mut LocalMap, alias: &[u64]) {
             aliason = false;
         }
         if !aliason {
-            lm.set_noalias(s);
+            fd.localmap.set_noalias(s);
+        }
+        let sym = *fd.localmap.sym(s);
+        let blocks = |t| matches!(fd.types.meta(t), Meta::Struct | Meta::Array);
+        if sym.locked && fd.symtab.symbol(sym.id).ty.is_some_and(blocks) {
+            aliason = false;
         }
     }
 }
@@ -850,15 +918,15 @@ fn annotate_raw_stack_ptr(fd: &mut Funcdata, arch: &Arch, unk1: TypeId) -> Resul
 /// Port of `ScopeLocal::restructureVarnode`.
 fn restructure_scope(fd: &mut Funcdata, arch: &Arch, aliasyes: bool) -> Result<()> {
     // the locked parameters are symbols of the local scope (`locked::param_symbols`); one on
-    // the stack would be a fixed hint (`MapState::gatherSymbols`) and a function parameter
-    // `fakeInputSymbols` skips
+    // the stack is an entry of the stack map and a fixed hint below. The pieces of one in a
+    // join are not entered
     if fd
         .proto
         .locked
         .as_ref()
-        .is_some_and(|l| l.inputs.iter().any(|p| !matches!(p.storage, Some(super::fspec::Storage::Space { .. }))))
+        .is_some_and(|l| l.inputs.iter().any(|p| matches!(p.storage, Some(super::fspec::Storage::Join(_)))))
     {
-        return unported("a locked prototype with a parameter on the stack or in a join");
+        return unported("a locked prototype with a parameter in a join");
     }
     if fd.localmap.params().is_empty() {
         return unported("a model without a stack parameter range");
@@ -893,13 +961,18 @@ fn restructure_scope(fd: &mut Funcdata, arch: &Arch, aliasyes: bool) -> Result<(
     for h in hints {
         state.add_range(h, Types { f: &fd.types, unk })?;
     }
-    // gatherSymbols: the symbols left are the fake inputs of the pass before, in the parameter
-    // range, which the hints leave out
-    if fd.localmap.sym_list().iter().any(|&s| {
-        let s = fd.localmap.sym(s);
-        in_range(&state.range, s.off, s.last - s.off + 1)
-    }) {
-        return unported("a fake input symbol in the local ranges");
+    // gatherSymbols: a type-locked symbol (a locked stack parameter or local) is a fixed,
+    // type-locked hint; the others left are the fake inputs of the pass before, in the
+    // parameter range, which the hints leave out
+    for &i in fd.localmap.sym_list() {
+        let s = *fd.localmap.sym(i);
+        if s.locked {
+            let ty = fd.symtab.symbol(s.id).ty;
+            let hint = RawHint { st: s.off, ty, fl: TYPELOCK, rt: RangeType::Fixed, hi: -1 };
+            state.add_range(hint, Types { f: &fd.types, unk })?;
+        } else if in_range(&state.range, s.off, s.last - s.off + 1) {
+            return unported("a fake input symbol in the local ranges");
+        }
     }
     fd.localmap.open_param_refs = state.param_range_hit;
     restructure(fd, &mut state, unk)?;
@@ -907,7 +980,7 @@ fn restructure_scope(fd: &mut Funcdata, arch: &Arch, aliasyes: bool) -> Result<(
     fake_input_symbols(fd)?;
     alias.sort_unstable();
     if aliasyes {
-        mark_unaliased(&mut fd.localmap, &alias);
+        mark_unaliased(fd, &alias);
         check_unaliased_return(fd, &alias)?;
     }
     if alias.first() == Some(&0) {
@@ -1223,11 +1296,45 @@ mod tests {
                 (0xffff_fff8, 0xffff_fffb, false)
             ]
         );
-        mark_unaliased(&mut fd.localmap, &[0xffff_fff4]);
+        mark_unaliased(&mut fd, &[0xffff_fff4]);
         assert_eq!(syms(&fd).iter().map(|s| s.2).collect::<Vec<_>>(), [true, true, false, false]);
         // a varnode takes the flags of the symbol it overlaps
         assert!(fd.localmap.find_overlap(0xffff_ffe2, 4).is_some_and(|s| s.noalias));
         assert!(fd.localmap.find_overlap(0xffff_ffe4, 4).is_none());
         assert!(fd.localmap.has_container(0xffff_fff4, 4) && !fd.localmap.has_container(0xffff_fff6, 4));
+    }
+
+    /// A type-locked symbol (a retyped local, a locked stack parameter) keeps its range: a hint
+    /// under it gives no symbol, a hint beside it does, and the next pass clears only that one.
+    #[test]
+    fn a_locked_symbol_keeps_its_range() {
+        use super::super::locked::{local_symbols, LockedLocal};
+        let mut fd = Funcdata::new(0x1000);
+        fd.localmap = LocalMap::new(0xffff_ffff, &[(4, 503)], None);
+        let unk = unknown_types(&mut fd.types);
+        fd.locked_locals.push(LockedLocal { offset: 0xffff_fff0, ty: unk[2], name: "count".into() });
+        local_symbols(&mut fd).unwrap();
+        let mut state = MapState {
+            range: vec![(0x8000_0000, 0xffff_ffff)],
+            params: vec![(4, 503)],
+            highest: 0xffff_ffff,
+            maplist: Vec::new(),
+            param_range_hit: false,
+        };
+        // the hint of `gatherSymbols`, one inside the local and one below it
+        for (st, ty, fl) in [(0xffff_fff0, unk[2], TYPELOCK), (0xffff_fff2, unk[1], 0), (0xffff_ffe8, unk[2], 0)] {
+            let hint = RawHint { st, ty: Some(ty), fl, rt: RangeType::Fixed, hi: -1 };
+            state.add_range(hint, Types { f: &fd.types, unk }).unwrap();
+        }
+        restructure(&mut fd, &mut state, unk).unwrap();
+        let syms = |fd: &Funcdata| -> Vec<(u64, u64, bool)> {
+            let lm = &fd.localmap;
+            lm.sym_list().iter().map(|&s| lm.sym(s)).map(|s| (s.off, s.last, s.locked)).collect()
+        };
+        assert_eq!(syms(&fd), [(0xffff_ffe8, 0xffff_ffeb, false), (0xffff_fff0, 0xffff_fff3, true)]);
+        fd.clear_local_syms(false);
+        assert_eq!(syms(&fd), [(0xffff_fff0, 0xffff_fff3, true)]);
+        let id = fd.localmap.find_overlap(0xffff_fff0, 4).unwrap().id;
+        assert_eq!(fd.symtab.symbol(id).name, "count");
     }
 }

@@ -772,6 +772,8 @@ body <entry> <first>-<last>...     a fixed body in place of the flow from the en
 thunk <entry> off|<target>         the function is (not) a thunk
 name <entry> <name>                the function's name (console `rename`)
 var <entry> <from> <to>            the variable the decompiler names <from> is named <to>
+proto <entry> <declaration>        the function's locked prototype (console `retype` of a parameter)
+local <entry> <stack offset> <type> <name>   a locked stack local (console `retype` of a local)
 comment <addr> <text>              a pre comment at the address (console `comment`)
 ```
 
@@ -782,7 +784,7 @@ ghidra-rs decompile -i <script> --store <file> [--new-store]
 ```
 
 The console (`decompile -i`) reads the same store at `load file` (the binary must be the one the
-store names; a store it makes names the analysis without seeds), and two console commands edit
+store names; a store it makes names the analysis without seeds), and three console commands edit
 it. Each is written to the store at once (`<file>.part`, then renamed) and reaches every
 `decompile` from then on, in this run and the next:
 
@@ -791,16 +793,64 @@ it. Each is written to the store at once (`<file>.part`, then renamed) and reach
   decompiled last (`var`, keyed by the name the decompiler gives it; applied when a decompile
   completes, and to the decompiled function at once).
 - `comment <addr> <text>`: a pre comment (`user2`) at the address, which `print C` places.
+- `retype <variable> <type>`: a parameter or a stack local of the function decompiled last
+  takes the data-type (`proto` or `local`; the next `decompile` shows it). See "Retyping a
+  parameter or a local" below.
 
-Not done: retyping a parameter or local. Ghidra commits a retyped parameter as a locked
-prototype; tried here as one (`parse line extern` on the recovered signature), the decompile
-of a function with a stack parameter fails "restructure_varnode: a locked prototype with a
-parameter on the stack or in a join: not ported" (0x58d030), so the command was left out.
+Superseded (2026-12-05, branch `retype`): "Not done: retyping a parameter or local ... the
+decompile of a function with a stack parameter fails 'restructure_varnode: a locked prototype
+with a parameter on the stack or in a join: not ported' (0x58d030), so the command was left
+out." The stack path is ported and the command exists: "Retyping a parameter or a local".
 
-`name`, `var` and `comment` hold the final state, sorted by address after `thunk`;
-`Store::apply` (the analysis) does not read them, so `edit` and `analyze --store` keep them as
-they are. Code: `ghidra-rs/src/console.rs` (the commands), `ghidra-rs/src/decomp/mod.rs`
-(`rename_variable`, `add_comment`).
+`name`, `var`, `proto`, `local` and `comment` hold the final state, sorted by address after
+`thunk`; `Store::apply` (the analysis) does not read them, so `edit` and `analyze --store` keep
+them as they are. Code: `ghidra-rs/src/console.rs` (the commands), `ghidra-rs/src/decomp/mod.rs`
+(`rename_variable`, `add_comment`, `retype`, `lock_function`, `locked_local`).
+
+### Retyping a parameter or a local
+
+`retype <variable> <type>` (console, with `--store`) works on the function decompiled last and
+commits the edit the way Ghidra does:
+
+- A parameter: the recovered signature with that one data-type changed becomes the function's
+  locked prototype. The record is the declaration `parse line extern` would read
+  (`proto 0x0058d030 __stdcall xunknown4 func_0x0058d030(char * param_1)`), and every
+  `decompile` locks the store's prototypes first, so callers see them too. The storage comes
+  from the model again (`locked::lock_prototype`); a declaration that does not give each
+  parameter the storage it has, or each other parameter its data-type, fails ("not ported"):
+  nothing is guessed.
+- A stack local: a name- and type-locked symbol of the function's local scope, what the C++
+  console's `map address s0x<offset> <type> <name>` makes with a current function
+  (`IfcMapaddress`; the Rust console reads that command too, for a stack address only). The
+  record is `local 0x006c3cb0 0xffffff3c float4 iStack_c4`. A local in a register or a
+  temporary fails ("not ported").
+- The record carries the variables' current names, so their `var` records are dropped.
+
+What is ported for it (`decomp/mapstate.rs`, `decomp/varmap.rs`, `decomp/locked.rs`): a locked
+stack parameter and a locked stack local are entries of the stack map that no pass of
+`restructureVarnode` clears (`clearUnlockedCategory`), fixed type-locked hints
+(`MapState::gatherSymbols`, `RangeHint::typelock` in `isConstAbsorbable`, `reconcile`,
+`preferred`, `attemptJoin`, `merge` and `adjustFit`), the symbols `markNotMapped` stops at in
+`findOverlap`'s order, a block for aliases when a structure or an array (`markUnaliased`,
+`alias_block_level` 2), and what `fakeInputSymbols` skips (a type-locked input, or one a
+parameter symbol holds). Still loud: a locked parameter in a join, a structure or union as a
+hint, a varnode that is a piece of a locked parameter or local (heritage), a local symbol under
+`markNotMapped` that is no entry of the stack map.
+
+Checks (mercs2 on the Mac, against decomp_dbg of Ghidra 12.3, 2026-12-05):
+
+- 0x58d030 with `param_1` retyped to `char *`: `print C` identical to decomp_dbg given the
+  same declaration by `parse line extern`.
+- A local retyped to `float4` in 0x6c3cb0 (`iStack_c4`), 0x47f890 (`uStack_7c`) and 0x401080
+  (`iStack_c8`): `print C` identical to decomp_dbg given the same `map address` line (the
+  outputs differ in one line before it: the reference's "overlaps object" warning at
+  `load addr`, which was not ported before either).
+- With Java's facts (`ghidra-diff.sh`, 12.3): M500 489 / 499 (loud 10, silent 0) and M8 7 / 7,
+  both as master. `CORPORA=m8 tools/bars.sh`: 57 lines, each equal
+  to the last M8 lines of the Mac main checkout's `rust/target/bars/summary.out` (49 at 8 / 8, 8 at
+  7 / 7). The full `bars.sh` was started and had not finished at the commit.
+- `cargo test --release -p ghidra-rs`: all pass, with `a_locked_symbol_keeps_its_range`
+  (mapstate.rs) and `retype_records_round_trip` (`tests/store.rs`) new.
 
 Superseded (2026-11-17, review of `m3-int6`): version 1 (first line `ghidra-rs-store 1`) wrote
 every kind sorted by address and applied all `clear`, then all `noreturn`, then all `code`
@@ -4013,7 +4063,7 @@ above `max_basetype_size`, a RETURN of a stack varnode (`checkUnaliasedReturn`),
 `annotateRawStackPtr` once type recovery has started. (Superseded, see "Local symbols" below:
 of these only a locked prototype with parameters is left, and the action runs
 in the `decompile` root. Superseded (2026-11-24, branch `dwarf-params`): only one with a
-parameter on the stack or in a join is left, see "Round 2: locked parameters as symbols".) The action of the `decompile` root
+parameter on the stack or in a join is left, see "Round 2: locked parameters as symbols".) (Superseded, 2026-12-05, branch `retype`: only a parameter in a join is left; see "Retyping a parameter or a local".) The action of the `decompile` root
 stays unported (`restructure_varnode` fails there as before), and `r1-options.sh` keeps
 `aliasupdate` off in the function itself: there the rule fails on the INDIRECTs of an indexed
 stack STORE. Without an options file the rule is on in the `decompile` root too:
@@ -7837,6 +7887,8 @@ What changed for `load facts` (the C++ references are `Ghidra/Features/Decompile
   such a symbol is in no stack range, so `gatherSymbols` (varmap.cc:1170-1186) and
   `fakeInputSymbols` (varmap.cc:1527-1580) see nothing of it. A parameter on the stack or in a
   join still fails there (`a locked prototype with a parameter on the stack or in a join`).
+  Superseded (2026-12-05, branch `retype`): a stack parameter is an entry of the stack map and no
+  longer fails; one in a join does. See "Retyping a parameter or a local".
   Superseded: "a locked prototype with parameters" in "Local symbols" and in `mapstate.rs`.
 - `print C` declares a locked prototype (`PrintC::emitPrototypeOutput`, `emitPrototypeInputs`
   with `...`, printc.cc:2303-2336) and leaves out the model name `unknown`
