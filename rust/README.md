@@ -8517,6 +8517,101 @@ and 0x2562800 are made again, and every row of the table above are not measured:
 `ref-task-x86`'s and stands until the rows are (`target/rt/f1` of the Mac worktree
 `ref-task-x86-fix`: `rows-facts.txt`, `rows-checks.txt`, `rows-diff.txt`, still running).
 
+Superseded (2026-12-06): "not finished", and "still running". The facts and checks stages of
+`target/rt/f1` had finished (`rows-facts.txt` 21:37, `rows-checks.txt` 21:39) and the diff stage
+had stopped after its first row; nothing was running. The binary of `f1` was built from the two
+code files as copied to the Mac, whose blobs are those of `484c25d916` (`git hash-object`:
+`78ce883fde`, `7020edc382`), so its rows are this commit's. The three diff rows left were run on
+2026-12-06 with that binary (`target/measure-diff.sh`, `rows-diff2.txt`, `rows-diff3.txt`).
+
+**Measured** (mercs2, the Mac, against the 12.3 facts; before is `ref-task-x86` `5091136e21`):
+
+| | before | after |
+|---|---|---|
+| purge unknown here, known in Java (cause 1, Java's list) | 567 | 567 |
+| `func` records equal / different (Java's list) | 42,107 / 2,870 | 42,107 / 2,870 |
+| plain discovery: functions | 30,386 | 30,373 |
+| plain discovery against the 44,990 of Java's facts: both / Java only / ghidra-rs only | 27,954 / 17,036 / 2,432 | 27,954 / 17,036 / 2,419 |
+| own facts on M500, Java's list | 417 / 499 (loud 18, silent 64) | 417 / 499 (loud 18, silent 64) |
+| own facts on M500, plain | 246 / 499 (loud 116, silent 137) | 246 / 499 (loud 116, silent 137) |
+| own facts on M8, Java's list / plain | 5 / 7 (loud 1, silent 1), 2 / 7 (loud 1, silent 4) | the same |
+
+The rule gains no function and **does not bring 0x2562450 and 0x2562800 back**: both are still
+missing, and why is not traced (the trace above found the instructions that cover their
+entries; that the repeated-byte rule refuses those two constants was not checked on a run).
+Against `ref-task-x86` 13 functions are gone, none in Java's facts, all in the SecuROM
+sections (0x1b86581, 0x1b88a0f, 0x1b88b00, 0x1b89a94, 0x1eb89d8, 0x1eb8ab6, 0x1eb9554,
+0x1eba112, 0x1f51520, 0x1f51685, 0x1f9f823, 0x1fffec9, 0x215e200): 13 fewer "ghidra-rs only".
+Against master `deac0fc796`: 632 new, 589 of them in Java's facts; the same 10 lost, 5 in
+Java's facts (0x4be3c0, 0x62ede0, 0x973280, 0x2562450, 0x2562800). Checks, from `f1` (not run
+again, the code is the same): `cargo test --release -p ghidra-rs` exit 0, 225 passed and 0
+failed in 13 test binaries; `cargo clippy --release --all-targets -- -D warnings` and
+`cargo fmt --check` clean. The M500 rows are counts: which functions moved was not compared.
+
+#### What "Java only" is made of: script-made functions and auto-analysis (2026-12-06)
+
+The 44,990 functions of Java's facts are the mercs2 project after its pipeline's scripts, not
+Java's auto-analysis. Two things separate them, neither exact:
+
+- `functions-analysis.csv` (mercs2 `build/`, 2026-10-14): the function list right after import
+  and auto-analysis, 23,323 functions. It is from Ghidra 12.1.2_DEV, not 12.3, and has no
+  function at or above 0x1000000 (the SecuROM sections), where the facts have 7,353.
+- the facts themselves: a function with `extrapop="unknown"` and no stack variable is one
+  Java's analyzers did not run on ("not analysed" below; 19,306 of the 44,990). Auto-analysis
+  leaves some of its own functions so too (2,365 of the 21,141 below), so this alone
+  overcounts.
+
+| Java's 44,990 | functions | plain discovery finds | Java only |
+|---|---|---|---|
+| below 0x1000000, in `functions-analysis.csv` (auto-analysis) | 21,141 | 20,784 | 357 |
+| below 0x1000000, not in it (made after auto-analysis) | 16,496 | 49 | 16,447 (16,420 not analysed) |
+| at or above 0x1000000 (no list; 6,881 analysed, 472 not) | 7,353 | 7,121 | 232 (202 analysed) |
+| all | 44,990 | 27,954 | 17,036 |
+
+So of the 17,036 "Java only", 16,447 (96.5%) are functions a script made after auto-analysis
+(`--seeds` is how ghidra-rs gets them) and 357 are auto-analysis functions ghidra-rs misses;
+the 232 in the SecuROM sections are not separable with this data (between 357 and 616 real
+misses in all, counting the 27 analysed ones of the second row). The other way: the pipeline
+removed 2,182 of the 23,323 auto-analysis functions from the project, plain discovery makes
+2,133 of them, and those are 2,133 of the 2,419 "ghidra-rs only". **Against Java's
+auto-analysis list** (below 0x1000000, where plain discovery has 23,102 functions): 22,917 in
+both, 406 Java only, 185 ghidra-rs only; 150 more of ghidra-rs's are in the SecuROM sections
+and in no Java list. Uncertain: the Ghidra version of the list; what Java 12.3's auto-analysis makes in the
+SecuROM sections. A headless import-and-analyse run of the binary on 12.3 with a function
+export (and `TraceCreators.java` for the analyzer of each) would settle both; no such list was
+found on the Mac or the desktop (`gap-row3-java/creators.log` of the 12.2 trace was not found either).
+Superseded in part: "its pipeline makes 18,483 functions afterwards" under "Seeds" was the
+"Java only" count of that day (the table under it), not a count of script-made functions.
+
+The 406 auto-analysis misses, by where the address lies here and whether the list has a
+caller for it (its `callers` column; a function's range here is its lowest to its highest
+address, so "inside" can overcount). The Java analyzer is inferred from the 12.2 trace's
+classes (319 Subroutine References, 297 + 124 Function Start Search, 112 Shared Return Calls
+of 899), not traced per function:
+
+| where | count | evidence | Java analyzer (inferred) |
+|---|---|---|---|
+| in no function here, no caller in Java | 210 | 0x464590, 0x45dfe0, 0x4609b0; 16 are thunks of six bytes or less (0x4dd960, 0x4e9100) | Function Start Search with its delayed creator and After Code, at code only a pointer names |
+| in no function here, called in Java | 161 | 0x4353c0, 0x407653, 0x41509e; 6 are thunks (0x4d96a0) | Subroutine References, from code ghidra-rs does not disassemble |
+| inside a function's range here | 35 | 0x595a97, 0x60d3c7 (18 called); 0x50e340, 0x56c700 (16 no caller); 1 thunk (0x7f8fe0) | Shared Return Calls, or a call or pointer into what is one function here |
+
+357 of the 406 are in Java's facts (194, 129 and 34 by row); 49 are among the 2,182 the
+pipeline removed. Whether ghidra-rs has an instruction at each address was not looked at.
+Made with `comm` over the sorted address lists (`java-funcs.txt` of `sac/r1`, `plain-funcs.txt` of
+`rt/f1`, the first column of `functions-analysis.csv`) and the `func` and `body` records of the
+two facts files; the working lists are not kept.
+
+**The lost functions against this split.** The adjustor stubs (0x4ccd20, 0x4ccd30, 0x97a110,
+0x97a120, 0x62e620, 0x62e640) and the three lost targets in Java's facts (0x4be3c0, 0x62ede0,
+0x973280) are not in `functions-analysis.csv` and are not analysed in the facts: a script
+made them, no analyzer. Superseded: "Which Java analyzer makes those functions is not found"
+and "Until that is ported, these three of Java's functions stay lost", above: by this list
+there is nothing to port for them, and master made the three by another road. 0x2562450 and
+0x2562800 are in the SecuROM sections, where the list says nothing. Of the lost five outside
+Java's facts, 0x404030 is in the auto-analysis list (the pipeline removed it later), so "As
+Java, left" is open for that one. Of the five samples, the two not made (0x464590, 0x4353c0)
+are auto-analysis functions (rows one and two of the table).
+
 ## MIPS32 and the PSP (MIPS-1, branch `mips-m1`, 2026-11-26)
 
 The first MIPS target is SOCOM U.S. Navy SEALs Fireteam Bravo's `BOOT.BIN` (`../DESIGN.md`,
