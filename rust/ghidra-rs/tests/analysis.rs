@@ -85,11 +85,11 @@ fn code_constants_x86_32() {
         }],
         ..Image::default()
     };
-    let mut an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+    // the queue's Reference task disassembles both targets and makes no function there
+    let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
     assert!(an.insns[&0x401000].code_imms.is_empty());
-    assert!(!an.insns.contains_key(&0x401010) && !an.insns.contains_key(&0x401020));
-    an.disassemble(&img, &sl, &[], true);
     assert!(an.insns.contains_key(&0x401010) && an.insns.contains_key(&0x401020));
+    assert!(!an.funcs.contains(&0x401010) && !an.funcs.contains(&0x401020));
     assert_eq!(an.bodies[&0x401000].len(), 4);
 }
 
@@ -117,10 +117,9 @@ fn xor_folded_code_pointer_x86_32() {
         ],
         ..Image::default()
     };
-    let mut an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+    // (inside the queue: the Reference task)
+    let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
     assert_eq!(an.insns[&0x40100c].code_imms, [0x401020]);
-    assert!(!an.insns.contains_key(&0x401020));
-    an.disassemble(&img, &sl, &[], true);
     assert!(an.insns.contains_key(&0x401020) && an.insns.contains_key(&0x401022));
 }
 
@@ -228,9 +227,8 @@ fn pointer_in_referenced_data_x86_32() {
         ],
         ..Image::default()
     };
-    let mut an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
-    assert!(!an.insns.contains_key(&0x401020));
-    an.disassemble(&img, &sl, &[], true);
+    // (inside the queue: the Reference task)
+    let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
     assert!(an.insns.contains_key(&0x401020) && an.insns.contains_key(&0x401022));
 }
 

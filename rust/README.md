@@ -19,7 +19,7 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | Milestone | State | Measured |
 |-----------|-------|----------|
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
-| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-04): 417 / 499 (83.6%) with Java's function list, 243 / 499 (48.7%) with plain discovery |
+| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-04): 417 / 499 (83.6%) with Java's function list; with plain discovery 246 / 499 (49.3%, 2026-12-05) |
 | 3. Decompiler | most stages ported | M500 with Java's facts on master: 489 / 499 (98.0%), 0 silent; branch `m3-rest` 493 / 499, not merged |
 | 4. More processors, project DB | in part | MIPS-1, -2, -5 done; MIPS-3 11,398 / 11,399 of Java's functions (switch tables by pattern); MIPS-4 first step 497 / 500 (99.4%) `print C` identical; AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`, analysis and decompiler not started; ARM (32-bit) not started; project store in part |
 
@@ -8396,10 +8396,61 @@ queue on MIPS only; on x86 the facts make only a `LAB_` label there, after the q
 step: the Reference task in the queue on x86, then this port finds those starts. The 319 after
 Subroutine References and the 112 after Shared Return Calls are other causes.
 
+Superseded (2026-12-05, branch `ref-task-x86`): the Reference task runs in the queue on x86-32
+and three of the five samples are made; see "The Reference task in the queue on x86", below.
+
 Superseded: "porting Function Start Search After Code with its delayed creator ... gave
 22,389 / 900 / 272 and made none of the 297" in "Causes of the plain-discovery differences
 (2026-11-18)" was an attempt that was not kept; this port is in the code, and the cause it
 names (the constants pass does not disassemble those targets) is the one above.
+
+### The Reference task in the queue on x86 (branch `ref-task-x86`, 2026-12-05)
+
+Java's Reference analyzer (`OperandReferenceAnalyzer`, an instruction analyzer at 600) now runs
+in the queue on x86-32 (`analysis.rs`: `Task::Reference`, `operand_targets`,
+`pointer_targets`), on the instructions each task added:
+
+- the code at a code constant (`PUSH offset callback`, a value the local fold computes) is
+  disassembled by the rules `Analysis::disassemble` with constants already had (nothing reads
+  or writes the target, the instruction is no jump or call and does not compute with the
+  value, `valid_subroutine` accepts it; an address table there becomes pointers). The
+  targets asked are remembered for one run only (Java's `checkedTargets`);
+- a data word one of those instructions refers to is a pointer (`checkForPointer`), and the
+  code it points to is disassembled where `isValidSubroutine(target, true)` accepts it
+  (Java: Data Reference, `DataOperandReferenceAnalyzer`, at 602); each pointer target is asked
+  once per analysis;
+- no function is made at either (`createFunctions` does nothing). The calls in the new code
+  make their functions (Subroutine References), and the new instructions go back to the
+  instruction analyzers: this task again, and Function Start Search After Code (898), which
+  can now match there.
+
+`operand_targets` is the loop `disassemble` had inline; both use it. What stays after the
+queue on x86 (`disassemble` with constants, run for the facts, `--abi-callers` and a store):
+the references of the constant analyzer (`propagate`, not in the queue on x86) with the code
+they reach, and `address_tables`. It still makes no function. Not ported: Java's disassembly
+and Data Reference as queue items at 602 (both run inside the task at 600: the queue has no
+background commands); the task on x86-64 (the instructions added are not tracked there);
+strings at a reference. MIPS keeps its own Reference task (`Task::Constants`, on each batch of
+functions).
+
+**Measured** (mercs2, the Mac, against the 12.3 facts; before is master `deac0fc796`, the
+"after" column of the table above):
+
+| | before | after |
+|---|---|---|
+| purge unknown here, known in Java (`facts-locals-why.awk`, `pop-ours-unknown`, Java's list) | 1,120 | 567 |
+| `func` records equal / different (Java's list) | 41,546 / 3,431 | 42,107 / 2,870 |
+| plain discovery: functions | 29,751 | 30,386 |
+| plain discovery against the 44,990 of Java's facts: both / Java only / ghidra-rs only | 27,370 / 17,620 / 2,381 | 27,954 / 17,036 / 2,432 |
+| own facts on M500, Java's list | 417 / 499 (loud 18, silent 64) | 417 / 499 (loud 18, silent 64) |
+| own facts on M500, plain | 243 / 499 (loud 120, silent 136) | 246 / 499 (loud 116, silent 137) |
+| own facts on M8, Java's list / plain | 5 / 7, 2 / 7 | 5 / 7 (loud 1, silent 1), 2 / 7 (loud 1, silent 4) |
+
+Of the five samples, 0x4036e0, 0x4129b0 and 0x429480 are functions now; 0x464590 and 0x4353c0
+are not (not traced). 645 functions are new, 589 of them in Java's facts. **10 are lost**, 5
+of them in Java's facts (0x4be3c0, 0x62ede0, 0x973280, 0x2562450, 0x2562800) and 5 not
+(0x404030, 0x495aa0, 0x97f970, 0x2020155, 0x25600d0); none is traced. The M500 rows are counts:
+which functions moved was not compared.
 
 ## MIPS32 and the PSP (MIPS-1, branch `mips-m1`, 2026-11-26)
 
@@ -8658,7 +8709,8 @@ What is MIPS's own in the analysis (`analysis.rs`; the rest is the code the x86 
   (Java: its COMPUTED_CALL reference, then Subroutine References). An instruction can have
   several targets, one per flow that reaches it (`Analysis::computed_calls`).
 - **Reference task** (Java: the Reference and Data Reference analyzers; priority 600, on each
-  batch of functions, MIPS only): `Analysis::disassemble` with constants, inside the queue. It
+  batch of functions, MIPS only; superseded 2026-12-05: x86-32 has a Reference task too, on
+  the instructions added, "The Reference task in the queue on x86"): `Analysis::disassemble` with constants, inside the queue. It
   disassembles, without making a function, the code at code constants (callbacks passed in a
   register) and at pointers in referenced data, by the rules it already had for x86; the calls
   in that code make their functions.
