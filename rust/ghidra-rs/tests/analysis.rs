@@ -85,12 +85,46 @@ fn code_constants_x86_32() {
         }],
         ..Image::default()
     };
-    let mut an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+    // the queue's Reference task disassembles both targets and makes no function there
+    let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
     assert!(an.insns[&0x401000].code_imms.is_empty());
-    assert!(!an.insns.contains_key(&0x401010) && !an.insns.contains_key(&0x401020));
-    an.disassemble(&img, &sl, &[], true);
     assert!(an.insns.contains_key(&0x401010) && an.insns.contains_key(&0x401020));
+    assert!(!an.funcs.contains(&0x401010) && !an.funcs.contains(&0x401020));
     assert_eq!(an.bodies[&0x401000].len(), 4);
+}
+
+// PseudoDisassembler lets four instructions in a row be one repeated byte, not five: the data
+// after a SecuROM stub (`PUSH data; ...; RET`, then zeros up to the next stub) is not
+// disassembled from the stub's constant.
+#[test]
+fn repeated_byte_run_is_no_subroutine_x86_32() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let mut text = vec![
+        0x68, 0x10, 0x10, 0x40, 0x00, // 401000 PUSH 0x401010
+        0x68, 0x30, 0x10, 0x40, 0x00, // 401005 PUSH 0x401030
+        0xc3, // 40100a RET
+    ];
+    for (at, zeros) in [(0x10, 4), (0x30, 5)] {
+        text.resize(at, 0xcc);
+        text.extend([0x33, 0xc0]); // XOR EAX,EAX
+        text.extend(vec![0; 2 * zeros]); // ADD byte ptr [EAX],AL, `zeros` times
+        text.push(0xc3); // RET
+    }
+    text.resize(0x50, 0xcc);
+    let img = Image {
+        sections: vec![Section {
+            name: ".text".into(),
+            exec: true,
+            readonly: true,
+            zero_tail: 0,
+            addr: 0x401000,
+            data: text,
+        }],
+        ..Image::default()
+    };
+    let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+    assert!(an.insns.contains_key(&0x401010));
+    assert!(!an.insns.contains_key(&0x401030));
 }
 
 // SecuROM hides a code address as two dwords XORed together (`MOV EDI,[a]; XOR EDI,[b];
@@ -117,10 +151,9 @@ fn xor_folded_code_pointer_x86_32() {
         ],
         ..Image::default()
     };
-    let mut an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+    // (inside the queue: the Reference task)
+    let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
     assert_eq!(an.insns[&0x40100c].code_imms, [0x401020]);
-    assert!(!an.insns.contains_key(&0x401020));
-    an.disassemble(&img, &sl, &[], true);
     assert!(an.insns.contains_key(&0x401020) && an.insns.contains_key(&0x401022));
 }
 
@@ -228,9 +261,8 @@ fn pointer_in_referenced_data_x86_32() {
         ],
         ..Image::default()
     };
-    let mut an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
-    assert!(!an.insns.contains_key(&0x401020));
-    an.disassemble(&img, &sl, &[], true);
+    // (inside the queue: the Reference task)
+    let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
     assert!(an.insns.contains_key(&0x401020) && an.insns.contains_key(&0x401022));
 }
 

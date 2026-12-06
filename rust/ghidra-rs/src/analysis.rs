@@ -718,6 +718,9 @@ pub struct Analysis {
 
 const MAX_STACK: [usize; 2] = [16, 1024]; // local fold, whole-function walk
 const MAX_MEM: [usize; 2] = [64, 1024];
+/// PseudoDisassembler.MAX_REPEAT_BYTES_LIMIT: the instructions in a row that may be one repeated
+/// byte, the same one, in a subroutine `valid_subroutine` accepts.
+const MAX_REPEAT_BYTES_LIMIT: u32 = 4;
 
 /// Ghidra's list for ELF (noReturnFunctionConstraints.xml), read as data at build time
 const ELF_NORETURN: &str = include_str!("../../../Ghidra/Features/Base/data/ElfFunctionsThatDoNotReturn");
@@ -1135,6 +1138,7 @@ impl Analysis {
             Purge,
             StartDelayed,
             Constants,
+            Reference,
         }
         let analyzer = |name, kind, priority, id| Analyzer { name, kind, priority, id };
         let mut analyzers = vec![
@@ -1183,7 +1187,16 @@ impl Analysis {
                 priority::DATA_TYPE_PROPOGATION - 2,
                 Task::StartSearchAfterCode,
             ));
+            // OperandReferenceAnalyzer ("Reference", an INSTRUCTION_ANALYZER at
+            // REFERENCE_ANALYSIS, OperandReferenceAnalyzer.java:133-138): on the instructions
+            // each task added.
+            // lean: not on x86-64, where the instructions added are not tracked (`told`) and
+            // the pass after the queue (`disassemble` with constants) stands in. Upgrade: there too
+            analyzers.push(analyzer("Reference", Kind::Instruction, priority::REFERENCE_ANALYSIS, Task::Reference));
         }
+        // the Reference task's: the references of the instructions it has seen, and the code
+        // pointers in data it has asked about
+        let (mut op_refs, mut asked) = (Refs::default(), HashSet::new());
         // the instruction starts the instruction analyzers were told of (codeDefined)
         let mut told = vec![false; if after_code { (an.code_hi - an.code_lo) as usize } else { 0 }];
         if img.mips {
@@ -1274,6 +1287,34 @@ impl Analysis {
                         an.funcs.insert(t);
                         queue.push(t);
                     }
+                    an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
+                }
+                // x86-32: OperandReferenceAnalyzer.added (OperandReferenceAnalyzer.java:
+                // 236-520) over the instructions added. The code at a code constant is
+                // disassembled where `operand_targets` accepts it; a data word an instruction
+                // refers to is a pointer whose code is disassembled where `pointer_targets`
+                // accepts it (checkForPointer, then DataOperandReferenceAnalyzer). No function
+                // is made there (`createFunctions` does nothing); the calls in the new code
+                // make theirs, and the new instructions come back to the instruction analyzers
+                // (this one, After Code).
+                // lean: Java queues the disassembly and the Data Reference analyzer at
+                // REFERENCE_ANALYSIS.after().after(); both run inside this task, since the
+                // queue has no background commands and no analyzer here lies between 600 and
+                // 602. The references are the local fold's: the constant analyzer's
+                // (`propagate`) and `address_tables` still come after the queue, in
+                // `disassemble`. Upgrade: background commands; `propagate` in the queue
+                Task::Reference => {
+                    op_refs.dests.extend(an.table_slots.values());
+                    let log: Vec<u32> = set.iter().copied().collect();
+                    // checkedTargets is the call's own
+                    let targets =
+                        an.operand_targets(img, sl, &mut p, &mut owner, &mut op_refs, &mut HashSet::new(), &log);
+                    let slots: BTreeSet<u32> =
+                        log.iter().filter_map(|a| an.insns.get(a)).flat_map(|i| i.refs.iter().copied()).collect();
+                    // `descend` takes the last first: the code constants' targets in the order
+                    // found, then the pointers'
+                    queue.extend(an.pointer_targets(img, sl, &mut p, &owner, &op_refs, &slots, &mut asked));
+                    queue.extend(targets.into_iter().rev());
                     an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
                 }
                 Task::StartDelayed => {
@@ -2922,59 +2963,23 @@ impl Analysis {
         }
         let mut checked = HashSet::new(); // targets asked once, as Ghidra's checkedTargets
         let mut asked = HashSet::new(); // pointer targets asked once
-        let min_table = Self::min_table(img);
+
         // every reference destination so far, and those in executable blocks that a memory
         // operand reads or writes (Ghidra's READ and WRITE references)
         let mut refs = Refs::default();
         refs.dests.extend(self.table_slots.values());
         while constants && !log.is_empty() {
-            for a in &log {
-                let i = &self.insns[a];
-                refs.dests.extend(i.refs.iter().chain(&i.code_imms).chain(&i.target));
-                refs.dests.extend(self.tables.get(a).into_iter().flatten());
-                refs.reads.extend(i.refs.iter().filter(|&&t| self.is_code(img, t)));
-            }
-            let mut queue: Vec<u32> = Vec::new();
-            let targets = |i: &Ins| i.refs.iter().chain(&i.code_imms).copied().collect::<Vec<_>>();
-            for (a, t) in
-                log.iter().flat_map(|&a| targets(&self.insns[&a]).into_iter().map(move |t| (a, t))).collect::<Vec<_>>()
-            {
-                let defined = self.is_code(img, t) && owner[(t - self.code_lo) as usize] != 0;
-                if defined || !checked.insert(t) {
-                    continue;
-                }
-                // OperandReferenceAnalyzer.getAddressTable, createFlowTable: an address table
-                // an instruction refers to becomes pointers, and nothing is disassembled there
-                // (MIPS: the constants of a branch and its delay slot are the slot instruction's,
-                // which flows nowhere)
-                let flows = !img.mips && !matches!(self.insns[&a].flow, Flow::Fall | Flow::Return);
-                if let Some(elems) = self.table_entry(img, &owner, &refs.dests, t, 3).filter(|e| e.len() >= min_table) {
-                    if !flows {
-                        self.make_table(img, &mut owner, &mut refs, t, &elems);
-                    }
-                    continue;
-                }
-                // "Subroutine References": not where something reads or writes the target, not
-                // from a jump or call, not a value the instruction computes with
-                if self.is_code(img, t)
-                    && !refs.reads.contains(&t)
-                    && !flows
-                    && !self.used_for_calculation(img, sl, &mut p, a, t)
-                    && self.valid_subroutine(img, sl, &mut p, &owner, &refs.dests, t, false, true)
-                {
-                    queue.push(t);
-                }
-            }
+            let mut queue = self.operand_targets(img, sl, &mut p, &mut owner, &mut refs, &mut checked, &log);
             log.clear();
             self.descend(img, sl, &mut p, &mut owner, &mut queue, &mut log);
             if log.is_empty() {
                 // Pointers in referenced data first (the operand analyzer runs before
                 // Create Address Tables), then address tables over what is still undefined;
                 // code either reaches is checked for code constants again.
-                let mut queue = self.pointer_targets(img, sl, &mut p, &owner, &refs, &mut asked);
+                let mut queue = self.pointer_targets(img, sl, &mut p, &owner, &refs, &refs.dests, &mut asked);
                 if queue.is_empty() {
                     queue = self.address_tables(img, sl, &mut p, &mut owner, &mut refs);
-                    queue.extend(self.pointer_targets(img, sl, &mut p, &owner, &refs, &mut asked));
+                    queue.extend(self.pointer_targets(img, sl, &mut p, &owner, &refs, &refs.dests, &mut asked));
                 }
                 queue.retain(|&t| owner[(t - self.code_lo) as usize] == 0);
                 self.descend(img, sl, &mut p, &mut owner, &mut queue, &mut log);
@@ -2987,6 +2992,66 @@ impl Analysis {
         new
     }
 
+    /// The reference loop of OperandReferenceAnalyzer.added (OperandReferenceAnalyzer.java:
+    /// 266-475) over the instructions `log`, whose references first join `refs`: each
+    /// reference or code constant to something undefined, asked once (`checked`, Java's
+    /// checkedTargets). An address table there becomes pointers; else the target is one to
+    /// disassemble (`disTargets`) where nothing reads or writes it, the instruction is no jump
+    /// or call and does not compute with the value, and `valid_subroutine` accepts it. Returns
+    /// those targets.
+    #[allow(clippy::too_many_arguments)]
+    fn operand_targets(
+        &mut self,
+        img: &Image,
+        sl: &Sleigh,
+        p: &mut crate::sleigh::Parse,
+        owner: &mut [u8],
+        refs: &mut Refs,
+        checked: &mut HashSet<u32>,
+        log: &[u32],
+    ) -> Vec<u32> {
+        let min_table = Self::min_table(img);
+        let mut pairs = Vec::new();
+        for &a in log {
+            // an instruction Repair Flow Damage cleared after the queue's task was told of it
+            // has no references
+            let Some(i) = self.insns.get(&a) else { continue };
+            refs.dests.extend(i.refs.iter().chain(&i.code_imms).chain(&i.target));
+            refs.dests.extend(self.tables.get(&a).into_iter().flatten());
+            refs.reads.extend(i.refs.iter().filter(|&&t| self.is_code(img, t)));
+            // (MIPS: the constants of a branch and its delay slot are the slot instruction's,
+            // which flows nowhere)
+            let flows = !img.mips && !matches!(i.flow, Flow::Fall | Flow::Return);
+            pairs.extend(i.refs.iter().chain(&i.code_imms).map(|&t| (a, t, flows)));
+        }
+        let mut queue = Vec::new();
+        for (a, t, flows) in pairs {
+            let defined = self.is_code(img, t) && owner[(t - self.code_lo) as usize] != 0;
+            if defined || !checked.insert(t) {
+                continue;
+            }
+            // OperandReferenceAnalyzer.getAddressTable, createFlowTable: an address table
+            // an instruction refers to becomes pointers, and nothing is disassembled there
+            if let Some(elems) = self.table_entry(img, owner, &refs.dests, t, 3).filter(|e| e.len() >= min_table) {
+                if !flows {
+                    self.make_table(img, owner, refs, t, &elems);
+                }
+                continue;
+            }
+            // "Subroutine References": not where something reads or writes the target, not
+            // from a jump or call, not a value the instruction computes with
+            if self.is_code(img, t)
+                && !refs.reads.contains(&t)
+                && !flows
+                && !self.used_for_calculation(img, sl, p, a, t)
+                && self.valid_subroutine(img, sl, p, owner, &refs.dests, t, false, true)
+            {
+                queue.push(t);
+            }
+        }
+        queue
+    }
+
     /// PseudoDisassembler.isValidSubroutine(entry, false), which Ghidra asks before it
     /// disassembles at a code constant ("Found code from operand reference"): the flow from
     /// `entry` (not into calls, nor jumps to functions) decodes without a bad instruction, runs
@@ -2994,7 +3059,9 @@ impl Analysis {
     /// to its own fallthrough, and returns, jumps through a register or reaches a function;
     /// a single instruction must reach a function. With `existing` (isValidSubroutine(entry,
     /// true), asked for pointers in data), the flow may run through existing instructions and a
-    /// single instruction is enough. `checkPseudoBody`: no defined data in the body, no
+    /// single instruction is enough. With `must_terminate`, more than four instructions in a row
+    /// made of one repeated byte (`00 00`, `CC`) are no code (`repeated_byte`).
+    /// `checkPseudoBody`: no defined data in the body, no
     /// reference (`dests`) into the middle of an instruction of the body, and without
     /// `existing` no reference to the body but to its entry. Without `must_terminate` this is
     /// PseudoDisassembler.isValidCode, which Create Address Tables asks.
@@ -3018,11 +3085,33 @@ impl Analysis {
         let mut work = vec![entry];
         let mut fold = Fold::default();
         while let Some(mut a) = work.pop() {
+            // the repeated byte of the last instructions of this block and how many they are
+            // (RepeatInstructionByteTracker)
+            let mut run = (0u8, 0u32);
             while body.len() < 4000 && !body.contains_key(&a) {
                 if !self.is_code(img, a) {
                     return false;
                 }
                 let Some(i) = self.decode(img, sl, p, a, &mut fold) else { return false };
+                // checkValidSubroutine only (PseudoDisassembler.java:673: the block the
+                // instruction came from has a conflict). The pseudo-disassembler lets four
+                // instructions in a row be one repeated byte (MAX_REPEAT_BYTES_LIMIT,
+                // PseudoDisassembler.java:70, 879); the fifth is a parse conflict of its block
+                // (Disassembler.java:1068). A block is a run of fallthroughs, ended by a call
+                // (endBlockOnCall), so the count starts again there.
+                if must_terminate {
+                    match Self::repeated_byte(img, a, i.len) {
+                        Some(b) if b == run.0 => run.1 += 1,
+                        Some(b) => run = (b, 1),
+                        None => run.1 = 0,
+                    }
+                    if run.1 > MAX_REPEAT_BYTES_LIMIT {
+                        return false;
+                    }
+                    if matches!(i.flow, Flow::Call | Flow::CallInd) {
+                        run.1 = 0;
+                    }
+                }
                 let o = (a - self.code_lo) as usize;
                 let taken = |b: u8| b >= 3 || b != 0 && !existing; // 3, 4: defined data (a switch table, a pointer)
                 if owner.get(o..o + i.len as usize).is_none_or(|b| b.iter().any(|&b| taken(b))) {
@@ -3066,6 +3155,16 @@ impl Analysis {
         existing
             || (called || body.len() > 1)
                 && !body.iter().any(|(&s, &l)| dests.range(s..s + l as u32).any(|&t| t != entry))
+    }
+
+    /// PseudoInstruction.getRepeatedByte (PseudoInstruction.java:154): the byte of an instruction
+    /// whose bytes are all the same.
+    fn repeated_byte(img: &Image, a: u32, len: u8) -> Option<u8> {
+        let s = img.block_of(a)?;
+        let o = (a - s.addr) as usize;
+        let bytes = s.data.get(o..o + len as usize)?;
+        let first = *bytes.first()?;
+        bytes.iter().all(|&b| b == first).then_some(first)
     }
 
     /// OperandReferenceAnalyzer.isUsedForCalculation: the instruction at `a` computes with the
@@ -3182,8 +3281,10 @@ impl Analysis {
     /// true) accepts it. This is how Ghidra reaches functions only a vtable names (deleting
     /// destructors). The pointers of address tables (`table_slots`) go the same way
     /// (DataOperandReferenceAnalyzer), so a table that mixes code and data pointers still
-    /// reaches its code. Returns those targets; `asked` holds the ones already asked.
+    /// reaches its code. `slots` are the referenced addresses to look at. Returns those
+    /// targets; `asked` holds the ones already asked.
     /// ponytail: no string check at the slot (checkForAscii/Unicode) and no pointer chains.
+    #[allow(clippy::too_many_arguments)]
     fn pointer_targets(
         &self,
         img: &Image,
@@ -3191,13 +3292,14 @@ impl Analysis {
         p: &mut crate::sleigh::Parse,
         owner: &[u8],
         refs: &Refs,
+        slots: &BTreeSet<u32>,
         asked: &mut HashSet<u32>,
     ) -> Vec<u32> {
         let dests = &refs.dests;
         // checkForPointer: a value of 4096 up, and no reference into the rest of the slot, of
         // getDefaultPointerSize bytes (OperandReferenceAnalyzer.java:961-972)
         let w = img.ptr_size();
-        let pointers = dests.iter().filter(|&&t| !self.is_code(img, t)).filter_map(|&t| {
+        let pointers = slots.iter().filter(|&&t| !self.is_code(img, t)).filter_map(|&t| {
             img.read_ptr(t).filter(|&v| v >= 4096 && dests.range(t + 1..t.saturating_add(w)).next().is_none())
         });
         let mut out = Vec::new();
