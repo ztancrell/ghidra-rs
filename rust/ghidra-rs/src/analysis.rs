@@ -2976,6 +2976,14 @@ impl Analysis {
             owner[o] = 1;
             owner[o + 1..o + i.len as usize].fill(2);
         }
+        // the pointers of the address tables made before (`make_table`'s mark) stay data: Ghidra
+        // disassembles a target only where the listing has undefined data
+        // (OperandReferenceAnalyzer.java:544, `getUndefinedDataAt(targetAddr) == null`)
+        let w = img.ptr_size() as usize;
+        for &slot in self.table_slots.keys().filter(|&&s| self.is_code(img, s)) {
+            let o = (slot - self.code_lo) as usize;
+            owner[o..].iter_mut().take(w).filter(|b| **b == 0).for_each(|b| *b = 4);
+        }
         let funcs = self.funcs.clone();
         let mut queue: Vec<u32> = addrs.iter().copied().filter(|&a| self.is_code(img, a)).collect();
         let mut p = sl.new_parse();
