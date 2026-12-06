@@ -108,7 +108,7 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
   Ghidra's console decompiler (`decompile -i`) and the datatest runner (port of
   `testfunction.cc`). See "Decompiler harness (Milestone 3, stage S0)" below.
 - `ghidra-rs/src/xml.rs`: the small XML reader for the `.pspec`/`.cspec` files and the datatests.
-- `ghidra-rs/src/mcp.rs`: `ghidra-rs mcp`, the read-only MCP server over the console and the
+- `ghidra-rs/src/mcp.rs`: `ghidra-rs mcp`, the MCP server over the console and the
   analysis (see "MCP server" below); `ghidra-rs/src/json.rs`: the small JSON reader and writer
   it speaks JSON-RPC with.
 - `ghidra-rs/tests/console.rs`: console commands not ported yet fail; a datatest XML parses.
@@ -235,13 +235,26 @@ Varnodes print as a register name when one matches exactly, `0x5:4` for constant
 
 ## MCP server
 
-`ghidra-rs mcp` is a read-only MCP server for AI agents: JSON-RPC 2.0 on stdin/stdout, one
-message per line, with five tools: `open(path)`, `functions(filter)`, `decompile(addr)`,
-`disasm(addr, n)` and `xrefs(addr)`. Output is compact plain text. `open` runs `load file` and
+`ghidra-rs mcp` is an MCP server for AI agents: JSON-RPC 2.0 on stdin/stdout, one message per
+line, with eight tools: `open(path, store)`, `functions(filter)`, `decompile(addr)`,
+`disasm(addr, n)`, `xrefs(addr)` and the edits `rename(addr, var, name)`,
+`retype(addr, var, type)` and `comment(addr, text)`. Output is compact plain text. `open` runs `load file` and
 the analysis's decompiler prelude (as `analyze --decomp-prelude` writes it) through the
 console, so `decompile` prints what `decompile -i` prints for the same function (`load addr`,
 `decompile`, `print C`). It reads `GHIDRA_RS_SLA` and `GHIDRA_RS_FID` as `analyze` does. The
 client config, the tools and their output are in `../docs/mcp.md`.
+
+An edit tool runs the console's command of its name (`rename`, `retype`, `comment`; see
+"Project store and the editing scripts" and "Retyping a parameter or a local") on the function
+at `addr`, then decompiles it again and returns the new C, so a retype shows at once. With
+`store`, `open` reads that project store, or makes it where no file is, and each edit is
+written to it at once: the next session that opens the store (or `decompile --store`) shows
+the edits. Without `store` the edits are kept in memory and end with the session. A failed
+edit (an unknown variable, a retype that is not ported, a type that does not parse) is a tool
+error with the console's message. Test: `ghidra-rs/tests/mcp.rs`.
+
+Superseded: "a read-only MCP server ... with five tools" (until 2026-12-06); the three edit
+tools were decided on 2026-12-05 (`../DESIGN.md`).
 
 ## Analysis (Milestone 2): the mercs2 Ghidra scripts
 

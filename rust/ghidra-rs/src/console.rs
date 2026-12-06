@@ -100,6 +100,9 @@ pub struct Console {
     /// the project store, read (or made) at `load file`: its function names, variable
     /// names and comments reach every decompile; `rename` and `comment` edit it
     store: Option<crate::store::Store>,
+    /// no `--store`, but `load file` makes a store kept in memory (the MCP server without a
+    /// store file): the edit commands work and nothing is written
+    memory_store: bool,
     /// `map address s0x<offset> <type> <name>`, by function entry: the locked stack locals the
     /// C++ keeps in the function's scope
     locals: std::collections::HashMap<u32, Vec<(u32, String)>>,
@@ -170,6 +173,20 @@ impl Console {
     /// there: an existing file is then an error, as a missing one is without `new`).
     pub fn with_store(path: String, new: bool) -> Console {
         Console { store_path: Some((path, new)), ..Console::default() }
+    }
+
+    /// A console whose `load file` makes a project store that is never written: the edits last
+    /// as long as the console.
+    pub fn with_memory_store() -> Console {
+        Console { memory_store: true, ..Console::default() }
+    }
+
+    /// Write the store to its file; a store kept in memory has none.
+    fn save_store(&self) -> Result<(), String> {
+        match (&self.store_path, &self.store) {
+            (Some((path, _)), Some(store)) => store.save(path),
+            _ => Ok(()),
+        }
     }
 
     /// The name the store gives the function at `a`.
@@ -276,6 +293,8 @@ impl Console {
                         return Err(format!("{p}: the store was made on another binary than {path}"));
                     }
                     self.store = Some(store);
+                } else if self.memory_store {
+                    self.store = Some(crate::store::Store::new(crate::store::Basis::new(&data, &[], false)));
                 }
                 let (sleigh, cspec, desc) = language(&image)?;
                 self.arch = Some(Arch::new(sleigh, image, &cspec).map_err(|e| e.to_string())?);
@@ -571,7 +590,7 @@ impl Console {
                     return Err(format!("{line}: {to} is not a C identifier"));
                 }
                 let (a, fname) = self.function.clone().ok_or("rename: no function selected")?;
-                let (Some((path, _)), Some(store)) = (&self.store_path, &mut self.store) else {
+                let Some(store) = &mut self.store else {
                     return Err("rename: no project store (--store)".into());
                 };
                 if *from == fname {
@@ -597,17 +616,17 @@ impl Console {
                         store.vars.insert((a, own), to.to_string());
                     }
                 }
-                store.save(path)?;
+                self.save_store()?;
                 writeln!(out, "Renamed {from} to {to}").map_err(io)?;
             }
             // `comment <address> <text>`: a pre comment at the address
             ["comment", at, text @ ..] if !text.is_empty() => {
                 let at = addr(Some(at))?;
-                let (Some((path, _)), Some(store)) = (&self.store_path, &mut self.store) else {
+                let Some(store) = &mut self.store else {
                     return Err("comment: no project store (--store)".into());
                 };
                 store.comments.insert(at, text.join(" "));
-                store.save(path)?;
+                self.save_store()?;
                 writeln!(out, "Comment set at 0x{at:08x}").map_err(io)?;
             }
             // `IfcMapaddress` on a stack address with a current function: a name- and
@@ -624,7 +643,7 @@ impl Console {
             // `decompile` shows it
             ["retype", var, ty @ ..] if !ty.is_empty() => {
                 let (a, fname) = self.function.clone().ok_or("retype: no function selected")?;
-                let (Some((path, _)), Some(store)) = (&self.store_path, &mut self.store) else {
+                let Some(store) = &mut self.store else {
                     return Err("retype: no project store (--store)".into());
                 };
                 let arch = self.arch.as_mut().ok_or("retype: no program loaded")?;
@@ -641,7 +660,7 @@ impl Console {
                 };
                 // the record carries the names the variables have now: their `var` records go
                 store.vars.retain(|(f, _), to| *f != a || !names.contains(to));
-                store.save(path)?;
+                self.save_store()?;
                 writeln!(out, "Retyped {var} to {ty}").map_err(io)?;
             }
             _ => return Err(format!("not implemented in ghidra-rs: {line}")),
