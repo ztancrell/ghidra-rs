@@ -718,6 +718,9 @@ pub struct Analysis {
 
 const MAX_STACK: [usize; 2] = [16, 1024]; // local fold, whole-function walk
 const MAX_MEM: [usize; 2] = [64, 1024];
+/// PseudoDisassembler.MAX_REPEAT_BYTES_LIMIT: the instructions in a row that may be one repeated
+/// byte, the same one, in a subroutine `valid_subroutine` accepts.
+const MAX_REPEAT_BYTES_LIMIT: u32 = 4;
 
 /// Ghidra's list for ELF (noReturnFunctionConstraints.xml), read as data at build time
 const ELF_NORETURN: &str = include_str!("../../../Ghidra/Features/Base/data/ElfFunctionsThatDoNotReturn");
@@ -3056,7 +3059,9 @@ impl Analysis {
     /// to its own fallthrough, and returns, jumps through a register or reaches a function;
     /// a single instruction must reach a function. With `existing` (isValidSubroutine(entry,
     /// true), asked for pointers in data), the flow may run through existing instructions and a
-    /// single instruction is enough. `checkPseudoBody`: no defined data in the body, no
+    /// single instruction is enough. With `must_terminate`, more than four instructions in a row
+    /// made of one repeated byte (`00 00`, `CC`) are no code (`repeated_byte`).
+    /// `checkPseudoBody`: no defined data in the body, no
     /// reference (`dests`) into the middle of an instruction of the body, and without
     /// `existing` no reference to the body but to its entry. Without `must_terminate` this is
     /// PseudoDisassembler.isValidCode, which Create Address Tables asks.
@@ -3080,11 +3085,33 @@ impl Analysis {
         let mut work = vec![entry];
         let mut fold = Fold::default();
         while let Some(mut a) = work.pop() {
+            // the repeated byte of the last instructions of this block and how many they are
+            // (RepeatInstructionByteTracker)
+            let mut run = (0u8, 0u32);
             while body.len() < 4000 && !body.contains_key(&a) {
                 if !self.is_code(img, a) {
                     return false;
                 }
                 let Some(i) = self.decode(img, sl, p, a, &mut fold) else { return false };
+                // checkValidSubroutine only (PseudoDisassembler.java:673: the block the
+                // instruction came from has a conflict). The pseudo-disassembler lets four
+                // instructions in a row be one repeated byte (MAX_REPEAT_BYTES_LIMIT,
+                // PseudoDisassembler.java:70, 879); the fifth is a parse conflict of its block
+                // (Disassembler.java:1068). A block is a run of fallthroughs, ended by a call
+                // (endBlockOnCall), so the count starts again there.
+                if must_terminate {
+                    match Self::repeated_byte(img, a, i.len) {
+                        Some(b) if b == run.0 => run.1 += 1,
+                        Some(b) => run = (b, 1),
+                        None => run.1 = 0,
+                    }
+                    if run.1 > MAX_REPEAT_BYTES_LIMIT {
+                        return false;
+                    }
+                    if matches!(i.flow, Flow::Call | Flow::CallInd) {
+                        run.1 = 0;
+                    }
+                }
                 let o = (a - self.code_lo) as usize;
                 let taken = |b: u8| b >= 3 || b != 0 && !existing; // 3, 4: defined data (a switch table, a pointer)
                 if owner.get(o..o + i.len as usize).is_none_or(|b| b.iter().any(|&b| taken(b))) {
@@ -3128,6 +3155,16 @@ impl Analysis {
         existing
             || (called || body.len() > 1)
                 && !body.iter().any(|(&s, &l)| dests.range(s..s + l as u32).any(|&t| t != entry))
+    }
+
+    /// PseudoInstruction.getRepeatedByte (PseudoInstruction.java:154): the byte of an instruction
+    /// whose bytes are all the same.
+    fn repeated_byte(img: &Image, a: u32, len: u8) -> Option<u8> {
+        let s = img.block_of(a)?;
+        let o = (a - s.addr) as usize;
+        let bytes = s.data.get(o..o + len as usize)?;
+        let first = *bytes.first()?;
+        bytes.iter().all(|&b| b == first).then_some(first)
     }
 
     /// OperandReferenceAnalyzer.isUsedForCalculation: the instruction at `a` computes with the
