@@ -29,7 +29,7 @@ const USAGE: &str = "usage: ghidra-rs disasm <binary|psp-prx> [--func <symbol>|-
        ghidra-rs gdt-protos <archive.gdt> <out>     (the prototype file of tools/ghidra-protos.sh, from the archive)
        ghidra-rs dwarf <elf> <out>                  (the DWARF import's data types and signatures, as tools/ghidra/DumpDwarf.java)
        ghidra-rs decompile -i <script> [--store <file> [--new-store]]
-       ghidra-rs mcp                (a read-only MCP server on stdio: open, functions, decompile, disasm, xrefs; docs/mcp.md)
+       ghidra-rs mcp                (an MCP server on stdio: open, functions, decompile, disasm, xrefs, rename, retype, comment; docs/mcp.md)
        ghidra-rs datatest [--ref <decomp_dbg>] <test.xml|dir>...
        ghidra-rs gnu-demangle <names.txt>   (one name per line; the line demangler_gnu_v2_41 prints for each)
        ghidra-rs gnu-parse <tsv>     (mangled<TAB>native demangler text per line; the line format of tools/ghidra/GnuParseDump.java)";
