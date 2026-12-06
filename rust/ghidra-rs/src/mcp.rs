@@ -1,11 +1,13 @@
-//! `ghidra-rs mcp`: a read-only MCP server (Model Context Protocol, JSON-RPC 2.0 over stdio, one
-//! message per line) over the console and the analysis. Five tools: `open`, `functions`,
-//! `decompile`, `disasm`, `xrefs`. Results are compact plain text; errors are short.
+//! `ghidra-rs mcp`: an MCP server (Model Context Protocol, JSON-RPC 2.0 over stdio, one
+//! message per line) over the console and the analysis. Eight tools: `open`, `functions`,
+//! `decompile`, `disasm`, `xrefs` and the edits `rename`, `retype`, `comment`. Results are
+//! compact plain text; errors are short.
 //!
 //! `open` runs what `decomp-diff.sh` does before a function: `load file`, then the prelude of
 //! the analysis (`console::prelude`, as `analyze --decomp-prelude` writes it) through the same
 //! [`Console`]. `decompile` is the console's `load addr`, `decompile` and `print C`, so its C is
-//! the console's.
+//! the console's. An edit tool is the console's command of its name on the console's project
+//! store (the `store` file of `open`, else one kept in memory), then `decompile` again.
 
 use crate::analysis::{Analysis, Flow};
 use crate::console::Console;
@@ -21,11 +23,14 @@ const PROTOCOL: &str = "2025-06-18";
 
 /// The tool schemas of `tools/list`, kept small (agents pay for them on every turn).
 const TOOLS: &str = r#"[
-{"name":"open","description":"Load and analyze a binary (PE32, ELF x86-64, PSP PRX). Replaces the open one.","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},
+{"name":"open","description":"Load and analyze a binary (PE32, ELF x86-64, PSP PRX). Replaces the open one. Edits go to the store file (made if missing), else last the session.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"store":{"type":"string"}},"required":["path"]}},
 {"name":"functions","description":"List functions: address, name, size in bytes. Optional name substring filter.","inputSchema":{"type":"object","properties":{"filter":{"type":"string"}}}},
 {"name":"decompile","description":"C of the function at addr (hex).","inputSchema":{"type":"object","properties":{"addr":{"type":"string"}},"required":["addr"]}},
 {"name":"disasm","description":"n instructions from addr (hex); n defaults to 20.","inputSchema":{"type":"object","properties":{"addr":{"type":"string"},"n":{"type":"integer"}},"required":["addr"]}},
-{"name":"xrefs","description":"References to and from addr (hex); from a function entry, those of its body.","inputSchema":{"type":"object","properties":{"addr":{"type":"string"}},"required":["addr"]}}
+{"name":"xrefs","description":"References to and from addr (hex); from a function entry, those of its body.","inputSchema":{"type":"object","properties":{"addr":{"type":"string"}},"required":["addr"]}},
+{"name":"rename","description":"Rename the function at addr (hex), or its variable var. Returns the new C.","inputSchema":{"type":"object","properties":{"addr":{"type":"string"},"var":{"type":"string"},"name":{"type":"string"}},"required":["addr","name"]}},
+{"name":"retype","description":"Set the type of var, a parameter or stack local of the function at addr (hex). Returns the new C.","inputSchema":{"type":"object","properties":{"addr":{"type":"string"},"var":{"type":"string"},"type":{"type":"string"}},"required":["addr","var","type"]}},
+{"name":"comment","description":"Comment above the code at addr (hex). Returns the new C.","inputSchema":{"type":"object","properties":{"addr":{"type":"string"},"text":{"type":"string"}},"required":["addr","text"]}}
 ]"#;
 
 /// The open program: the console holding it, and the analysis its prelude came from.
@@ -103,7 +108,11 @@ fn error(id: Value, code: i32, message: &str) -> Value {
 fn call(prog: &mut Option<Program>, name: &str, args: &Value) -> Result<String, String> {
     if name == "open" {
         let path = args.get("path").and_then(Value::as_str).ok_or("open: path is required")?;
-        let (p, summary) = open(path)?;
+        let store = match args.get("store") {
+            None => None,
+            Some(s) => Some(s.as_str().filter(|s| !s.is_empty()).ok_or("open: store is a file path")?),
+        };
+        let (p, summary) = open(path, store)?;
         *prog = Some(p);
         return Ok(summary);
     }
@@ -121,6 +130,15 @@ fn call(prog: &mut Option<Program>, name: &str, args: &Value) -> Result<String, 
             p.disasm(addr_arg(args, name)?, n)
         }
         "xrefs" => Ok(p.xrefs(addr_arg(args, name)?)),
+        "rename" => {
+            let var = match args.get("var") {
+                None => None,
+                Some(_) => Some(word_arg(args, name, "var")?),
+            };
+            p.rename(addr_arg(args, name)?, var, word_arg(args, name, "name")?)
+        }
+        "retype" => p.retype(addr_arg(args, name)?, word_arg(args, name, "var")?, &text_arg(args, name, "type")?),
+        "comment" => p.comment(addr_arg(args, name)?, &text_arg(args, name, "text")?),
         _ => Err(format!("unknown tool: {name}")),
     }
 }
@@ -137,6 +155,23 @@ fn addr_arg(args: &Value, tool: &str) -> Result<u32, String> {
     }
 }
 
+/// A string argument of one word: the console reads its commands word by word.
+fn word_arg<'a>(args: &'a Value, tool: &str, key: &str) -> Result<&'a str, String> {
+    let s = args.get(key).and_then(Value::as_str);
+    s.filter(|s| !s.is_empty() && !s.chars().any(char::is_whitespace))
+        .ok_or(format!("{tool}: {key} is required, one word"))
+}
+
+/// A string argument of one or more words, as the console keeps it: single spaces between them.
+fn text_arg(args: &Value, tool: &str, key: &str) -> Result<String, String> {
+    let s = args.get(key).and_then(Value::as_str).unwrap_or("");
+    let words: Vec<&str> = s.split_whitespace().collect();
+    if words.is_empty() {
+        return Err(format!("{tool}: {key} is required"));
+    }
+    Ok(words.join(" "))
+}
+
 /// Run one console command; its output without the echoed command line.
 fn command(console: &mut Console, cmd: &str) -> Result<String, String> {
     let mut buf = Vec::new();
@@ -145,13 +180,20 @@ fn command(console: &mut Console, cmd: &str) -> Result<String, String> {
     Ok(text.split_once('\n').map_or("", |(_, rest)| rest).to_string())
 }
 
-/// `open`: `load file`, the analysis, and its prelude run through the console.
-fn open(path: &str) -> Result<(Program, String), String> {
+/// `open`: `load file`, the analysis, and its prelude run through the console. The console's
+/// project store is the file `store` (read, or made where there is none), else one in memory.
+fn open(path: &str, store: Option<&str>) -> Result<(Program, String), String> {
     // the console reads `load file` word by word
     if path.is_empty() || path.chars().any(char::is_whitespace) {
         return Err("open: path must be non-empty with no whitespace".into());
     }
-    let mut console = Console::default();
+    let (mut console, kept) = match store {
+        Some(s) => {
+            let new = !std::path::Path::new(s).exists();
+            (Console::with_store(s.to_string(), new), format!("edits kept in {s}{}", if new { " (new)" } else { "" }))
+        }
+        None => (Console::with_memory_store(), "edits kept for this session only".to_string()),
+    };
     let loaded = command(&mut console, &format!("load file {path}"))?;
     let arch = console.arch().ok_or("open: no program loaded")?;
     let (img, sl) = (&arch.image, &arch.sleigh);
@@ -167,7 +209,7 @@ fn open(path: &str) -> Result<(Program, String), String> {
     };
     let desc = loaded.trim().rsplit(": ").next().unwrap_or("").to_string();
     let summary = format!(
-        "{format}, {desc}, {} functions, {} imports, {} FID names",
+        "{format}, {desc}, {} functions, {} imports, {} FID names; {kept}",
         an.funcs.len(),
         img.imports.len(),
         fid.len()
@@ -210,13 +252,59 @@ impl Program {
         s
     }
 
-    /// The console's `load addr`, `decompile`, `print C`.
-    fn decompile(&mut self, a: u32) -> Result<String, String> {
+    /// The console's `load addr`: the function at `a` is its current one.
+    fn select(&mut self, a: u32) -> Result<(), String> {
         if self.console.arch().and_then(|arch| arch.function_name(u64::from(a))).is_none() {
             return Err(format!("no function at 0x{a:08x}"));
         }
         let name = self.name(a);
-        command(&mut self.console, &format!("load addr 0x{a:08x} {name}"))?;
+        command(&mut self.console, &format!("load addr 0x{a:08x} {name}")).map(|_| ())
+    }
+
+    /// The console's `rename` of the function at `a` or, with `var`, of a variable of it (which
+    /// the console finds in the decompiled function); the function's new C.
+    fn rename(&mut self, a: u32, var: Option<&str>, to: &str) -> Result<String, String> {
+        let from = match var {
+            Some(v) if v == self.name(a) => return Err(format!("rename: {v} is the function, not a variable")),
+            Some(v) => {
+                self.decompile(a)?;
+                v.to_string()
+            }
+            None => {
+                self.select(a)?;
+                self.name(a)
+            }
+        };
+        self.edit(a, &format!("rename {from} {to}"))
+    }
+
+    /// The console's `retype` on the decompiled function at `a`; the next `decompile` shows it.
+    fn retype(&mut self, a: u32, var: &str, ty: &str) -> Result<String, String> {
+        self.decompile(a)?;
+        self.edit(a, &format!("retype {var} {ty}"))
+    }
+
+    /// The console's `comment` at the instruction `a`; the new C of the function holding it.
+    fn comment(&mut self, a: u32, text: &str) -> Result<String, String> {
+        let f = *self.owner.get(&a).ok_or(format!("comment: 0x{a:08x} is not an instruction of a function"))?;
+        self.edit(f, &format!("comment 0x{a:08x} {text}"))
+    }
+
+    /// Run the edit command `cmd`; the new C of the function at `f`. When that decompile fails
+    /// the edit is undone: the store, its file and the function's name and prototype are as
+    /// before, and the error is the decompile's.
+    fn edit(&mut self, f: u32, cmd: &str) -> Result<String, String> {
+        let before = self.console.snapshot(f);
+        command(&mut self.console, cmd)?;
+        self.decompile(f).or_else(|e| {
+            self.console.restore(f, before).map_err(|undo| format!("{e}; undoing the edit failed: {undo}"))?;
+            Err(e)
+        })
+    }
+
+    /// The console's `load addr`, `decompile`, `print C`.
+    fn decompile(&mut self, a: u32) -> Result<String, String> {
+        self.select(a)?;
         let done = command(&mut self.console, "decompile")?;
         if !done.contains("Decompilation complete") {
             let why = done.lines().filter(|l| !l.starts_with("Decompiling ")).collect::<Vec<_>>().join("; ");
