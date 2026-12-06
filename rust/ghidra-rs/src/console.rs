@@ -100,6 +100,9 @@ pub struct Console {
     /// the project store, read (or made) at `load file`: its function names, variable
     /// names and comments reach every decompile; `rename` and `comment` edit it
     store: Option<crate::store::Store>,
+    /// `map address s0x<offset> <type> <name>`, by function entry: the locked stack locals the
+    /// C++ keeps in the function's scope
+    locals: std::collections::HashMap<u32, Vec<(u32, String)>>,
 }
 
 /// The language `load file` gives a program, as `BfdArchitecture::resolveArchitecture`
@@ -463,9 +466,27 @@ impl Console {
                     Some(b) => actions.set_break_start(b),
                     None => Ok(()),
                 };
+                // the store's prototypes (`retype` of a parameter) lock their functions, and its
+                // locals (`retype` of a local) join those of `map address`
+                let mut locked_locals = Vec::new();
+                if let Some(arch) = &mut self.arch {
+                    for (&f, decl) in self.store.iter().flat_map(|s| &s.protos) {
+                        if arch.functions.contains_key(&u64::from(f)) {
+                            crate::decomp::lock_function(arch, u64::from(f), decl)
+                                .map_err(|e| format!("store: proto 0x{f:08x}: {e}"))?;
+                        }
+                    }
+                    let stored = self.store.iter().flat_map(|s| &s.locals);
+                    let stored = stored.filter(|((f, _), _)| f == a).map(|((_, off), d)| (*off, d.clone()));
+                    for (off, decl) in self.locals.get(a).cloned().unwrap_or_default().into_iter().chain(stored) {
+                        let local = crate::decomp::locked_local(arch, u64::from(off), &decl);
+                        locked_locals.push(local.map_err(|e| e.to_string())?);
+                    }
+                }
                 self.fd = Some(Funcdata::new(u64::from(*a)));
                 if let (Some(fd), Some(arch)) = (&mut self.fd, &self.arch) {
                     fd.types = arch.types.clone();
+                    fd.locked_locals = locked_locals;
                     fd.call_returns = self.call_returns.get(a).cloned().unwrap_or_default();
                     // the function symbol's prototype (`Funcdata::funcp`), locked by `parse line`
                     if let Some(p) = arch.function_proto(u64::from(*a)) {
@@ -588,6 +609,40 @@ impl Console {
                 store.comments.insert(at, text.join(" "));
                 store.save(path)?;
                 writeln!(out, "Comment set at 0x{at:08x}").map_err(io)?;
+            }
+            // `IfcMapaddress` on a stack address with a current function: a name- and
+            // type-locked symbol of its local scope (`map address s0xffffffec int4 count`).
+            // Any other address is not ported
+            ["map", "address", at, decl @ ..] if at.starts_with("s0x") && !decl.is_empty() => {
+                let (a, _) = self.function.clone().ok_or("map address: no function selected")?;
+                let off = u32::from_str_radix(&at[3..], 16).map_err(|_| format!("map address: bad address {at}"))?;
+                self.locals.entry(a).or_default().push((off, decl.join(" ")));
+            }
+            // `retype <variable> <type>`: a parameter or a stack local of the function decompiled
+            // last takes the data-type, as Ghidra commits it: a parameter as the function's
+            // locked prototype (`proto`), a local as a locked symbol (`local`). The next
+            // `decompile` shows it
+            ["retype", var, ty @ ..] if !ty.is_empty() => {
+                let (a, fname) = self.function.clone().ok_or("retype: no function selected")?;
+                let (Some((path, _)), Some(store)) = (&self.store_path, &mut self.store) else {
+                    return Err("retype: no project store (--store)".into());
+                };
+                let arch = self.arch.as_mut().ok_or("retype: no program loaded")?;
+                let Some(fd) = self.fd.as_ref().filter(|fd| fd.entry == u64::from(a)) else {
+                    return Err(format!("retype: decompile {fname} first"));
+                };
+                let ty = ty.join(" ");
+                // the declaration names the function when its name is an identifier
+                let dname = if crate::store::is_name(&fname) { fname.as_str() } else { "f" };
+                let (record, names) = crate::decomp::retype(fd, arch, dname, var, &ty).map_err(|e| e.to_string())?;
+                match record {
+                    crate::decomp::Retype::Proto(decl) => store.protos.insert(a, decl),
+                    crate::decomp::Retype::Local(off, decl) => store.locals.insert((a, off), decl),
+                };
+                // the record carries the names the variables have now: their `var` records go
+                store.vars.retain(|(f, _), to| *f != a || !names.contains(to));
+                store.save(path)?;
+                writeln!(out, "Retyped {var} to {ty}").map_err(io)?;
             }
             _ => return Err(format!("not implemented in ghidra-rs: {line}")),
         }

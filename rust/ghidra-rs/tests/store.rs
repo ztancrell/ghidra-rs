@@ -178,3 +178,27 @@ fn the_decompilers_edits_round_trip() {
         assert!(Store::parse(&text).unwrap_err().contains(why), "{text}");
     }
 }
+
+/// The records of the console's `retype` read back as written: a function's locked prototype
+/// and a locked stack local, one of each per function and per stack offset.
+#[test]
+fn retype_records_round_trip() {
+    const H: &str = "ghidra-rs-store 2 binary 0x0000000000000000 seeds 0x0000000000000000\n";
+    let text = format!(
+        "{H}var 0x00401000 local_c count\nproto 0x00401000 __stdcall int4 main(char * argv,int4 n)\n\
+         local 0x00401000 0xfffffff4 int4 * local_c\nlocal 0x00401000 0xfffffff8 char buf[4]\n\
+         comment 0x00401003 the call\n"
+    );
+    let s = Store::parse(&text).unwrap();
+    assert_eq!(s.to_string(), text);
+    assert_eq!(s.protos[&0x401000], "__stdcall int4 main(char * argv,int4 n)");
+    assert_eq!(s.locals[&(0x401000, 0xffff_fff4)], "int4 * local_c");
+    for (text, why) in [
+        (format!("{text}proto 0x00401000 void main(void)\n"), "second record"),
+        (format!("{text}local 0x00401000 0xfffffff4 int4 x\n"), "second record"),
+        (format!("{H}proto 0x00401000\n"), "unknown record"),
+        (format!("{H}local 0x00401000 0xfffffff4\n"), "unknown record"),
+    ] {
+        assert!(Store::parse(&text).unwrap_err().contains(why), "{text}");
+    }
+}
