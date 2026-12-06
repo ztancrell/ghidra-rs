@@ -1397,11 +1397,17 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     let stack_funcs = analyzed.map(|a| name_functions(img, a, fid, ex.protos));
     let owner = owners(an);
     for (&a, i) in &an.insns {
-        // constant propagation sizes the data only in the functions it ran on
-        let sized = match owner.get(&a) {
-            Some(&f) if !i.refs.is_empty() && auto(f) => ex.accesses(&mut p, a),
-            _ => Vec::new(),
+        // constant propagation sizes the data in the functions it ran on, and at the instructions
+        // auto-analysis disassembled outside every function body: ConstantPropagationAnalyzer.added
+        // starts at the call targets and range starts left after the bodies
+        // (findLocationsRemoveFunctionBodies), then at every instruction not reached (analyzeSet)
+        // lean: outside a body only the direct accesses of an instruction are sized; a LOAD or
+        // STORE through a register (the flow walk below) needs Java's flow starts there
+        let ran = match owner.get(&a) {
+            Some(&f) if auto(f) => true,
+            _ => analyzed.is_none_or(|s| s.insns.contains_key(&a)),
         };
+        let sized = if ran && !i.refs.is_empty() { ex.accesses(&mut p, a) } else { Vec::new() };
         for &r in &i.refs {
             let t = targets.entry(r).or_default();
             t.refs += 1;
