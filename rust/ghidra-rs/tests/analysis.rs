@@ -355,6 +355,35 @@ fn address_table_in_executable_data_x86_32() {
     assert!(an.insns.range(0x402000..0x402030).next().is_none());
 }
 
+// A pointer of an address table whose own bytes decode as code (`58 c3`: POP EAX; RET), and
+// pointers to it: the slot is defined data, so the second pass (`disassemble` after `run`)
+// leaves it data (OperandReferenceAnalyzer: only undefined data is disassembled).
+#[test]
+fn table_slot_that_decodes_as_code_stays_data_x86_32() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let mut text = vec![0x68, 0x50, 0xc3, 0x40, 0x00, 0xc3]; // 401000 PUSH 0x40c350; RET
+    text.resize(0x20, 0xcc);
+    let mut data = vec![0; 0x350];
+    // 40c350: a table; its pointer at 40c358 holds 0x41c358, bytes 58 c3 41 00, and the others
+    // point at that pointer
+    for w in [0x40c358u32, 0x40c358, 0x41c358, 0x40c358] {
+        data.extend(w.to_le_bytes());
+    }
+    data.resize(0x10400, 0);
+    let img = Image {
+        sections: vec![
+            Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: text },
+            Section { name: "Sdata".into(), exec: true, readonly: false, zero_tail: 0, addr: 0x40c000, data },
+        ],
+        ..Image::default()
+    };
+    let mut an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+    assert_eq!(an.table_slots.get(&0x40c35c), Some(&0x40c358));
+    an.disassemble(&img, &sl, &[], true);
+    assert_eq!(an.table_slots.get(&0x40c358), Some(&0x41c358));
+    assert!(an.insns.range(0x40c000..0x40c380).next().is_none());
+}
+
 // MIPS (Allegrex) discovery on a hand-made image: a `jal` with its delay slot makes its target
 // a function, a branch and its slot are one unit of a body, a `jr` through a table bounded by
 // `sltiu` is a switch, and a prologue after a return's filler is found by the pattern search.
