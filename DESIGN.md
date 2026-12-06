@@ -321,6 +321,10 @@ Ghidra 1:1", the idea until 2026-12-05.
   overrides and thunks are stored only as exceptions. The decompiler's edits (function and
   variable names, comments) go in the same file
   (`rust/README.md`, "Project store").
+- 2026-12-05: The MCP server gets three edit tools, `rename`, `retype` and `comment` (not one
+  generic `edit` tool taking a console line). Each writes to the open project's `--store` file
+  and returns the function's new C. With no `--store` open, edits are kept in memory for the
+  session and lost when it ends. User's decision.
 
 ## Milestones
 
