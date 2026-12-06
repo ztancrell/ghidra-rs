@@ -127,6 +127,36 @@ fn repeated_byte_run_is_no_subroutine_x86_32() {
     assert!(!an.insns.contains_key(&0x401030));
 }
 
+// Create Address Tables in the queue: a table of name and function pairs (a `luaL_Reg` array)
+// no instruction refers to becomes pointers, the code one points to is disassembled without
+// making a function there, and the call in that code makes its function (Subroutine
+// References).
+#[test]
+fn address_table_of_pairs_reaches_its_code_x86_32() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let mut text = vec![0xc3]; // 401000 RET
+    text.resize(0x10, 0xcc);
+    text.extend([0xe8, 0x1b, 0x00, 0x00, 0x00, 0xc3]); // 401010 CALL 0x401030; RET
+    text.resize(0x30, 0xcc);
+    text.extend([0x33, 0xc0, 0xc3]); // 401030 XOR EAX,EAX; RET
+    text.resize(0x40, 0xcc);
+    // 402000: { "ab", 0x401010 }, { "cd", 0x401010 }, then the names
+    let mut data: Vec<u8> = [0x402040u32, 0x401010, 0x402044, 0x401010].iter().flat_map(|v| v.to_le_bytes()).collect();
+    data.resize(0x40, 0);
+    data.extend(b"ab\0\0cd\0\0");
+    let img = Image {
+        sections: vec![
+            Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: text },
+            Section { name: ".rdata".into(), exec: false, readonly: true, zero_tail: 0, addr: 0x402000, data },
+        ],
+        ..Image::default()
+    };
+    let an = Analysis::run(&img, &sl, &[0x401000], false).unwrap();
+    assert_eq!(an.table_slots.get(&0x402004), Some(&0x401010));
+    assert!(an.insns.contains_key(&0x401010));
+    assert!(an.funcs.contains(&0x401030) && !an.funcs.contains(&0x401010));
+}
+
 // SecuROM hides a code address as two dwords XORed together (`MOV EDI,[a]; XOR EDI,[b];
 // PUSH EDI`): the local constant fold makes the stored value a code constant at the PUSH,
 // and the code there is disassembled (it decodes, returns, and is more than one instruction).
