@@ -70,6 +70,9 @@ C, so the reply shows the edit (a retype needs the fresh decompile).
 - A failed edit is a tool error with the console's message, and nothing is recorded:
   `retype: the function has no variable nosuch`, `Error parsing C declaration: unknown type
   bogus_t`, `rename: nosuch is neither the function nor one of its variables`.
+- An edit whose function then fails to decompile (a retype the decompiler has not ported, say)
+  is undone: the store, its file and the function's name are as before the call, and the tool
+  error is the decompile's message.
 
 On mercs2 with a new store, function 0x58d030 (2026-12-06, MacBook Pro), each reply's text:
 
@@ -137,6 +140,7 @@ the same function after the same prelude. `tools/list` is 1,809 characters of to
 - From a store, the console takes the names, variable names, prototypes, locals and comments.
   The analysis `open` runs does not read the store's function and body records (those of
   `ghidra-rs edit`).
-- An edit that is recorded but whose function then fails to decompile comes back as an error;
-  the record stays in the store.
+- An edit whose function then fails to decompile is undone (in memory and in the store file)
+  and comes back as that decompile's error. Superseded: "the record stays in the store" (until
+  2026-12-06); the undo is `Program::edit` in `rust/ghidra-rs/src/mcp.rs`.
 - Superseded: "No edit tools: the server reads only" (until 2026-12-06).

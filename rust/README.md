@@ -251,7 +251,8 @@ at `addr`, then decompiles it again and returns the new C, so a retype shows at 
 written to it at once: the next session that opens the store (or `decompile --store`) shows
 the edits. Without `store` the edits are kept in memory and end with the session. A failed
 edit (an unknown variable, a retype that is not ported, a type that does not parse) is a tool
-error with the console's message. Test: `ghidra-rs/tests/mcp.rs`.
+error with the console's message; an edit whose function then fails to decompile is undone (in
+memory and in the store file) and is a tool error too. Test: `ghidra-rs/tests/mcp.rs`.
 
 Superseded: "a read-only MCP server ... with five tools" (until 2026-12-06); the three edit
 tools were decided on 2026-12-05 (`../DESIGN.md`).

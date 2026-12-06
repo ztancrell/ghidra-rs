@@ -275,22 +275,31 @@ impl Program {
                 self.name(a)
             }
         };
-        command(&mut self.console, &format!("rename {from} {to}"))?;
-        self.decompile(a)
+        self.edit(a, &format!("rename {from} {to}"))
     }
 
     /// The console's `retype` on the decompiled function at `a`; the next `decompile` shows it.
     fn retype(&mut self, a: u32, var: &str, ty: &str) -> Result<String, String> {
         self.decompile(a)?;
-        command(&mut self.console, &format!("retype {var} {ty}"))?;
-        self.decompile(a)
+        self.edit(a, &format!("retype {var} {ty}"))
     }
 
     /// The console's `comment` at the instruction `a`; the new C of the function holding it.
     fn comment(&mut self, a: u32, text: &str) -> Result<String, String> {
         let f = *self.owner.get(&a).ok_or(format!("comment: 0x{a:08x} is not an instruction of a function"))?;
-        command(&mut self.console, &format!("comment 0x{a:08x} {text}"))?;
-        self.decompile(f)
+        self.edit(f, &format!("comment 0x{a:08x} {text}"))
+    }
+
+    /// Run the edit command `cmd`; the new C of the function at `f`. When that decompile fails
+    /// the edit is undone: the store, its file and the function's name and prototype are as
+    /// before, and the error is the decompile's.
+    fn edit(&mut self, f: u32, cmd: &str) -> Result<String, String> {
+        let before = self.console.snapshot(f);
+        command(&mut self.console, cmd)?;
+        self.decompile(f).or_else(|e| {
+            self.console.restore(f, before).map_err(|undo| format!("{e}; undoing the edit failed: {undo}"))?;
+            Err(e)
+        })
     }
 
     /// The console's `load addr`, `decompile`, `print C`.

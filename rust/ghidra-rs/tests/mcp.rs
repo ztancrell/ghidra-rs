@@ -1,15 +1,17 @@
-// The MCP server's edit tools in short JSON-RPC sessions on a hand-made PE32 of two functions:
+// The MCP server's edit tools in short JSON-RPC sessions on a hand-made PE32 of three functions:
 // an edit comes back in the function's new C, a store file carries it to the next session, and
 // without one it ends with the session.
 use std::path::Path;
 
 /// A PE32 with one section, `.text` at 0x401000, and the entry point there:
-///   401000 PUSH EBP; MOV EBP,ESP; PUSH 5; CALL 0x401010; ADD ESP,4; POP EBP; RET
+///   401000 PUSH 5; CALL 0x401010; ADD ESP,4; CALL 0x401018; RET
 ///   401010 MOV EAX,[ESP+4]; INC EAX; RET
+///   401018 LEA EAX,[ESP+4]; RET (a reference into its stack parameters)
 fn pe() -> Vec<u8> {
-    const CODE: [u8; 22] = [
-        0x55, 0x8b, 0xec, 0x6a, 0x05, 0xe8, 0x06, 0x00, 0x00, 0x00, 0x83, 0xc4, 0x04, 0x5d, 0xc3, 0xcc, // 401000
-        0x8b, 0x44, 0x24, 0x04, 0x40, 0xc3, // 401010
+    const CODE: [u8; 29] = [
+        0x6a, 0x05, 0xe8, 0x09, 0x00, 0x00, 0x00, 0x83, 0xc4, 0x04, 0xe8, 0x09, 0x00, 0x00, 0x00, 0xc3, // 401000
+        0x8b, 0x44, 0x24, 0x04, 0x40, 0xc3, 0xcc, 0xcc, // 401010
+        0x8d, 0x44, 0x24, 0x04, 0xc3, // 401018
     ];
     let mut b = vec![0u8; 0x400];
     let mut put = |at: usize, bytes: &[u8]| b[at..at + bytes.len()].copy_from_slice(bytes);
@@ -111,4 +113,28 @@ fn edit_tools_reach_the_c_and_the_store() {
     assert!(r[0].contains("this session only") && r[1].contains("add_one("), "{r:?}");
     let r = session(&[open(None), ("decompile", at(""))]);
     assert!(!failed(&r[1]) && !r[1].contains("add_one("), "{}", r[1]);
+}
+
+#[test]
+fn an_edit_whose_decompile_fails_is_undone() {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let (exe, store) = (tmp.join("mcp-undo.exe"), tmp.join("mcp-undo.store"));
+    std::fs::write(&exe, pe()).unwrap();
+    let _ = std::fs::remove_file(&store);
+    let open = ("open", format!("{{\"path\":\"{}\",\"store\":\"{}\"}}", exe.display(), store.display()));
+    let decompile = ("decompile", "{\"addr\":\"0x401018\"}".to_string());
+
+    let r = session(&[open.clone(), decompile.clone()]);
+    assert!(!failed(&r[1]) && r[1].contains("param_1"), "{}", r[1]);
+    let before = std::fs::read_to_string(&store).unwrap();
+
+    // retype locks the prototype, and a locked one with a reference into its stack parameters
+    // does not decompile (not ported): the edit is undone
+    let retype = ("retype", "{\"addr\":\"0x401018\",\"var\":\"param_1\",\"type\":\"uint4\"}".to_string());
+    let after = session(&[open, retype, decompile]);
+    assert!(failed(&after[1]) && after[1].contains("0x00401018: "), "{}", after[1]);
+    assert_eq!(std::fs::read_to_string(&store).unwrap(), before);
+    // the same C as before, but for the reply's id
+    assert_eq!(after[2].replacen("\"id\":2", "", 1), r[1].replacen("\"id\":1", "", 1));
+    std::fs::remove_file(&store).unwrap();
 }
