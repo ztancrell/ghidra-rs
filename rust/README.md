@@ -20,8 +20,8 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | Milestone | State | Measured |
 |-----------|-------|----------|
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
-| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-04): 417 / 499 (83.6%) with Java's function list; with plain discovery 246 / 499 (49.3%, 2026-12-05); both measured again on `1ee3fe1ee7` (2026-12-06), by record kind in "Own-facts gap by record kind"; branch `facts-gap3` (data sized outside function bodies) not measured, not merged |
-| 3. Decompiler | most stages ported | M500 with Java's facts on master: 489 / 499 (98.0%), 0 silent; branch `m3-rest` 493 / 499, not merged |
+| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-04): 417 / 499 (83.6%) with Java's function list; with plain discovery 246 / 499 (49.3%, 2026-12-05); both measured again on `1ee3fe1ee7` (2026-12-06), by record kind in "Own-facts gap by record kind"; branch `facts-gap3` (data sized outside function bodies, desktop 2026-12-06): 418 / 499 with Java's list, plain 246 / 499 unchanged, not merged |
+| 3. Decompiler | most stages ported | M500 with Java's facts on master `1ee3fe1ee7` (desktop, 2026-12-06): 480 / 499 (96.2%; loud 10, silent 9) against the Java C captured on the Mac; Superseded: 489 / 499, 0 silent, against an earlier capture not on the desktop now; branch `m3-rest` 493 / 499, not merged |
 | 4. More processors, project DB | in part | MIPS-1, -2, -5 done; MIPS-3 11,398 / 11,399 of Java's functions (switch tables by pattern); MIPS-4 first step 497 / 500 (99.4%) `print C` identical; AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`, analysis and decompiler not started; ARM (32-bit) not started; project store in part |
 
 There is no single overall percentage: two of four milestones are done, and the open work
@@ -8621,10 +8621,10 @@ are auto-analysis functions (rows one and two of the table).
 
 Base: master `1ee3fe1ee7`. The attribution was measured on the MacBook (worktree `facts-gap3`,
 `rust/target/g3/m1`: `rows.txt`, `causes.txt`) against the Mac's `ghidra-ref` (the 12.3 facts
-and its captured C). **The rows after the fix are not measured**: the Mac run was stopped
-(compute moved to the desktop), and the desktop has no Java facts, captured Java C,
-`win32.protos`, prelude or `decomp_dbg` (`rust/target/ref123` of the main checkout was not
-found).
+and its captured C). Superseded: "the rows after the fix are not measured" (the Mac run was
+stopped, and the desktop had no Java facts, captured C, prelude or `decomp_dbg`); the Mac's
+`ghidra-ref` and prelude were copied to the desktop, and before and after were measured there,
+see **After** below.
 
 **Before** (master `1ee3fe1ee7`): own facts on M500 417 / 499 (loud 18, silent 64) with Java's
 function list and 246 / 499 (loud 116, silent 137) plain; M8 5 / 7 (loud 1, silent 1) and 2 / 7
@@ -8709,9 +8709,31 @@ extra here and 7,426 are missing.
 Checks (desktop, `heavy-run`): `cargo test --release -p ghidra-rs` 225 passed, 0 failed in 13
 test binaries; `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` clean. No
 test was added: the change is one condition, and its effect shows only on a whole binary.
-Not run: every row after the fix (own facts on M500 and M8, Java's facts, `facts-diff.sh`), so
-whether the five size functions become identical and whether any function is newly missing is
-unknown. Java's-facts rows cannot change: the decompiler is not touched.
+Superseded: "Not run: every row after the fix"; measured below.
+
+**After** (desktop, 2026-12-06, `heavy-run`; worktree `facts-gap3`, `rust/target/g3d/{before,after}`:
+`rows.txt`, the `.miss` lists; "before" is a detached build of `1ee3fe1ee7`). Both against the
+Mac's `ghidra-ref` and prelude copied to the desktop, `decomp_dbg` built with
+`tools/decomp-ref.sh`. Every desktop "before" row equals the Mac's above, so there is no machine
+drift; Java's facts give 480 / 499 on the desktop too, as the reference is the same copy (the
+489 / 499 capture is not on the desktop now).
+
+| row | before `1ee3fe1ee7` | after `08b8489892` |
+|---|---|---|
+| own facts, Java's list, M500 | 417 / 499 (18, 64) | 418 / 499 (18, 63) |
+| own facts, plain, M500 | 246 / 499 (116, 137) | 246 / 499 (116, 137) |
+| own facts, Java's list, M8 | 5 / 7 (1, 1) | 5 / 7 (1, 1) |
+| own facts, plain, M8 | 2 / 7 (1, 4) | 2 / 7 (1, 4) |
+| Java's facts, M500 / M8 | 480 / 499 (10, 9); 7 / 7 | the same |
+| `func` equal / different, Java's list | 42,107 / 2,870 | 42,107 / 2,870 |
+| `data` equal / different / missing / extra, Java's list | 232,380 / 10,528 / 28,594 / 9,316 | 232,774 / 10,134 / 28,594 / 9,316 |
+| `func` / `data` equal, plain | 25,374 / 207,526 | 25,374 / 207,975 |
+
+Gained: 0x402c20 (own facts, Java's list, M500). Lost: none, in any of the four own-facts rows
+(the `.miss` lists compared address by address). Of the five size functions only 0x402c20 is
+identical; 0x4296b0, 0x5c0a40, 0x4ec930 and 0x46a4a0 still differ (silent), why not traced. 394
+`data` records turn from different to equal with Java's list (449 plain); the missing and extra
+counts do not change.
 
 ## MIPS32 and the PSP (MIPS-1, branch `mips-m1`, 2026-11-26)
 

@@ -315,6 +315,8 @@ Ghidra 1:1", the idea until 2026-12-05.
   project ran its analyzers on about 106 of the ~17,000 seed-only functions. User's decision.
   Open: which seed-only functions Java did analyze, and why (3 M500 functions, 0x5b48e0, 0x5c1880,
   0x6fc7e0, are identical only under the other rule).
+  Superseded in part (2026-12-06): "its instructions size no data" is refined, see the 2026-12-06
+  entry below.
 - 2026-12-05: The project store's four open choices, as proposed (user's decision): one store file per
   project, passed as `--store` (not a directory); the store keeps the final state, not a log of
   edits; no function is created where nothing decodes (Java makes a one-byte one); derived flow
@@ -325,6 +327,13 @@ Ghidra 1:1", the idea until 2026-12-05.
   generic `edit` tool taking a console line). Each writes to the open project's `--store` file
   and returns the function's new C. With no `--store` open, edits are kept in memory for the
   session and lost when it ends. User's decision.
+- 2026-12-06: Data sized outside function bodies (branch `facts-gap3`), as Java's
+  ConstantPropagationAnalyzer (`findLocationsRemoveFunctionBodies`, `analyzeSet`). Three choices,
+  user's decision: an instruction of a seed-only function sizes data when the analysis without
+  seeds disassembled it anyway (purge and stack variables unchanged); the old case (an
+  instruction in an auto-analysed function) stays next to Java's rule, a union, until its
+  regressions are measured; an address held in a register outside a function body is not sized
+  yet (`lean:` in `factsout.rs`). Measured in `rust/README.md`, "Own-facts gap by record kind".
 
 ## Milestones
 
