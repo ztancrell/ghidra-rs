@@ -20,7 +20,7 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | Milestone | State | Measured |
 |-----------|-------|----------|
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
-| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-04): 417 / 499 (83.6%) with Java's function list; with plain discovery 246 / 499 (49.3%, 2026-12-05) |
+| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-04): 417 / 499 (83.6%) with Java's function list; with plain discovery 246 / 499 (49.3%, 2026-12-05); both measured again on `1ee3fe1ee7` (2026-12-06), by record kind in "Own-facts gap by record kind"; branch `facts-gap3` (data sized outside function bodies) not measured, not merged |
 | 3. Decompiler | most stages ported | M500 with Java's facts on master: 489 / 499 (98.0%), 0 silent; branch `m3-rest` 493 / 499, not merged |
 | 4. More processors, project DB | in part | MIPS-1, -2, -5 done; MIPS-3 11,398 / 11,399 of Java's functions (switch tables by pattern); MIPS-4 first step 497 / 500 (99.4%) `print C` identical; AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`, analysis and decompiler not started; ARM (32-bit) not started; project store in part |
 
@@ -4725,7 +4725,7 @@ Function ID; mercs2 takes about 55 s with plain discovery and 50 to 130 s with
 | `func`, `body` | the functions and their bodies as address ranges. Names: an export's, Function ID's (`@name@4` is `name` with `__fastcall` locked, `_name` is `name` with `__cdecl` locked, as the demangler leaves them), a thunk's (one `JMP` to a function, through an import slot, or through a pointer that holds a function's entry: `thunk_FUN_...`, or the name and prototype of the import), else `FUN_<address>`. `extrapop`: Ghidra's `FunctionPurgeAnalysisCmd` (`Analysis::ret_purge`: the first RET by address, else the function the last jump out calls). No-return: the analysis's set. Call fixups: the compiler spec's `<callfixup>` targets by name. Stack variables: Ghidra's stack analysis (`Exporter::locals`, below) |
 | `tracked` | the `.pspec`'s tracked registers (`DF = 0`) and `FS_OFFSET = 0xffdff000`, once: they hold for every function |
 | `extref`, `data` (`<externrefsymbol>`) | the import slots. The prototype is the archive's (`--protos`), with no-return added from the analysis's set |
-| `data` | at every reference target that is not code: a pointer (`PTR_<what it points to>_<address>`: the slots of Create Address Tables, and the Reference analyzer's `checkForPointer`, followed from pointer to pointer), a string (below), `DAT_<address>` typed `undefinedN` where a COPY from memory or a LOAD or STORE through a constant sizes it (constant propagation's `createData`; only a COPY's direct read counts, as in `SymbolicPropogator`), else `DAT_<address>` of one `undefined` byte. A label at code outside every function is a `<labelsym>` |
+| `data` | at every reference target that is not code: a pointer (`PTR_<what it points to>_<address>`: the slots of Create Address Tables, and the Reference analyzer's `checkForPointer`, followed from pointer to pointer), a string (below), `DAT_<address>` typed `undefinedN` where a COPY from memory or a LOAD or STORE through a constant sizes it, in a function body or outside one (constant propagation's `createData`; only a COPY's direct read counts, as in `SymbolicPropogator`), else `DAT_<address>` of one `undefined` byte. A label at code outside every function is a `<labelsym>` |
 | `string` | the Reference analyzer's strings (`OperandReferenceAnalyzer.checkForAscii`, `checkForUnicode`): 5 or more ASCII characters with a terminator, or more than 3 UTF-16 ones, at a reference target outside executable blocks, with no reference into them; named `s_<text>` and `u_<text>` (`makeStringLabel`) |
 | `undef` | the bytes of the blocks that are not writable which no instruction, typed data or import slot covers, as ranges |
 | `label` | a function's name at its entry, `LAB_<address>` at an instruction something refers to |
@@ -4819,6 +4819,8 @@ propagation analyzers did not run on most of them (16,632 of them have `extrapop
 and no stack variables in the Java facts). `--facts` with `--seeds` or `--functions-from`
 models that: discovery runs once without the seeds, and a function only the seeds bring gets
 no `extrapop`, no stack variables, and its instructions size no data.
+Superseded (2026-12-06, branch `facts-gap3`): an instruction the analysis without seeds has sizes
+data whatever function holds it; see "Own-facts gap by record kind".
 Since 2026-12-04 (branch `facts-gap2`) the stack variables of a function discovery also finds
 are walked on the run without the seeds, as its purge is: see "Stack variables from the analysis
 without seeds".
@@ -8614,6 +8616,102 @@ there is nothing to port for them, and master made the three by another road. 0x
 Java's facts, 0x404030 is in the auto-analysis list (the pipeline removed it later), so "As
 Java, left" is open for that one. Of the five samples, the two not made (0x464590, 0x4353c0)
 are auto-analysis functions (rows one and two of the table).
+
+### Own-facts gap by record kind, and data sized outside function bodies (branch `facts-gap3`, 2026-12-06)
+
+Base: master `1ee3fe1ee7`. The attribution was measured on the MacBook (worktree `facts-gap3`,
+`rust/target/g3/m1`: `rows.txt`, `causes.txt`) against the Mac's `ghidra-ref` (the 12.3 facts
+and its captured C). **The rows after the fix are not measured**: the Mac run was stopped
+(compute moved to the desktop), and the desktop has no Java facts, captured Java C,
+`win32.protos`, prelude or `decomp_dbg` (`rust/target/ref123` of the main checkout was not
+found).
+
+**Before** (master `1ee3fe1ee7`): own facts on M500 417 / 499 (loud 18, silent 64) with Java's
+function list and 246 / 499 (loud 116, silent 137) plain; M8 5 / 7 (loud 1, silent 1) and 2 / 7
+(loud 1, silent 4); Java's facts M8 7 / 7. Java's facts on M500 gave 480 / 499 (loud 10,
+silent 9) against the Mac's captured C, not the 489 / 499 of the milestone table, which is
+against the desktop's captured C: three of the nine silent ones were read and two differ only in
+`register0x00000010` (Java's C on the Mac) against `register_ESP` (0x53d340, 0x741460); the
+third (0x5d58c0) differs in its locals. Which side is stale was not settled. The nine count as
+"no swap" below. `facts-diff.sh`, Java's list: `func` 42,107 equal / 2,870 different, `data`
+232,380 equal / 10,528 different / 28,594 missing / 9,316 extra, `label` 206,610 equal, `undef`
+55,592 equal, `string` 23,927 equal; plain: `func` 25,374 equal, `data` 207,526 equal.
+
+**Attribution** (the method of "The own-facts gap with Java's function list": one record kind
+of Java's facts in place of the own ones, then `ghidra-diff.sh m500`). The swap brings Java's
+`type` and `ns` records with it, and those alone cost 18 functions (`tn` below: 399), the same
+18 in every swap; so a swap's count is 18 low and a swap that changes nothing reads 399.
+
+| swapped in from Java | M500 identical (loud, silent) |
+|---|---|
+| nothing | 417 (18, 64) |
+| only Java's `type` and `ns` records (`tn`) | 399 (18, 82) |
+| `func` | 422 (7, 70) |
+| `data` | 417 (18, 64) |
+| only the `extrapop` of each `func` record | 419 (18, 62) |
+| only the `<symbollist>` of each `func` record | 422 (18, 59) |
+| only the prototype of each `func` record | 415 (19, 65) |
+| `override` | 408 (19, 72) |
+| `label`; `string` and `undef`; `body`, `comments`, `wref`, `tracked` | 399 (18, 82) each |
+| `extref` | 414 (19, 66) |
+| `func`, `data`, `override` | 454 (8, 37) |
+| every kind | 480 (10, 9) |
+
+The 82 misses, by the swaps that make each identical:
+
+| record kind (cause) | misses (loud / silent) | examples | Java analyzer or class |
+|---|---|---|---|
+| `data` | 0 / 18 | 0x402820, 0x402c20, 0x40ffb0 | see the next table |
+| `func`: a callee's record is `underived` (the seed-only rule, `../DESIGN.md` 2026-12-04) | 7 / 0 | 0x40fca0, 0x446c10, 0x4615a0 | none: Java's project has the callee from a script |
+| `func`: the stack variables (`<symbollist>`) | 0 / 6 | 0x48b8c0, 0x544cf0, 0x5b48e0 | Stack analyzer (`FunctionStackAnalysisCmd`, `NewFunctionStackAnalysisCmd`) |
+| `func`: `extrapop` | 0 / 2 | 0x404960, 0x52f1eb | `FunctionPurgeAnalysisCmd` |
+| `func`: neither part alone | 0 / 5 | 0x403060, 0x40e770, 0x559790 | not traced |
+| the stack variables alone (the whole `func` record does not fix it) | 0 / 2 | 0x4324b0, 0x53dcf0 | Stack analyzer; why `func` fails is not traced |
+| `override` (CALL_RETURN) | 0 / 9 | 0x41d5f0, 0x4ec780, 0x4f0370 | `FindNoReturnFunctionsAnalyzer`, `SharedReturnAnalyzer` (discovery; branch `disc-ptr` works there) |
+| only `func`, `data` and `override` together | 1 / 4 | 0x4891e0; 0x407aa0, 0x4ceea0 | several of the above |
+| only every kind together | 0 / 9 | 0x406570, 0x40eb30, 0x40ff50 | not traced |
+| no swap (misses with Java's facts too on this reference) | 10 / 9 | 0x4098c0, 0x4bff10; 0x53d340, 0x494400 | the decompiler, and the reference question above |
+
+`data` is the largest group. Its 18 functions by what the C shows (read from the diffs of the
+same 18 functions on `96aaff7915`, `rust/target/g3/base`; not reread on master):
+
+| `data` cause | functions | examples | Java analyzer or class |
+|---|---|---|---|
+| a `DAT_` label Java has and the own facts do not: outside the image (`DAT_9fe1234a`, `DAT_00000004`) or at a constant operand (0x24d9f42, 0xf7e2f0) | 6 | 0x7709e0, 0x72fcc0, 0x40ffb0, 0x751740 | not traced |
+| the size of a `DAT_` (`undefined4` in Java, `undefined` here, or the reverse) | 5 | 0x402c20, 0x4296b0, 0x5c0a40, 0x4ec930, 0x46a4a0 | `ConstantPropagationAnalyzer.added`, `ConstantPropagationContextEvaluator.createData` |
+| RTTI `vftable` symbols (`hkpEntityListener::vftable`, here `PTR_FUN_00b5af90`) | 4 | 0x402820, 0x41c640, 0x43d200, 0x6aef50 | `RttiAnalyzer` (the RTTI structures are not derived) |
+| `PTR_DAT_` against `PTR_LAB_` | 1 | 0x42c340 | not traced |
+| `ThreadLocalStoragePointer` | 1 | 0x743900 | the TEB analyzer (inferred) |
+| not read | 1 | 0x4b8e50 | - |
+
+The first row is the largest and its producer is not known, so the second was taken.
+
+**Fix: data is sized outside function bodies too** (`factsout.rs`, the loop over the
+instructions in `write`). `ConstantPropagationAnalyzer.added` does not stop at the function
+bodies: `findLocationsRemoveFunctionBodies` adds the call targets and range starts of what is
+left as flow starts, and `analyzeSet` then starts at every instruction not reached, so every
+instruction auto-analysis disassembled is evaluated. The own facts sized data only at
+instructions inside a function discovery found. Traced: 0x1174068 is read at 0x429690
+(`MOV EAX,[0x1174068]`) and 0x198c758 at 0xaff030, neither in the body of a function plain
+discovery has; the write in 0x4296b0 and 0x402c20 sizes nothing (`SymbolicPropogator` makes no
+reference for a direct write). Now an instruction sizes data when it lies in a function
+auto-analysis worked on (as before) or when the analysis without seeds has the instruction at
+all. A function only the seeds bring still gets no `extrapop` and no stack variables.
+Limit (`lean:` in the code): outside a body only an instruction's direct accesses are sized;
+a LOAD or STORE through a register needs Java's flow starts there.
+
+Not fixed, seen on the way: a sized `DAT_` falls back to one byte when another reference lies
+inside it (0xed9f80: references at 0xed9f81 and 0xed9f82; Java keeps `undefined4` and has no
+record at the two), which `createData` does not do. Over all of mercs2 (`96aaff7915`, Java's
+list): 1,140 `DAT_` are 4 bytes in Java and 1 here, 191 the reverse, 947 one-byte `DAT_` are
+extra here and 7,426 are missing.
+
+Checks (desktop, `heavy-run`): `cargo test --release -p ghidra-rs` 225 passed, 0 failed in 13
+test binaries; `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` clean. No
+test was added: the change is one condition, and its effect shows only on a whole binary.
+Not run: every row after the fix (own facts on M500 and M8, Java's facts, `facts-diff.sh`), so
+whether the five size functions become identical and whether any function is newly missing is
+unknown. Java's-facts rows cannot change: the decompiler is not touched.
 
 ## MIPS32 and the PSP (MIPS-1, branch `mips-m1`, 2026-11-26)
 
