@@ -8942,7 +8942,46 @@ Gained: 0x402c20 again (own facts, Java's list, M500). Lost: none, in any of the
 rows. 431 `data` records turn from different to equal with Java's list (433 plain). On
 `6c9cb9438e` `data` equal is 198,399 against 232,380 on `1ee3fe1ee7`: the drop came with
 `disc-ptr` (Create Address Tables on x86-32), not with this merge; which records moved was not
-compared. The table above stays as the branch's own measurement on `1ee3fe1ee7`.
+compared. The table above stays as the branch's own measurement on `1ee3fe1ee7`. Superseded:
+the moved records were traced and fixed, see "Defined data stays data in the second disassembly
+pass" below.
+
+### Defined data stays data in the second disassembly pass (branch `data-owner`, 2026-12-06)
+
+**Cause.** Since `disc-ptr`, `Analysis::run` on x86-32 runs Create Address Tables in its queue:
+the table pointers go to `table_slots` and their bytes are marked data. `analyze --facts` (and
+`--store`, the MIPS `Task::Constants` turns) then call `disassemble`, which built its byte map
+from the instructions only, so those marks were lost, and its pointer pass disassembled a
+pointer's target even where the target was itself a table pointer. In mercs2's `Sdata` a
+repeated object holds at X+4 a pointer to X, and X's bytes `58 c3` decode as `POP EAX; RET`:
+17,374 X became code (`LAB_X`, Java `PTR_PTR_X`) and the X+4 records `PTR_LAB_…` (Java
+`PTR_PTR_…`). Java never disassembles there: OperandReferenceAnalyzer skips a target that is not
+undefined data (`OperandReferenceAnalyzer.java:544`, `getUndefinedDataAt(targetAddr) == null`).
+
+**Fix.** `disassemble` marks the bytes of every `table_slots` pointer as data in its byte map,
+as `make_table` does, before it descends (`ghidra-rs/src/analysis.rs`, start of
+`disassemble`). Test: `table_slot_that_decodes_as_code_stays_data_x86_32` in
+`ghidra-rs/tests/analysis.rs` (fails on master: the pointer is disassembled).
+
+**Numbers** (desktop, `heavy-run`, worktree `data-owner`, `rust/target/do/fix/rows.txt`).
+"Before" is master `67b75cd9da`, the "after the merge" column of the table above.
+
+| row | before `67b75cd9da` | after |
+|---|---|---|
+| own facts, Java's list, M500 | 420 / 499 (18, 61) | 420 / 499 (18, 61) |
+| own facts, plain, M500 | 254 / 499 (106, 139) | 254 / 499 (106, 139) |
+| own facts, Java's list, M8 | 5 / 7 (1, 1) | 5 / 7 (1, 1) |
+| own facts, plain, M8 | 2 / 7 (1, 4) | 2 / 7 (1, 4) |
+| Java's facts, M500 / M8 | 480 / 499 (10, 9); 7 / 7 | the same |
+| `func` equal / different, Java's list | 42,336 / 2,641 | 42,336 / 2,641 |
+| `data` equal / different / missing / extra, Java's list | 198,830 / 44,805 / 27,867 / 8,250 | 233,619 / 10,016 / 27,867 / 8,250 |
+| `func` / `data` equal, plain | 25,599 / 174,058 | 25,599 / 208,849 |
+
+Of the 34,751 moved addresses of the trace (the X and X+4 lists), 34,748 are equal again; 3
+still differ (0x2010100, 0x625461, 0xb4ac78: label or pointer-target names, not the `Sdata`
+pattern). `data` equal with Java's list is now above `1ee3fe1ee7`'s 232,380. Every own-facts
+row keeps its count and loud/silent split; the per-function `.miss` lists were not compared
+with master's, which are not kept.
 
 ## MIPS32 and the PSP (MIPS-1, branch `mips-m1`, 2026-11-26)
 
