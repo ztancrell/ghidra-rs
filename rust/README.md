@@ -11,15 +11,16 @@ MIPS (MIPS-3)"); it uses the PRX's exports and import stubs ("The module tables 
 AArch64 step 1 (2026-12-05): `disasm` also takes a little-endian AArch64 ELF ("AArch64, step 1").
 See `../DESIGN.md` for the scope and plan.
 
-## Status (2026-11-27): on hold
+## Status (2026-12-05)
 
-Work is paused: the MacBook that runs all builds and checks is not charging. Progress by
+Superseded: "on hold: the MacBook that runs all builds and checks is not charging"
+(2026-11-27). Work resumed; the measurements below go up to 2026-12-05. Progress by
 milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 
 | Milestone | State | Measured |
 |-----------|-------|----------|
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
-| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-04): 417 / 499 (83.6%) with Java's function list, 243 / 499 (48.7%) with plain discovery |
+| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-04): 417 / 499 (83.6%) with Java's function list; with plain discovery 246 / 499 (49.3%, 2026-12-05) |
 | 3. Decompiler | most stages ported | M500 with Java's facts on master: 489 / 499 (98.0%), 0 silent; branch `m3-rest` 493 / 499, not merged |
 | 4. More processors, project DB | in part | MIPS-1, -2, -5 done; MIPS-3 11,398 / 11,399 of Java's functions (switch tables by pattern); MIPS-4 first step 497 / 500 (99.4%) `print C` identical; AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`, analysis and decompiler not started; ARM (32-bit) not started; project store in part |
 
@@ -8395,11 +8396,224 @@ instruction. Here that disassembly (`Analysis::disassemble` with constants) is a
 queue on MIPS only; on x86 the facts make only a `LAB_` label there, after the queue. Next
 step: the Reference task in the queue on x86, then this port finds those starts. The 319 after
 Subroutine References and the 112 after Shared Return Calls are other causes.
+Superseded (2026-12-06): the Reference task now runs in the queue on x86-32 (`Task::Reference`,
+section "The Reference task in the queue on x86"); whether these five samples are made now is
+not checked here.
+
+Superseded (2026-12-05, branch `ref-task-x86`): the Reference task runs in the queue on x86-32
+and three of the five samples are made; see "The Reference task in the queue on x86", below.
 
 Superseded: "porting Function Start Search After Code with its delayed creator ... gave
 22,389 / 900 / 272 and made none of the 297" in "Causes of the plain-discovery differences
 (2026-11-18)" was an attempt that was not kept; this port is in the code, and the cause it
 names (the constants pass does not disassemble those targets) is the one above.
+
+### The Reference task in the queue on x86 (branch `ref-task-x86`, 2026-12-05)
+
+Java's Reference analyzer (`OperandReferenceAnalyzer`, an instruction analyzer at 600) now runs
+in the queue on x86-32 (`analysis.rs`: `Task::Reference`, `operand_targets`,
+`pointer_targets`), on the instructions each task added:
+
+- the code at a code constant (`PUSH offset callback`, a value the local fold computes) is
+  disassembled by the rules `Analysis::disassemble` with constants already had (nothing reads
+  or writes the target, the instruction is no jump or call and does not compute with the
+  value, `valid_subroutine` accepts it; an address table there becomes pointers). The
+  targets asked are remembered for one run only (Java's `checkedTargets`);
+- a data word one of those instructions refers to is a pointer (`checkForPointer`), and the
+  code it points to is disassembled where `isValidSubroutine(target, true)` accepts it
+  (Java: Data Reference, `DataOperandReferenceAnalyzer`, at 602); each pointer target is asked
+  once per analysis;
+- no function is made at either (`createFunctions` does nothing). The calls in the new code
+  make their functions (Subroutine References), and the new instructions go back to the
+  instruction analyzers: this task again, and Function Start Search After Code (898), which
+  can now match there.
+
+`operand_targets` is the loop `disassemble` had inline; both use it. What stays after the
+queue on x86 (`disassemble` with constants, run for the facts, `--abi-callers` and a store):
+the references of the constant analyzer (`propagate`, not in the queue on x86) with the code
+they reach, and `address_tables`. It still makes no function. Not ported: Java's disassembly
+and Data Reference as queue items at 602 (both run inside the task at 600: the queue has no
+background commands); the task on x86-64 (the instructions added are not tracked there);
+strings at a reference. MIPS keeps its own Reference task (`Task::Constants`, on each batch of
+functions).
+
+**Measured** (mercs2, the Mac, against the 12.3 facts; before is master `deac0fc796`, the
+"after" column of the table above):
+
+| | before | after |
+|---|---|---|
+| purge unknown here, known in Java (`facts-locals-why.awk`, `pop-ours-unknown`, Java's list) | 1,120 | 567 |
+| `func` records equal / different (Java's list) | 41,546 / 3,431 | 42,107 / 2,870 |
+| plain discovery: functions | 29,751 | 30,386 |
+| plain discovery against the 44,990 of Java's facts: both / Java only / ghidra-rs only | 27,370 / 17,620 / 2,381 | 27,954 / 17,036 / 2,432 |
+| own facts on M500, Java's list | 417 / 499 (loud 18, silent 64) | 417 / 499 (loud 18, silent 64) |
+| own facts on M500, plain | 243 / 499 (loud 120, silent 136) | 246 / 499 (loud 116, silent 137) |
+| own facts on M8, Java's list / plain | 5 / 7, 2 / 7 | 5 / 7 (loud 1, silent 1), 2 / 7 (loud 1, silent 4) |
+
+Of the five samples, 0x4036e0, 0x4129b0 and 0x429480 are functions now; 0x464590 and 0x4353c0
+are not (not traced). 645 functions are new, 589 of them in Java's facts. **10 are lost**, 5
+of them in Java's facts (0x4be3c0, 0x62ede0, 0x973280, 0x2562450, 0x2562800) and 5 not
+(0x404030, 0x495aa0, 0x97f970, 0x2020155, 0x25600d0); none is traced. The M500 rows are counts:
+which functions moved was not compared.
+
+#### The ten lost functions, traced (branch `ref-task-x86-fix`, 2026-12-05)
+
+Superseded: "none is traced", above. A trace of each lost address (its state after every queue task, each
+target the Reference task accepted with its source instruction, each jump Shared Return Calls
+could scan) gives three causes. One was a port bug and is fixed.
+
+**Fixed: runs of one repeated byte are no subroutine** (0x2562450, 0x2562800, both in Java's
+facts). A SecuROM stub is `PUSH data; PUSH a; PUSH b; PUSHFD; SUB [ESP+4],n; POPFD; RET`, and
+`data` is the address right after the `RET`: bytes, then zeros up to the next stub. The
+Reference task took the constant (`PUSH 0x256241a` at 0x2562400, `PUSH 0x25627ca` at
+0x25627b0), `valid_subroutine` accepted the bytes (they decode, and the flow runs on through
+the next stub to its `RET`), and the instructions made of them covered the next stub's entry
+(an instruction at entry - 1), so the Constant Reference task could make no function there.
+Java's `PseudoDisassembler` gives its disassembler a limit of four instructions in a row made
+of one repeated byte (`MAX_REPEAT_BYTES_LIMIT`, PseudoDisassembler.java:70 and 879;
+`RepeatInstructionByteTracker.exceedsRepeatBytePattern`; `PseudoInstruction.getRepeatedByte`,
+PseudoInstruction.java:154): the fifth is a parse conflict of its block (Disassembler.java:
+1068), and `checkValidSubroutine` refuses an instruction of a block with a conflict
+(PseudoDisassembler.java:673). A block is a run of fallthroughs, ended by a call
+(`endBlockOnCall`). `valid_subroutine` now counts the same (`repeated_byte`,
+`MAX_REPEAT_BYTES_LIMIT`), where it stands for `isValidSubroutine` (`must_terminate`); Java's
+`isValidCode`, which Create Address Tables asks, has no such test and gets none. Test:
+`repeated_byte_run_is_no_subroutine_x86_32`.
+
+**As Java, left** (0x25600d0, 0x404030, 0x2020155; none is in Java's facts). 0x25600ba, the
+constant of `PUSH 0x25600ba` at 0x25600b0, has only three `00 00` in a row, so Java accepts it
+too, and its instructions cover 0x25600d0. 0x40402d, the constant of `PUSH 0x40402d` at
+0x256d675, is the middle of a `JMP` no flow had reached; the bytes from there are a valid
+subroutine and cover 0x404030. The pointer at 0xb922a8 holds 0x2020100, which
+`isValidSubroutine(target, true)` accepts (`ADD AL,0x24; RET 4`); master made 0x2020155 from
+0x2020101, one byte into that instruction, which Create Address Tables' rough queue
+disassembled first.
+
+**Not fixed: the targets of adjustor stubs** (0x4be3c0, 0x62ede0, 0x973280 in Java's facts;
+0x97f970, 0x495aa0 not). Each is the target of a jump in code that lies in no function here:
+`SUB ECX,0x14; JMP 0x4be3c0` at 0x4ccd20, `SUB ECX,4; JMP 0x97f970` at 0x97a110,
+`SUB ECX,4; JMP 0x973280` at 0x97a120, a jump at 0x62e640 to 0x62ede0, a jump at 0x62ee15 to
+0x495aa0. Those stubs are reached only through pointer tables. Shared Return Calls scans the
+jumps between the functions around each function of its batch. On master Create Address
+Tables disassembled stub and target in one task, and a function made in that task had the
+stub in its range. Here the Reference task disassembles the target in a later task than the
+one that made the functions around the stub, and no later batch has a function there: at
+every Shared Return Calls turn after the target exists, the stub's jump is outside the scan
+(traced for all five). `shared_returns` does there what `SharedReturnAnalysisCmd` does: Java
+also refuses a target with no instruction (`checkIfCouldHaveFallThruTo`,
+SharedReturnAnalysisCmd.java:318) and scans a jump only around the functions of its set.
+What differs is before it: Java has functions at the stubs themselves (0x4ccd20, 0x4ccd30,
+0x97a110, 0x97a120, 0x62e620 .. 0x62e6b0 are in Java's facts and in neither list here), and
+a function made there brings the stubs' jumps into Shared Return Calls' set. Which Java
+analyzer makes those functions is not found: Create Address Tables and the Reference
+analyzers make none (`createFunctions`, AddressTableAnalyzer.java:283-299), no pattern of
+`x86win_patterns.xml` matches the stubs, and the tables have no RTTI locator before them.
+Until that is ported, these three of Java's functions stay lost. Not done: rescanning every
+jump at each turn, which Java does not do.
+
+**Measured: not finished.** The Mac was shared with other runs (load average 17) and the facts
+stage alone took over 25 minutes, past this task's budget. Known: the new test passes;
+`cargo fmt --check` is clean; plain `analyze --facts` reports 30,477 functions with the 1,022
+imports (30,496 on `ref-task-x86`, the same line of its log), so the rule also keeps the
+Reference task from code it disassembled before. Which functions those are, whether 0x2562450
+and 0x2562800 are made again, and every row of the table above are not measured: that table is
+`ref-task-x86`'s and stands until the rows are (`target/rt/f1` of the Mac worktree
+`ref-task-x86-fix`: `rows-facts.txt`, `rows-checks.txt`, `rows-diff.txt`, still running).
+
+Superseded (2026-12-06): "not finished", and "still running". The facts and checks stages of
+`target/rt/f1` had finished (`rows-facts.txt` 21:37, `rows-checks.txt` 21:39) and the diff stage
+had stopped after its first row; nothing was running. The binary of `f1` was built from the two
+code files as copied to the Mac, whose blobs are those of `484c25d916` (`git hash-object`:
+`78ce883fde`, `7020edc382`), so its rows are this commit's. The three diff rows left were run on
+2026-12-06 with that binary (`target/measure-diff.sh`, `rows-diff2.txt`, `rows-diff3.txt`).
+
+**Measured** (mercs2, the Mac, against the 12.3 facts; before is `ref-task-x86` `5091136e21`):
+
+| | before | after |
+|---|---|---|
+| purge unknown here, known in Java (cause 1, Java's list) | 567 | 567 |
+| `func` records equal / different (Java's list) | 42,107 / 2,870 | 42,107 / 2,870 |
+| plain discovery: functions | 30,386 | 30,373 |
+| plain discovery against the 44,990 of Java's facts: both / Java only / ghidra-rs only | 27,954 / 17,036 / 2,432 | 27,954 / 17,036 / 2,419 |
+| own facts on M500, Java's list | 417 / 499 (loud 18, silent 64) | 417 / 499 (loud 18, silent 64) |
+| own facts on M500, plain | 246 / 499 (loud 116, silent 137) | 246 / 499 (loud 116, silent 137) |
+| own facts on M8, Java's list / plain | 5 / 7 (loud 1, silent 1), 2 / 7 (loud 1, silent 4) | the same |
+
+The rule gains no function and **does not bring 0x2562450 and 0x2562800 back**: both are still
+missing, and why is not traced (the trace above found the instructions that cover their
+entries; that the repeated-byte rule refuses those two constants was not checked on a run).
+Against `ref-task-x86` 13 functions are gone, none in Java's facts, all in the SecuROM
+sections (0x1b86581, 0x1b88a0f, 0x1b88b00, 0x1b89a94, 0x1eb89d8, 0x1eb8ab6, 0x1eb9554,
+0x1eba112, 0x1f51520, 0x1f51685, 0x1f9f823, 0x1fffec9, 0x215e200): 13 fewer "ghidra-rs only".
+Against master `deac0fc796`: 632 new, 589 of them in Java's facts; the same 10 lost, 5 in
+Java's facts (0x4be3c0, 0x62ede0, 0x973280, 0x2562450, 0x2562800). Checks, from `f1` (not run
+again, the code is the same): `cargo test --release -p ghidra-rs` exit 0, 225 passed and 0
+failed in 13 test binaries; `cargo clippy --release --all-targets -- -D warnings` and
+`cargo fmt --check` clean. The M500 rows are counts: which functions moved was not compared.
+
+#### What "Java only" is made of: script-made functions and auto-analysis (2026-12-06)
+
+The 44,990 functions of Java's facts are the mercs2 project after its pipeline's scripts, not
+Java's auto-analysis. Two things separate them, neither exact:
+
+- `functions-analysis.csv` (mercs2 `build/`, 2026-10-14): the function list right after import
+  and auto-analysis, 23,323 functions. It is from Ghidra 12.1.2_DEV, not 12.3, and has no
+  function at or above 0x1000000 (the SecuROM sections), where the facts have 7,353.
+- the facts themselves: a function with `extrapop="unknown"` and no stack variable is one
+  Java's analyzers did not run on ("not analysed" below; 19,306 of the 44,990). Auto-analysis
+  leaves some of its own functions so too (2,365 of the 21,141 below), so this alone
+  overcounts.
+
+| Java's 44,990 | functions | plain discovery finds | Java only |
+|---|---|---|---|
+| below 0x1000000, in `functions-analysis.csv` (auto-analysis) | 21,141 | 20,784 | 357 |
+| below 0x1000000, not in it (made after auto-analysis) | 16,496 | 49 | 16,447 (16,420 not analysed) |
+| at or above 0x1000000 (no list; 6,881 analysed, 472 not) | 7,353 | 7,121 | 232 (202 analysed) |
+| all | 44,990 | 27,954 | 17,036 |
+
+So of the 17,036 "Java only", 16,447 (96.5%) are functions a script made after auto-analysis
+(`--seeds` is how ghidra-rs gets them) and 357 are auto-analysis functions ghidra-rs misses;
+the 232 in the SecuROM sections are not separable with this data (between 357 and 616 real
+misses in all, counting the 27 analysed ones of the second row). The other way: the pipeline
+removed 2,182 of the 23,323 auto-analysis functions from the project, plain discovery makes
+2,133 of them, and those are 2,133 of the 2,419 "ghidra-rs only". **Against Java's
+auto-analysis list** (below 0x1000000, where plain discovery has 23,102 functions): 22,917 in
+both, 406 Java only, 185 ghidra-rs only; 150 more of ghidra-rs's are in the SecuROM sections
+and in no Java list. Uncertain: the Ghidra version of the list; what Java 12.3's auto-analysis makes in the
+SecuROM sections. A headless import-and-analyse run of the binary on 12.3 with a function
+export (and `TraceCreators.java` for the analyzer of each) would settle both; no such list was
+found on the Mac or the desktop (`gap-row3-java/creators.log` of the 12.2 trace was not found either).
+Superseded in part: "its pipeline makes 18,483 functions afterwards" under "Seeds" was the
+"Java only" count of that day (the table under it), not a count of script-made functions.
+
+The 406 auto-analysis misses, by where the address lies here and whether the list has a
+caller for it (its `callers` column; a function's range here is its lowest to its highest
+address, so "inside" can overcount). The Java analyzer is inferred from the 12.2 trace's
+classes (319 Subroutine References, 297 + 124 Function Start Search, 112 Shared Return Calls
+of 899), not traced per function:
+
+| where | count | evidence | Java analyzer (inferred) |
+|---|---|---|---|
+| in no function here, no caller in Java | 210 | 0x464590, 0x45dfe0, 0x4609b0; 16 are thunks of six bytes or less (0x4dd960, 0x4e9100) | Function Start Search with its delayed creator and After Code, at code only a pointer names |
+| in no function here, called in Java | 161 | 0x4353c0, 0x407653, 0x41509e; 6 are thunks (0x4d96a0) | Subroutine References, from code ghidra-rs does not disassemble |
+| inside a function's range here | 35 | 0x595a97, 0x60d3c7 (18 called); 0x50e340, 0x56c700 (16 no caller); 1 thunk (0x7f8fe0) | Shared Return Calls, or a call or pointer into what is one function here |
+
+357 of the 406 are in Java's facts (194, 129 and 34 by row); 49 are among the 2,182 the
+pipeline removed. Whether ghidra-rs has an instruction at each address was not looked at.
+Made with `comm` over the sorted address lists (`java-funcs.txt` of `sac/r1`, `plain-funcs.txt` of
+`rt/f1`, the first column of `functions-analysis.csv`) and the `func` and `body` records of the
+two facts files; the working lists are not kept.
+
+**The lost functions against this split.** The adjustor stubs (0x4ccd20, 0x4ccd30, 0x97a110,
+0x97a120, 0x62e620, 0x62e640) and the three lost targets in Java's facts (0x4be3c0, 0x62ede0,
+0x973280) are not in `functions-analysis.csv` and are not analysed in the facts: a script
+made them, no analyzer. Superseded: "Which Java analyzer makes those functions is not found"
+and "Until that is ported, these three of Java's functions stay lost", above: by this list
+there is nothing to port for them, and master made the three by another road. 0x2562450 and
+0x2562800 are in the SecuROM sections, where the list says nothing. Of the lost five outside
+Java's facts, 0x404030 is in the auto-analysis list (the pipeline removed it later), so "As
+Java, left" is open for that one. Of the five samples, the two not made (0x464590, 0x4353c0)
+are auto-analysis functions (rows one and two of the table).
 
 ## MIPS32 and the PSP (MIPS-1, branch `mips-m1`, 2026-11-26)
 
@@ -8658,7 +8872,8 @@ What is MIPS's own in the analysis (`analysis.rs`; the rest is the code the x86 
   (Java: its COMPUTED_CALL reference, then Subroutine References). An instruction can have
   several targets, one per flow that reaches it (`Analysis::computed_calls`).
 - **Reference task** (Java: the Reference and Data Reference analyzers; priority 600, on each
-  batch of functions, MIPS only): `Analysis::disassemble` with constants, inside the queue. It
+  batch of functions, MIPS only; superseded 2026-12-05: x86-32 has a Reference task too, on
+  the instructions added, "The Reference task in the queue on x86"): `Analysis::disassemble` with constants, inside the queue. It
   disassembles, without making a function, the code at code constants (callbacks passed in a
   register) and at pointers in referenced data, by the rules it already had for x86; the calls
   in that code make their functions.
