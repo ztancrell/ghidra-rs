@@ -328,6 +328,75 @@ fn ensure_name_length(name: &str) -> String {
     }
 }
 
+/// `TypeDescriptorModel.getDescriptorAsNamespace` (TypeDescriptorModel.java:605-641) for the type
+/// descriptor of each vftable of `types` (vftable -> descriptor address and name,
+/// `scripts::vftable_types`): the namespaces of the demangled class or struct
+/// (`DemangledObject.createNamespace`, DemangledObject.java:621-667, each name through
+/// `ensureNameLength`), the descriptor's own name where it does not demangle to one
+/// (java:617-621), and `<name>_<descriptor address>` where another descriptor already has the
+/// namespace (java:627-638). `None`: a name the demangler port does not convert.
+// lean: "already has" goes by the order of the vftables' addresses, where Java has the order
+// its RTTI analyzer reaches the descriptors in. Upgrade: the analyzer's own order (RttiAnalyzer).
+fn vftable_namespaces(types: &BTreeMap<u32, (u32, String)>) -> BTreeMap<u32, Option<Vec<String>>> {
+    let ctx = crate::mdmang::Context { arch: 32, is_function: false };
+    let mut owner: HashMap<Vec<String>, u32> = HashMap::new();
+    let mut out = BTreeMap::new();
+    for (&table, (td, name)) in types {
+        let path = match crate::mdmang::microsoft_demangle_type(name, ctx) {
+            Ok(Some(p)) => Some(p.iter().map(|n| ensure_name_length(n)).collect()),
+            Ok(None) => Some(vec![name.clone()]),
+            Err(_) => None,
+        };
+        let path = path.map(|mut path: Vec<String>| {
+            if *owner.entry(path.clone()).or_insert(*td) != *td {
+                if let Some(last) = path.last_mut() {
+                    let _ = write!(last, "_{td:08x}");
+                }
+            }
+            path
+        });
+        out.insert(table, path);
+    }
+    out
+}
+
+/// A record of `vftable_data`: the symbol, the pointers of its array (0: a lone pointer) and the
+/// namespace of the class.
+type VfData = (&'static str, u32, Vec<String>);
+
+/// The data the RTTI analyzer lays down at the vftables (`CreateVfTableBackgroundCmd`,
+/// CreateVfTableBackgroundCmd.java:139-240): at each vftable with pointers (`Analysis::vf_slots`,
+/// `VfTableModel`'s element count) an array of them named `vftable` (`createVfTableMarkup`,
+/// `VfTableModel.getDataType`, VfTableModel.java:138-142), and before it a pointer named
+/// `vftable_meta_ptr` (`createMetaPointer`, `createMetaMarkup`), both in the namespace of the
+/// class (`RttiUtil.createSymbolFromDemangledType`, RttiUtil.java:70-76). Address -> name,
+/// element count (0: the lone pointer) and namespace; `Err`: a vftable whose class name is not
+/// derived.
+// lean: the vftables only. The other RTTI structures the analyzer lays down
+// (RTTI_Type_Descriptor, RTTI_Complete_Object_Locator, RTTI_Class_Hierarchy_Descriptor,
+// RTTI_Base_Class_Array, RTTI_Base_Class_Descriptor: CreateRtti0-4BackgroundCmd), the pointer at
+// a table's terminator (createTableTerminator) and the plate comments are not made, and a
+// symbol already at the address is not looked at (there is none without a PDB).
+// Upgrade: the RttiAnalyzer's models, one record kind each.
+fn vftable_data(img: &Image, an: &Analysis) -> BTreeMap<u32, Result<VfData, ()>> {
+    let types = crate::scripts::vftable_types(img);
+    let mut out = BTreeMap::new();
+    for (table, ns) in vftable_namespaces(&types) {
+        let count = (0u32..).take_while(|i| an.vf_slots.contains_key(&(table + 4 * i))).count() as u32;
+        match ns {
+            _ if count == 0 => {}
+            Some(ns) => {
+                out.insert(table - 4, Ok(("vftable_meta_ptr", 0, ns.clone())));
+                out.insert(table, Ok(("vftable", count, ns)));
+            }
+            None => {
+                out.insert(table, Err(()));
+            }
+        }
+    }
+    out
+}
+
 /// One address something refers to.
 
 #[derive(Clone, Copy, Default)]
@@ -2006,8 +2075,36 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     let pointer = format!("<type name=\"\" metatype=\"ptr\" size=\"{}\">{undefined}</type>", ex.ptr);
     let mut covered = 0u32; // the end of the data symbol before
     let mut defined: Vec<(u32, u32)> = Vec::new(); // instructions and data with a data-type
-    let addrs: BTreeSet<u32> = targets.keys().chain(defs.keys()).copied().collect();
+                                                   // the RTTI analyzer's vftables: it runs before the Reference analyzer (priority 599), so
+                                                   // what that one would define over a vftable is not made
+    let rtti = if img.elf64 || img.mips { BTreeMap::new() } else { vftable_data(img, an) };
+    let addrs: BTreeSet<u32> = targets.keys().chain(defs.keys()).chain(rtti.keys()).copied().collect();
     for &a in &addrs {
+        match rtti.get(&a) {
+            Some(Ok((name, count, ns))) => {
+                let (size, ty) = match *count {
+                    0 => (4, pointer.clone()),
+                    n => (
+                        4 * n,
+                        format!(
+                            "<type name=\"\" metatype=\"array\" size=\"{}\" arraysize=\"{n}\">{pointer}</type>",
+                            4 * n
+                        ),
+                    ),
+                };
+                let doc = format!("<doc id=\"0x{:x}\">", ex.ns_id(ns));
+                let sym = ex.symbol_xml(name, a, size, &ty).replacen("<doc id=\"0x0\">", &doc, 1);
+                writeln!(out, "data\t{a:x}\t{size}\t{sym}")?;
+                covered = a + size;
+                defined.push((a, a + size));
+                continue;
+            }
+            Some(Err(())) => {
+                ex.underived.insert((a, Underived::Label));
+                continue;
+            }
+            None => {}
+        }
         let skip = a < covered || img.block_of(a).is_none() || (!img.elf64 && img.imports.contains_key(&a));
         if skip || ex.range_at(a).is_some() || ex.insn_at(a).is_some() {
             continue; // code: its label is written above
@@ -2015,7 +2112,8 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         // room up to the next reference or defined data
         let next = addrs.range(a + 1..).next().copied().unwrap_or(u32::MAX);
         let sized = targets.get(&a).map_or(0, |t| t.size);
-        let (name, size, ty) = match defs.get(&a) {
+        let def = defs.get(&a).filter(|d| rtti.range(a + 1..a.saturating_add(d.len(ex.ptr))).next().is_none());
+        let (name, size, ty) = match def {
             Some(Def::Ptr(to)) if img.elf64 => {
                 // SymbolUtilities.getDynamicName: `PTR_<pointee>_<address>`; `PTR_<address>` where the
                 // value is no memory address, as the GOT markup removes its reference
@@ -2153,6 +2251,26 @@ fn pointee_name(ex: &Exporter, defs: &BTreeMap<u32, Def>, to: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `TypeDescriptorModel.getDescriptorAsNamespace`: the demangled class with its namespaces,
+    /// one namespace for the vftables of one descriptor, `_<address>` for a second descriptor
+    /// of the same name, and the name itself where it is no class or struct.
+    #[test]
+    fn vftable_namespaces_as_the_type_descriptor_model_makes_them() {
+        let td = |a: u32, n: &str| (a, n.to_string());
+        let types = BTreeMap::from([
+            (0x1000, td(0x9000, ".?AVhkpEntityListener@@")),
+            (0x1020, td(0x9000, ".?AVhkpEntityListener@@")),
+            (0x1040, td(0x9100, ".?AVhkpEntityListener@@")),
+            (0x1060, td(0x9200, ".?AUNode@?$list@H@std@@")),
+        ]);
+        let ns = vftable_namespaces(&types);
+        let path = |t: u32| ns[&t].clone().unwrap_or_default().join("::");
+        assert_eq!(path(0x1000), "hkpEntityListener");
+        assert_eq!(path(0x1020), "hkpEntityListener");
+        assert_eq!(path(0x1040), "hkpEntityListener_00009100");
+        assert_eq!(path(0x1060), "std::list<int>::Node");
+    }
 
     #[test]
     fn teb_fields_as_java_lays_them_down_for_windows_7() {

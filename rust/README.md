@@ -22,7 +22,7 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | Milestone | State | Measured |
 |-----------|-------|----------|
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
-| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-06, desktop): 425 / 499 (85.2%) with Java's function list on master `f86c2fdf00` (branch `own-silent`), 423 / 499 (84.8%) on branch `m3-rest` with master `a0dd7ff5e3`; the two together are not measured at this merge. With plain discovery 255 / 499 (51.1%) on both. Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
+| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-07, desktop, branch `own-gap` on master `9af12022f8`, "The own-facts gap on master `9af12022f8`"): 432 / 499 (86.6%) with Java's function list and 258 / 499 (51.7%) with plain discovery. Superseded (2026-12-06): 425 / 499 (85.2%) with Java's function list on master `f86c2fdf00` (branch `own-silent`), 423 / 499 (84.8%) on branch `m3-rest` with master `a0dd7ff5e3`; the two together are not measured at this merge. With plain discovery 255 / 499 (51.1%) on both. Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
 | 3. Decompiler | most stages ported | M500 with Java's facts on branch `m3-rest` with master `a0dd7ff5e3` merged (desktop, 2026-12-06, "`m3-rest` brought up to master"): 484 / 499 (97.0%; loud 6, silent 9) against the Java C captured on the Mac; Superseded: 480 / 499 (loud 10, silent 9), master `a0dd7ff5e3` before `m3-rest`; 489 / 499, 0 silent, against an earlier capture not on the desktop now; branch `m3-rest` 493 / 499 (2026-11-25), against that earlier capture too |
 | 4. More processors, project DB | in part | MIPS-1, -2, -5 done; MIPS-3 11,398 / 11,399 of Java's functions (switch tables by pattern); MIPS-4 first step 497 / 500 (99.4%) `print C` identical; AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 2 (2026-12-06): `analyze` finds 258 / 439 of Java 12.3's functions on it, 0 extra (no pattern search, PLT thunks or switch recovery yet: "AArch64, step 2"), decompiler not started (Superseded: "analysis and decompiler not started"); ARM (32-bit) not started; project store in part |
 
@@ -9170,6 +9170,9 @@ master, which has no such table.
 `rust/target/os/{before,after}`: `rows.txt`, the `.miss` lists, the facts files and the
 `facts-diff.sh` outputs; "before" is master `a0dd7ff5e3` built in the same worktree, and equals
 the rows of the section above). The reference is the same `ghidra-ref` copy and prelude.
+Superseded: the outputs under `rust/target/os/` were deleted with that worktree on 2026-12-07;
+the rows are measured again on master `9af12022f8` in "The own-facts gap on master
+`9af12022f8`" below (`rust/target/og/` of worktree `agent-acc2ba66e123341be`).
 
 | row | before `a0dd7ff5e3` | after |
 |---|---|---|
@@ -9189,6 +9192,111 @@ address by address).
 
 Checks (desktop, `heavy-run`): `cargo test --release` 232 passed, 0 failed in 14 result lines;
 `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` clean.
+
+### The own-facts gap on master `9af12022f8`, and the RTTI analyzer's vftables (branch `own-gap`, 2026-12-07)
+
+**Baseline** (desktop, `heavy-run`, master `9af12022f8` built in worktree
+`agent-acc2ba66e123341be`; `rust/target/og/base`: `rows.txt`, the `.miss` lists, the facts files
+and the `facts-diff.sh` outputs; the reference is `rust/target/ghidra-ref` of the main checkout:
+`mercs2.facts`, `win32.protos` and `java/m500`, `java/m8`). With Java's function list the own
+facts give 428 / 499 on M500 (loud 15, silent 56); Java's facts give 484 / 499 (loud 6, silent
+9). Against the 425 / 499 (18, 56) of `own-silent`: three loud fewer and the same 56 silent
+ones. The record counts of `func`, `data` and `string` are those of `own-silent`'s "after"
+column, so the three come from the decompiler commits of `m3-rest` (which took Java's facts
+from 480 to 484), not from the analysis; which commit is not traced.
+
+**The gap** is 56 functions: identical with Java's facts and not with the own facts
+(`rust/target/og/base/gap.txt`: each with the first differing lines of its C, or its error).
+47 are silent and 9 loud.
+
+| cause | functions | examples | Java analyzer or class | state |
+|---|---|---|---|---|
+| loud: `facts: the function at … are not derived`: the function calls the thunk of an import that has no prototype in the archives (`D3DXVec3TransformCoord`, `D3DXQuaternionNormalize`, `__libm_sse2_atan2`, `_exp`, `_asin`, `_pow`, `_BinkPause@8`) | 8 | 0x40fca0, 0x446c10, 0x4615a0, 0x4891e0, 0x5c5ba0, 0x5c64a0, 0x71af30, 0x74fae0 | the stack purge of an external function; where Java's value comes from is not traced (below) | open |
+| loud: the same error at a callee Function ID names with a C++ name (`GMatrix2D::TransformByInverse`, here `FUN_0075fcb0`) | 1 | 0x7a54b0 | `FidAnalyzer`, then the demangler on its name | open |
+| a `DAT_` label Java has at a constant: `DAT_9fe1234a` (outside every block, 4), `DAT_00000004`, 0x24d9f42, 0xf7e2f0 | 7 | 0x7709e0, 0x78f700, 0x799060, 0x79ff80, 0x72fcc0, 0x40ffb0, 0x751740 | not traced (Java's record is a `labelsym` or an `undefined` byte) | open |
+| the size of a `DAT_`, `undefined` against `undefined4` | 7 | 0x4296b0, 0x46a4a0, 0x4c0070, 0x4e8580, 0x4ec930; 0x407aa0, 0x5c0a40 | `ConstantPropagationContextEvaluator.createData`; which rule differs is not traced | open |
+| the function's own stack variables, `local_` against `Stack_` | 7 | 0x4324b0, 0x48b8c0, 0x53dcf0, 0x544cf0, 0x559790, 0x6b21e0, 0x6c3cb0 | `FunctionStackAnalysisCmd`, `NewFunctionStackAnalysisCmd`; the gap is not traced | open |
+| RTTI `vftable` symbols (`hkpEntityListener::vftable`, here `PTR_FUN_00b5af90`) | 4 | 0x402820, 0x41c640, 0x43d200, 0x6aef50 | `RttiAnalyzer`: `CreateVfTableBackgroundCmd` (`Ghidra/Features/MicrosoftCodeAnalyzer/src/main/java/ghidra/app/cmd/data/rtti/CreateVfTableBackgroundCmd.java:139-240`) | fixed below |
+| a function's name: `__alloca_probe` here `__chkstk` (2), `_CIpow` here `CIpow`, `switchD_02326780::switchdataD_00403060` here `thunk_FUN_02561db0` | 4 | 0x40e770, 0x6c71e0, 0x7649e0, 0x403060 | Function ID's choice among names; not traced | open |
+| a `CALL_RETURN` flow override Java has | 3 | 0x41d5f0, 0x4ec780, 0x4f0370 | `FindNoReturnFunctionsAnalyzer`, `SharedReturnAnalyzer` | open |
+| a callee's `extrapop` | 2 | 0x404960, 0x52f1eb | `FunctionPurgeAnalysisCmd`; script-made where the callee is one of mercs2's re-made owners (`DESIGN.md`, Open questions, 2026-12-04): needs the user's call, not checked per callee | open |
+| `DAT_0040fb97` in a code block; `PTR_DAT_` against `PTR_LAB_`; an indirect jump Java keeps | 3 | 0x40ff50, 0x42c340, 0x4f15d0 | not traced | open |
+| not traced: the prototype, a call's arguments or the flow differ in the C | 10 | 0x410b50, 0x429b80, 0x565180, 0x6b0260, 0x78ecb0, 0x798f50, 0x4b8e50, 0x4ceea0, 0x62e650, 0x5d9cb0 | a callee's record or an override (inferred) | open |
+
+The silent rows are those of `own-silent`'s table less the TEB group: the same 47 functions.
+The loud group is new here. Its eight records are equal to Java's (`extrapop="unknown"`, the
+default prototype), but `analyze --facts` marks every import without an archive prototype
+`underived`, and the mark is right for others: of the 220 `extref` records marked so 70 differ
+from Java's (the three read: an `extrapop` Java knows, `D3DXLoadSurfaceFromFileInMemory`: 40), and
+of the 72 six-byte thunks with the default prototype 16 do. So the mark cannot just be dropped;
+the piece missing is where Java gets an external function's purge.
+
+**Cause** of the vftable group. Java's "Windows x86 PE RTTI Analyzer" lays data down at every
+vftable (`CreateVfTableBackgroundCmd.createMarkup`, java:154-240): an array of pointers named
+`vftable` (`VfTableModel.getDataType`, `VfTableModel.java:138-142`) and before it a pointer
+named `vftable_meta_ptr` (`createMetaPointer`, java:139-151), both in the namespace of the
+class (`RttiUtil.createSymbolFromDemangledType`, `RttiUtil.java:70-76`;
+`Ghidra/Features/MicrosoftCodeAnalyzer/src/main/java/ghidra/app/cmd/data/TypeDescriptorModel.java:605-641`,
+`getDescriptorAsNamespace`). The own facts had the pointers of the tables (`Analysis::vf_slots`,
+`vf_tables` of `analysis.rs`) but wrote no record from them: a referenced vftable
+was a `PTR_FUN_` pointer of 4 bytes.
+
+**Fix.**
+- `ghidra-rs/src/mdmang.rs`, `microsoft_demangle_type`: `MicrosoftDemangler.demangleType`
+  (`Ghidra/Features/MicrosoftDemangler/src/main/java/ghidra/app/util/demangler/microsoft/MicrosoftDemangler.java:106-137`)
+  of a type descriptor's name (`.?AVname@@`) and `MicrosoftDemanglerUtil.processDataType` for
+  a class or a struct behind the `?A` modifier (`MicrosoftDemanglerUtil.java:851-909`): the
+  namespaces and the type's name.
+- `ghidra-rs/src/scripts.rs`, `vftable_types`: the scan of `vftables`, giving each vftable's
+  type descriptor and its name; `vftables` reads it.
+- `ghidra-rs/src/factsout.rs`, `vftable_namespaces`: `getDescriptorAsNamespace`, with the
+  `<name>_<address>` namespace of a second descriptor of one name (java:627-638);
+  `vftable_data` and `export`: a `data` record for each `vftable` (4 bytes per pointer of
+  `vf_slots`) and each `vftable_meta_ptr`, and the `ns` records of their classes. What the
+  Reference analyzer would define over a vftable is not made (the RTTI analyzer runs first).
+
+On mercs2 the 616 records (308 vftables, 308 meta pointers) are equal to Java's 616 in
+address, size, name and full namespace path (`rust/target/og/own.vft` against `java.vft`, made
+from the two facts files with the `ns` records resolved; `facts-diff.sh` compares a namespace
+only as global or not).
+Limits (`lean:` in the code): the other structures the analyzer lays down
+(`RTTI_Type_Descriptor`, `RTTI_Complete_Object_Locator`, `RTTI_Class_Hierarchy_Descriptor`,
+`RTTI_Base_Class_Array`, `RTTI_Base_Class_Descriptor`; 1,634 `data` records of Java's facts), the
+pointer at a table's terminator and the plate comments are not made. A descriptor's name that
+is a pointer, reference or array type is not converted (the vftable is `underived`; none on
+mercs2). The `_<address>` rule goes by the order of the vftables' addresses, not the
+analyzer's; mercs2 has no such namespace, so only the test covers it.
+
+**Test.** `type_descriptor_names` (`mdmang.rs`): a class, a struct in two namespaces, a
+template class, and nothing for an enum or `int`.
+`vftable_namespaces_as_the_type_descriptor_model_makes_them` (`factsout.rs`): two vftables of
+one descriptor in one namespace, a second descriptor of the same name in `_00009100`, a nested
+struct of a template.
+
+**Numbers** (desktop, 2026-12-07, `heavy-run`; `rust/target/og/{base,rtti}`; the measured
+binary is the fix before a type alias clippy asked for, no change of behaviour).
+
+| row | before `9af12022f8` | after |
+|---|---|---|
+| own facts, Java's list, M500 | 428 / 499 (15, 56) | 432 / 499 (15, 52) |
+| own facts, plain, M500 | 256 / 499 (105, 138) | 258 / 499 (105, 136) |
+| own facts, Java's list, M8 | 5 / 7 (1, 1) | 5 / 7 (1, 1) |
+| own facts, plain, M8 | 2 / 7 (1, 4) | 2 / 7 (1, 4) |
+| Java's facts, M500 / M8 | 484 / 499 (6, 9); 7 / 7 | the same |
+| `func` equal / different, Java's list | 42,336 / 2,641 | 42,336 / 2,641 |
+| `data` equal / different / missing / extra, Java's list | 233,705 / 10,016 / 27,781 / 8,250 | 234,321 / 9,618 / 27,563 / 6,028 |
+| `undef` equal / different / missing / extra, Java's list | 55,724 / 577 / 1,768 / 2,706 | 55,854 / 455 / 1,760 / 2,602 |
+| `ns` equal / missing, Java's list | 0 / 797 | 270 / 527 |
+| `string` equal / missing, Java's list | 24,027 / 483 | 24,027 / 483 |
+| `func` / `data` equal, plain | 25,599 / 208,935 | 25,599 / 209,551 |
+
+Gained with Java's list: 0x402820, 0x41c640, 0x43d200, 0x6aef50 (the whole group); plain:
+0x402820, 0x6aef50. Lost: none in any of the four own-facts rows, and Java's two rows have the
+same lists (the `.miss` lists compared address by address).
+
+**What is left** is 52 functions (43 silent, 9 loud) of the table above. None has a traced,
+single missing piece of a Java analyzer yet; the largest group to trace next is the eight loud
+ones (the purge of an external function).
 
 ## MIPS32 and the PSP (MIPS-1, branch `mips-m1`, 2026-11-26)
 
