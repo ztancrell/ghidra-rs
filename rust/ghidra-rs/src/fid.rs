@@ -538,6 +538,16 @@ fn plate_comment(kind: &str, names: &[String], versions: &HashMap<&str, Versions
     s
 }
 
+/// [`apply`] with the [`default_files`] databases, and the number of databases read. None on
+/// x86-64 or MIPS: the databases are x86:LE:32's (Function ID on x86-64 is not ported).
+pub fn apply_default(img: &Image, an: &Analysis, sl: &Sleigh) -> Result<(BTreeMap<u32, Applied>, usize), String> {
+    if img.elf64 || img.mips {
+        return Ok((BTreeMap::new(), 0));
+    }
+    let dbs = default_files().iter().map(|f| FidDb::open(f)).collect::<Result<Vec<_>, _>>()?;
+    Ok((apply(img, an, sl, &dbs)?, dbs.len()))
+}
+
 /// Run Function ID over every function of `an` (FidAnalyzer with default options) and
 /// return the functions it marks, with the name it gives them. Exported functions keep their
 /// names (hasUserOrImportedSymbols) and are not marked.

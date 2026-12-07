@@ -33,6 +33,9 @@ pub enum Kind {
     Function,
     /// data defined (`DATA_ANALYZER`)
     Data,
+    /// no change of the program: the analyzer is scheduled with its set
+    /// (`AutoAnalysisManager.scheduleOneTimeAnalysis`)
+    OneTime,
 }
 
 /// One analyzer: its name (which orders analyzers of one priority), type and priority.
