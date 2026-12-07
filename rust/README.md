@@ -20,7 +20,7 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | Milestone | State | Measured |
 |-----------|-------|----------|
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
-| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-06, master after the `facts-gap3` merge, desktop): 420 / 499 (84.2%) with Java's function list; with plain discovery 254 / 499 (50.9%). Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
+| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-06, branch `own-silent`, desktop): 425 / 499 (85.2%) with Java's function list; with plain discovery 255 / 499 (51.1%). Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
 | 3. Decompiler | most stages ported | M500 with Java's facts on master after the `facts-gap3` merge (desktop, 2026-12-06): 480 / 499 (96.2%; loud 10, silent 9) against the Java C captured on the Mac; Superseded: 489 / 499, 0 silent, against an earlier capture not on the desktop now; branch `m3-rest` 493 / 499, not merged |
 | 4. More processors, project DB | in part | MIPS-1, -2, -5 done; MIPS-3 11,398 / 11,399 of Java's functions (switch tables by pattern); MIPS-4 first step 497 / 500 (99.4%) `print C` identical; AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`, analysis and decompiler not started; ARM (32-bit) not started; project store in part |
 
@@ -4785,7 +4785,7 @@ Function ID; mercs2 takes about 55 s with plain discovery and 50 to 130 s with
 | record | where it comes from |
 |---|---|
 | `coretypes` | Ghidra's built-in data-types for x86:LE:32 Windows, a copy of one export (`src/facts_coretypes.xml`); they do not depend on the program |
-| `block` | the PE sections and headers, writable or not; the TEB block of Ghidra's "Windows x86 Thread Environment Block" analyzer (`0xffdff000`) |
+| `block` | the PE sections and headers, writable or not; the TEB block of Ghidra's "Windows x86 Thread Environment Block" analyzer (`0xffdff000`), whose fields are `data` records since branch `own-silent` (2026-12-06) |
 | `wref` | an address of a block that is not writable which an instruction writes |
 | `func`, `body` | the functions and their bodies as address ranges. Names: an export's, Function ID's (`@name@4` is `name` with `__fastcall` locked, `_name` is `name` with `__cdecl` locked, as the demangler leaves them), a thunk's (one `JMP` to a function, through an import slot, or through a pointer that holds a function's entry: `thunk_FUN_...`, or the name and prototype of the import), else `FUN_<address>`. `extrapop`: Ghidra's `FunctionPurgeAnalysisCmd` (`Analysis::ret_purge`: the first RET by address, else the function the last jump out calls). No-return: the analysis's set. Call fixups: the compiler spec's `<callfixup>` targets by name. Stack variables: Ghidra's stack analysis (`Exporter::locals`, below) |
 | `tracked` | the `.pspec`'s tracked registers (`DF = 0`) and `FS_OFFSET = 0xffdff000`, once: they hold for every function |
@@ -8982,6 +8982,90 @@ still differ (0x2010100, 0x625461, 0xb4ac78: label or pointer-target names, not 
 pattern). `data` equal with Java's list is now above `1ee3fe1ee7`'s 232,380. Every own-facts
 row keeps its count and loud/silent split; the per-function `.miss` lists were not compared
 with master's, which are not kept.
+
+### The silent misses of the own facts by cause, and the TEB's fields (branch `own-silent`, 2026-12-06)
+
+Base: master `a0dd7ff5e3`. With Java's function list the own facts give 420 / 499 on M500 (loud
+18, silent 61); Java's facts give 480 / 499 (loud 10, silent 9). Of the 61 silent misses 9 are
+the ones Java's facts miss too, so 52 are silent only with the own facts.
+
+**Causes** of the 52 (desktop, `rust/target/os/before`: `todo.txt` is the list, `cdiffs.txt` the
+first differing lines of each function's C against Java's). Each was read in the C diff and
+looked up in the two facts files (`facts-diff.sh`, `facts-func-why.sh` on the function's own
+`func` record). The first three columns are read from the C and the records; a cause marked
+"not traced" names what the C shows, not the record that produces it.
+
+| cause | functions | examples | Java analyzer or class |
+|---|---|---|---|
+| a `DAT_` label Java has at a constant and the own facts do not: `DAT_9fe1234a` (outside every block, 4), `DAT_00000004`, 0x24d9f42, 0xf7e2f0 | 7 | 0x7709e0, 0x78f700, 0x799060, 0x79ff80, 0x72fcc0, 0x40ffb0, 0x751740 | not traced (Java's record is a `labelsym` or an `undefined` byte) |
+| the size of a `DAT_`: `undefined` in Java and `undefined4` here (5: `DAT_019f804c`, `DAT_016e41f0`, `DAT_00ed29fc`), or the reverse (2: `DAT_0256f9a4`, `DAT_00ed9f80`) | 7 | 0x4296b0, 0x46a4a0, 0x4c0070, 0x4e8580, 0x4ec930; 0x407aa0, 0x5c0a40 | `ConstantPropagationContextEvaluator.createData`; which rule differs is not traced |
+| the function's own stack variables (`<symbollist>` differs: `local_` against `Stack_`) | 7 | 0x4324b0, 0x48b8c0, 0x53dcf0, 0x544cf0, 0x559790, 0x6b21e0, 0x6c3cb0 | Stack analyzer (`FunctionStackAnalysisCmd`, `NewFunctionStackAnalysisCmd`); the gap is not traced |
+| the fields of the TEB block (`ThreadLocalStoragePointer`, here `*piRamffdff02c`) | 5 | 0x406570, 0x40eb30, 0x54ecc0, 0x6c1120, 0x743900 | `TEBAnalyzer`, `ThreadEnvironmentBlock.createBlocksAndSymbols` (fixed below) |
+| RTTI `vftable` symbols (`hkpEntityListener::vftable`, here `PTR_FUN_00b5af90`) | 4 | 0x402820, 0x41c640, 0x43d200, 0x6aef50 | `RttiAnalyzer` (not ported) |
+| a function's name: `__alloca_probe` here `__chkstk` (2), `_CIpow` here `CIpow`, `switchD_02326780::switchdataD_00403060` here `thunk_FUN_02561db0` | 4 | 0x40e770, 0x6c71e0, 0x7649e0, 0x403060 | Function ID's choice among names, the demangler; not traced |
+| a flow override (`CALL_RETURN`) Java has, by the swap table of `facts-gap3` (measured on `1ee3fe1ee7`, not rerun) | 3 | 0x41d5f0, 0x4ec780, 0x4f0370 | `FindNoReturnFunctionsAnalyzer`, `SharedReturnAnalyzer` |
+| a callee's `extrapop`, by the same table | 2 | 0x404960, 0x52f1eb | `FunctionPurgeAnalysisCmd` |
+| a `DAT_` Java has in a code block and the own facts do not (`DAT_0040fb97`, here `uRam0040fb97`) | 1 | 0x40ff50 | not traced |
+| `PTR_DAT_` against `PTR_LAB_` | 1 | 0x42c340 | not traced |
+| an indirect jump Java keeps (`(*_DAT_024dc648)()`) is a thunk call here | 1 | 0x4f15d0 | not traced |
+| not traced: the prototype, a call's arguments or the flow differ in the C, and the function's own `func` record is equal or differs only in an `extrapop` Java has unknown | 10 | 0x410b50, 0x429b80, 0x565180, 0x6b0260, 0x78ecb0, 0x798f50, 0x4b8e50, 0x4ceea0, 0x62e650, 0x5d9cb0 | a callee's record or an override (inferred) |
+
+The three groups of 7 have no single traced gap, so the TEB group was taken: it is the largest
+with one clear, missing piece of a Java analyzer. Superseded: the `ThreadLocalStoragePointer`
+row of the `data` table of `facts-gap3` above (1 function, "inferred"); it is 5 functions.
+
+**Cause.** `analyze --facts` wrote the TEB block (0xffdff000, 0x1000 bytes) and `FS_OFFSET`, but
+not the block's contents. Java's "Windows x86 Thread Environment Block" analyzer
+(`Ghidra/Features/MicrosoftCodeAnalyzer/src/main/java/ghidra/app/plugin/prototype/MicrosoftCodeAnalyzerPlugin/TEBAnalyzer.java:119-121`)
+calls `ThreadEnvironmentBlock.createBlocksAndSymbols`
+(`Ghidra/Features/Base/src/main/java/ghidra/app/util/datatype/microsoft/ThreadEnvironmentBlock.java:793-815`),
+which lays every field of the TEB down as data with a label (`create`, java:226-682, through
+`LayDownFlat.addEntry`, java:162-179) and marks `Self` constant (java:813-814). So Java's facts
+have 86 named `data` records there and the own facts had none: `FS:[0x2c]` printed as
+`*piRamffdff02c` in place of `ThreadLocalStoragePointer`.
+
+**Fix** (`ghidra-rs/src/factsout.rs`: `TEB_FIELDS`, `teb_fields`, `TEB_TYPES`, and two loops in
+`export`). The 86 fields `create` lays down in a 32-bit program for Windows 7 (`winVersion`
+60001, the default of the analyzer's option, `TEBAnalyzer.java:44`) are a table: offset, name,
+data-type, array length. `export` writes a `data` record for each wherever it writes the TEB
+block, a `string` record for the two character arrays (`SpareBytes`, `StaticUnicodeBuffer`: the
+block's bytes are zero, so each is an empty string), `readonly` on `Self`, and the `type`
+records of `wchar16`, `GUID` and `CLIENT_ID`. Every (offset, name) pair of the table was checked
+against the `addEntry` calls of the Java source, and the 86 records are equal to Java's
+(`facts-diff.sh`: no `ffdff…` record in `data.different`).
+Limits: the other Windows versions (an option of the analyzer) and the 64-bit offsets are not
+ported (`lean:` in the code). `CLIENT_ID` is written with an id of its own
+(`0xde00000000000001`): Java's is a database key, which a type of `win32.protos` has too
+(`_TP_WAIT`). Java's `DAT_ffdfffff` (a reference to the block's last byte) is not derived.
+
+**Test.** `teb_fields_as_java_lays_them_down_for_windows_7` (`ghidra-rs/src/factsout.rs`): the
+address, size and data-type of five fields, the Windows 7 choice (`SpareBytes`, no
+`SpareBytes1`), and that no field runs over the next or the block's end. It does not build on
+master, which has no such table.
+
+**Numbers** (desktop, 2026-12-06, `heavy-run`; worktree `agent-a462db93e51997c34`,
+`rust/target/os/{before,after}`: `rows.txt`, the `.miss` lists, the facts files and the
+`facts-diff.sh` outputs; "before" is master `a0dd7ff5e3` built in the same worktree, and equals
+the rows of the section above). The reference is the same `ghidra-ref` copy and prelude.
+
+| row | before `a0dd7ff5e3` | after |
+|---|---|---|
+| own facts, Java's list, M500 | 420 / 499 (18, 61) | 425 / 499 (18, 56) |
+| own facts, plain, M500 | 254 / 499 (106, 139) | 255 / 499 (106, 138) |
+| own facts, Java's list, M8 | 5 / 7 (1, 1) | 5 / 7 (1, 1) |
+| own facts, plain, M8 | 2 / 7 (1, 4) | 2 / 7 (1, 4) |
+| Java's facts, M500 / M8 | 480 / 499 (10, 9); 7 / 7 | the same |
+| `func` equal / different, Java's list | 42,336 / 2,641 | 42,336 / 2,641 |
+| `data` equal / different / missing / extra, Java's list | 233,619 / 10,016 / 27,867 / 8,250 | 233,705 / 10,016 / 27,781 / 8,250 |
+| `string` equal / missing, Java's list | 24,025 / 485 | 24,027 / 483 |
+| `func` / `data` equal, plain | 25,599 / 208,849 | 25,599 / 208,935 |
+
+Gained with Java's list: 0x406570, 0x40eb30, 0x54ecc0, 0x6c1120, 0x743900 (the whole group);
+plain: 0x406570. Lost: none in any of the four own-facts rows (the `.miss` lists compared
+address by address).
+
+Checks (desktop, `heavy-run`): `cargo test --release` 232 passed, 0 failed in 14 result lines;
+`cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` clean.
 
 ## MIPS32 and the PSP (MIPS-1, branch `mips-m1`, 2026-11-26)
 
