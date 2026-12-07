@@ -9,6 +9,8 @@ and the PSP (MIPS-1)"). MIPS-2 (2026-11-26): a PSP PRX is decoded as Allegrex, w
 ("Allegrex (MIPS-2)"). MIPS-3 (2026-11-26): `analyze` takes a PSP PRX ("Function discovery on
 MIPS (MIPS-3)"); it uses the PRX's exports and import stubs ("The module tables in `analyze`").
 AArch64 step 1 (2026-12-05): `disasm` also takes a little-endian AArch64 ELF ("AArch64, step 1").
+AArch64 step 2 (2026-12-06): `analyze` takes one too and finds 258 of Java's 439 functions on
+Debian's arm64 `ls`, none extra ("AArch64, step 2").
 See `../DESIGN.md` for the scope and plan.
 
 ## Status (2026-12-06)
@@ -22,7 +24,7 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
 | 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-06, master after the `facts-gap3` merge, desktop): 420 / 499 (84.2%) with Java's function list; with plain discovery 254 / 499 (50.9%). Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
 | 3. Decompiler | most stages ported | M500 with Java's facts on master after the `facts-gap3` merge (desktop, 2026-12-06): 480 / 499 (96.2%; loud 10, silent 9) against the Java C captured on the Mac; Superseded: 489 / 499, 0 silent, against an earlier capture not on the desktop now; branch `m3-rest` 493 / 499, not merged |
-| 4. More processors, project DB | in part | MIPS-1, -2, -5 done; MIPS-3 11,398 / 11,399 of Java's functions (switch tables by pattern); MIPS-4 first step 497 / 500 (99.4%) `print C` identical; AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`, analysis and decompiler not started; ARM (32-bit) not started; project store in part |
+| 4. More processors, project DB | in part | MIPS-1, -2, -5 done; MIPS-3 11,398 / 11,399 of Java's functions (switch tables by pattern); MIPS-4 first step 497 / 500 (99.4%) `print C` identical; AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 2 (2026-12-06): `analyze` finds 258 / 439 of Java 12.3's functions on it, 0 extra (no pattern search, PLT thunks or switch recovery yet: "AArch64, step 2"), decompiler not started (Superseded: "analysis and decompiler not started"); ARM (32-bit) not started; project store in part |
 
 There is no single overall percentage: two of four milestones are done, and the open work
 in 3 and 4 is not sized. Waiting when work resumes: the `m3-rest` full check pass (rerun
@@ -9668,6 +9670,8 @@ never fired); the VFPU injection (the user ops print as calls: `axVar1 = vfpuRea
 `disasm` takes a little-endian AArch64 ELF: milestone 1 (load, decode, p-code) for the
 language `AARCH64:LE:64:v8A` of `AARCH64.ldefs`. Nothing else does: `analyze`, the decompiler
 and the facts are not wired for AArch64, and 32-bit ARM (ARM/Thumb) is not started.
+Superseded (2026-12-06, branch `aarch64-s2`): `analyze` takes the file ("AArch64, step 2");
+the decompiler and the facts still do not.
 
 - `build-sla.sh` compiles `Ghidra/Processors/AARCH64/data/languages/AARCH64.slaspec` into
   `AARCH64.sla` next to it (495 KB).
@@ -9728,6 +9732,124 @@ What this run does not show: it is one small binary of 106 distinct mnemonics, s
 the spec (SVE, most of NEON, the system instructions) was not decoded once; no larger arm64
 file was tried. Test: `decode_aarch64` (`tests/decode.rs`) holds one `stp` of it.
 
+## AArch64, step 2 (branch `aarch64-s2`, 2026-12-06)
+
+`ghidra-rs analyze` takes a little-endian AArch64 ELF and finds functions by flow: the
+loader's seeds, then recursive descent over the p-code. `--purges`, `--functions` and `--gaps`
+write; `--facts`, `--decomp-prelude`, `--store` and `--abi-callers` refuse the file. Only
+`--purges` was measured (below); the passes `--functions` adds after the queue (`propagate`)
+run with x86-64's rules and are unchecked on AArch64.
+
+```sh
+ghidra-rs analyze target/corpus-arm64/x/usr/bin/ls --purges purges.txt
+```
+
+How it is wired (`analysis.rs`; the rest is the code the x86-64 ELF images run):
+
+- **The image.** `Image::from_elf_aarch64` is the x86-64 ELF loader (`Image::from_elf`,
+  Java's ElfProgramBuilder for both: sections as blocks, a PIE moved to 0x100000, the symbol
+  tables' functions, the entry point, `DT_INIT`/`DT_FINI` and the init and fini arrays as
+  seeds, the EXTERNAL block) with the flag `aarch64` beside `elf64`, and the relocations of
+  `AARCH64_ElfRelocationHandler.java`: `R_AARCH64_RELATIVE` (:80-86), `ABS64` (:103-113),
+  `GLOB_DAT` (:389-397) and `JUMP_SLOT` (:401-413). `from_elf` still refuses the machine, so
+  the console, the decompiler and the facts do not take an AArch64 file by accident.
+- **Flow types** come from the p-code, as on x86 and MIPS: `bl` a call (its target a
+  function: Java's Subroutine References), `blr` a computed call, `ret` a return, `b` a jump,
+  `b.cond`/`cbz`/`cbnz`/`tbz`/`tbnz` a conditional jump, `br` a computed jump.
+- **Alignment.** Disassembly starts only at a multiple of 4 (the language's instruction
+  alignment).
+- **The fold** is x86-64's with `sp` and the `<killedbycall>` registers of `AARCH64.cspec`'s
+  default prototype (read at build time; extrapop 0, stackshift 0).
+- **From ELF, unchanged:** the `.plt` section is disassembled at load without making functions
+  (ElfDefaultGotPltMarkup), the names of `ElfFunctionsThatDoNotReturn` are no-return, Shared
+  Return Calls, the no-return discovery and Repair Flow Damage run as on x86-64.
+
+Not handled in this step (each named in the run's first warning):
+
+- **Function Start Search** (`AARCH64_LE_patterns.xml`): not run. Its actions carry
+  `validcode`, `contiguous`, `thunk` and two actions per pattern, which `start_patterns` does
+  not read.
+- **AARCH64 ELF PLT Thunks** (`AARCH64PltThunkAnalyzer.java`) and the thunk patterns: a PLT
+  stub is a function only where a `bl` names it, and it is no thunk (the thunk column is `-`).
+- **Switch tables**: the cases of a `br` are not followed (Java: Decompiler Switch Analysis);
+  `switch_table` and `pic_switch_table` are x86 byte patterns and do not run.
+- **The constant analyzer's references**: the address an `adrp`/`add` pair makes, a `blr`
+  whose register is known (no function is made at its target), code pointers in data beyond
+  the runs of 2+ that the x86-64 path already takes.
+- The GCC exception tables (`.eh_frame`), Function ID, DWARF, a big-endian or ILP32 file,
+  every relocation type but the four above (counted in a warning).
+
+To confirm (choices made without the user, none a straight port of Java):
+
+- The Java reference was built for this step (`gradle buildGhidra` on this tree, Ghidra 12.3
+  DEV, build date 2026-Dec-06): the `rust/target/java123` build of "The 12.3 reference" was
+  not on the desktop any more.
+- AArch64 is a flag on the ELF64 image, not a new loader; `from_elf_aarch64` is a second
+  entry so that only `analyze` accepts the machine.
+- Function Start Search is skipped whole, not ported in part: no ghidra-rs-only function,
+  at the cost of the PLT stubs and pattern starts.
+- The fold forgets every `x` register at a call (x86-64's register-offset limit in
+  `decode_ops`), where Java keeps the callee-saved ones. It changes no function here, since
+  the fold's references are not used on AArch64 yet.
+- `R_AARCH64_JUMP_SLOT` adds the addend (Java does not; a linker writes 0), marked `lean:`.
+
+### Against Java (arm64 `ls`, 2026-12-06)
+
+The sample of "AArch64, step 1" (sha256 of `usr/bin/ls`
+`0c062cc32ec13a8b0542c25659bd52faec0659f49b9efdd45eb383b26f1e10f5`). Java is headless Ghidra
+12.3 DEV built from this tree, its plain auto-analysis (default analyzers) on a fresh import
+as `AARCH64:LE:64:v8A`, OpenJDK 25; `tools/aarch64-ref.sh` runs it once with
+`tools/ghidra/DumpPurges.java` (the function lines) and the new
+`tools/ghidra/DumpInstructions.java` (one line per instruction), runs
+`ghidra-rs analyze --purges`, and compares. As in `tools/elf64-ref.sh`, Java's functions in its
+EXTERNAL block are left out (121 of its 560).
+
+```sh
+JAVA_HOME=/usr/lib/jvm/java-25-openjdk gradle --no-daemon buildGhidra    # at the repository root, with dependencies/
+unzip -q build/dist/ghidra_12.3_DEV_20261206.zip -d rust/target/java123
+cd rust
+GHIDRA=$PWD/target/java123/ghidra_12.3_DEV JAVA_HOME=/usr/lib/jvm/java-25-openjdk \
+    PROJ=<a path with no component starting with "."> tools/aarch64-ref.sh target/corpus-arm64/x/usr/bin/ls
+```
+
+Inside, Java's command is `analyzeHeadless $PROJ/proj-ls p -import ls -scriptPath tools/ghidra
+-postScript DumpPurges.java ls.java -postScript DumpInstructions.java ls.java.insns`.
+
+| | functions |
+|---|---|
+| Java | 439 |
+| ghidra-rs | 258 |
+| entry in both | 258 |
+| only Java | 181 |
+| only ghidra-rs | 0 |
+| in both, the whole line identical | 155 |
+
+| | instructions |
+|---|---|
+| Java | 23,666 |
+| ghidra-rs (`analyze`'s count, after Repair Flow Damage cleared 982) | 18,714 |
+
+The 181 only Java has, by where they lie (the cause of each group is read from the list, not
+traced with `TraceCreators.java`):
+
+- **133 in `.plt`**: 132 thunks to EXTERNAL and the section's head at 0x103990. PLT stubs no
+  `bl` names; Java makes them with the PLT thunk analyzer and the thunk patterns.
+- **48 in `.text`**, 46 plain and 2 thunks to a function, every one inside a body ghidra-rs
+  gave another function: code the descent reached by a jump or a fall-through, where Java
+  starts a function. 10 of them are the value of a `RELATIVE` relocation (a function pointer
+  in data). Likely sources, not told apart: Function Start Search, pointers in data, and the
+  functions the switch analysis and the exception tables reach.
+
+Of the 258 in both, 103 lines differ: the 92 PLT stubs ghidra-rs has are no thunks, and the
+rest differ in the body (not examined). The instruction gap follows from the same causes:
+code only the missing functions, the switch cases and the pointers reach.
+
+Provenance: the desktop, through `heavy-run` (the Ghidra build 7 min 37 s; Java's analysis
+8 s; ghidra-rs 0.1 s), the commit that adds this section on master `a0dd7ff5e3`, outputs in
+`rust/target/aarch64-ref/` (`ls.java`, `ls.java.insns`, `ls.rs`, `ls.only-java`,
+`ls.only-rs`, the logs). Test: `discover_functions_aarch64` (`tests/analysis.rs`), a
+hand-made image: the entry and a `bl` target are functions, unreached code is not decoded.
+
 ## Speed
 
 Measured on 2026-11-11 with a release build on a 12-thread machine (one thread used). The
@@ -9745,7 +9867,8 @@ with output sent to `/dev/null`:
 - Two processor families: x86 (`x86-64.sla` and the 32-bit `x86.sla`) and, in `disasm` only,
   little-endian MIPS32 (`mips32le.sla`, stock) and the PSP's Allegrex (`allegrex.sla`, for a
   PRX). A third in `disasm` only (2026-12-05): little-endian AArch64 (`AARCH64.sla`; "AArch64,
-  step 1"). Superseded (2026-11-26, branch `mips-m1`): "One processor family: x86". Superseded
+  step 1"), which `analyze` takes too since 2026-12-06 (functions by flow only: "AArch64,
+  step 2"; superseded: "in `disasm` only" for AArch64). Superseded (2026-11-26, branch `mips-m1`): "One processor family: x86". Superseded
   (2026-11-26, branch `mips-m2`): "stock: no Allegrex instructions". `analyze` takes 32-bit
   PE files and ELF x86-64 files (functions, bodies, gaps; see "ELF64 analysis"); `--decomp-prelude`
   and the decompiler take both (see "The decompiler on x86-64"); `--abi-callers`, `--store`,
