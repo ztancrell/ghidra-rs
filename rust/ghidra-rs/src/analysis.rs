@@ -35,6 +35,9 @@ pub struct Image {
     /// A little-endian MIPS32 image (`from_prx`: a PSP PRX, Allegrex): 4-byte instructions,
     /// branches with a delay slot
     pub mips: bool,
+    /// A little-endian AArch64 ELF image (`from_elf_aarch64`, with `elf64`): 4-byte
+    /// instructions at 4-byte alignment, the language AARCH64:LE:64:v8A
+    pub aarch64: bool,
     /// ELF: the functions the loader makes, in its order (ElfProgramBuilder: the symbol-table
     /// STT_FUNC symbols, then the entry point and the dynamic entries); the exports hold the
     /// global and weak ones and the entries
@@ -173,12 +176,27 @@ impl Image {
     /// `externals`, `got_external`); the slots hold the entry's address as in Java, an address
     /// in no section here. Addresses must fit in 32 bits.
     pub fn from_elf(bytes: &[u8]) -> Result<Image, String> {
+        Self::elf(bytes, false)
+    }
+
+    /// A little-endian AArch64 ELF, loaded as `from_elf` loads an x86-64 one (the loader is
+    /// ElfProgramBuilder for both); the relocations are AARCH64_ElfRelocationHandler's.
+    pub fn from_elf_aarch64(bytes: &[u8]) -> Result<Image, String> {
+        Self::elf(bytes, true)
+    }
+
+    fn elf(bytes: &[u8], aarch64: bool) -> Result<Image, String> {
         use object::elf;
         use object::read::elf::{Dyn, ElfFile64, FileHeader, ProgramHeader, Rela, SectionHeader, Sym};
         use object::LittleEndian as LE;
         let file = ElfFile64::<LE>::parse(bytes).map_err(|e| e.to_string())?;
         let (hdr, e) = (file.elf_header(), LE);
-        if hdr.e_machine(e) != elf::EM_X86_64 {
+        if aarch64 {
+            // AARCH64:LE:64:v8A only (a 32-bit, ILP32, file is no `ElfFile64`)
+            if hdr.e_machine(e) != elf::EM_AARCH64 || hdr.e_ident().data != elf::ELFDATA2LSB {
+                return Err(format!("ELF machine {} is not little-endian AArch64", hdr.e_machine(e)));
+            }
+        } else if hdr.e_machine(e) != elf::EM_X86_64 {
             return Err(format!("ELF machine {} is not x86-64", hdr.e_machine(e)));
         }
         let kind = hdr.e_type(e);
@@ -196,7 +214,7 @@ impl Image {
                 .and_then(|a| u32::try_from(a).ok())
                 .ok_or(format!("address {a:#x} + {adj:#x} is past 32 bits"))
         };
-        let mut img = Image { elf64: true, elf_adjust: adj as u32, ..Image::default() };
+        let mut img = Image { elf64: true, aarch64, elf_adjust: adj as u32, ..Image::default() };
         let sections = hdr.sections(e, bytes).map_err(|e| e.to_string())?;
         for s in sections.iter() {
             let flags = s.sh_flags(e);
@@ -377,7 +395,21 @@ impl Image {
             for r in relas {
                 let (at, sym) = (addr32(r.r_offset(e))?, r.r_sym(e, false) as usize);
                 let addend = r.r_addend(e);
-                let applied = match r.r_type(e, false) {
+                // AArch64 (AARCH64_ElfRelocationHandler.java:80-86, 103-113, 389-413): RELATIVE
+                // writes the image base adjustment plus the addend, ABS64 and GLOB_DAT the
+                // symbol's value plus the addend, JUMP_SLOT the symbol's value: x86-64's rules
+                // for its types of the same names.
+                // lean: JUMP_SLOT adds the addend here (Java does not; a linker writes 0), and
+                // every other type is counted as not applied. Upgrade: the handler's own cases
+                let kind = match (aarch64, r.r_type(e, false)) {
+                    (false, t) => t,
+                    (true, elf::R_AARCH64_JUMP_SLOT) => elf::R_X86_64_JUMP_SLOT,
+                    (true, elf::R_AARCH64_GLOB_DAT) => elf::R_X86_64_GLOB_DAT,
+                    (true, elf::R_AARCH64_ABS64) => elf::R_X86_64_64,
+                    (true, elf::R_AARCH64_RELATIVE) => elf::R_X86_64_RELATIVE,
+                    (true, _) => elf::R_X86_64_NONE,
+                };
+                let applied = match kind {
                     elf::R_X86_64_JUMP_SLOT | elf::R_X86_64_GLOB_DAT | elf::R_X86_64_64 => {
                         if let Some(&v) = defined.get(&(link, sym)) {
                             put(&mut img, at, &|_| v.wrapping_add(addend as u64))
@@ -387,7 +419,7 @@ impl Image {
                             // the relocation unhandled (AbstractElfRelocationHandler.java:160-183)
                             let ext = ext_of.get(&(link, sym));
                             let v = ext.map(|x| u64::from(img.externals[*x].addr).wrapping_add(addend as u64));
-                            if r.r_type(e, false) != elf::R_X86_64_64 {
+                            if kind != elf::R_X86_64_64 {
                                 img.imports.insert(at, ("<EXTERNAL>".to_string(), name.clone()));
                                 if let Some(v) = v {
                                     let v32 = u32::try_from(v)
@@ -400,7 +432,7 @@ impl Image {
                             false
                         }
                     }
-                    elf::R_X86_64_RELATIVE | elf::R_X86_64_RELATIVE64 if prelinked => {
+                    elf::R_X86_64_RELATIVE | elf::R_X86_64_RELATIVE64 if prelinked && !aarch64 => {
                         put(&mut img, at, &|v| v.wrapping_add(adj))
                     }
                     elf::R_X86_64_RELATIVE | elf::R_X86_64_RELATIVE64 | elf::R_X86_64_IRELATIVE => {
@@ -727,6 +759,9 @@ const ELF_NORETURN: &str = include_str!("../../../Ghidra/Features/Base/data/ElfF
 /// The x86-64 System V compiler spec of x86:LE:64:default:gcc, read as data at build time
 pub const X86_64_GCC_CSPEC: &str = include_str!("../../../Ghidra/Processors/x86/data/languages/x86-64-gcc.cspec");
 
+/// The compiler spec of AARCH64:LE:64:v8A (`default` in AARCH64.ldefs), read as data at build time
+const AARCH64_CSPEC: &str = include_str!("../../../Ghidra/Processors/AARCH64/data/languages/AARCH64.cspec");
+
 const KNOWN_NORETURN: [&str; 9] = [
     "ExitProcess",
     "ExitThread",
@@ -1015,12 +1050,18 @@ impl Analysis {
             // x86-64-gcc.cspec's default prototype (x86win.cspec's EAX, ECX, EDX for the PE)
             let reg = |n: &str| list.iter().find(|r| r.0 == n).map(|r| r.1).ok_or(format!("no register {n}"));
             an.width = 8;
-            an.sp = reg("RSP")?;
-            let root = crate::xml::parse(X86_64_GCC_CSPEC).map_err(|e| format!("x86-64-gcc.cspec: {e}"))?;
+            // AArch64: the same fold with `sp` and the `<killedbycall>` registers of
+            // AARCH64.cspec's default prototype (`__cdecl`: extrapop 0, stackshift 0)
+            let (cspec, name, sp) = match img.aarch64 {
+                true => (AARCH64_CSPEC, "AARCH64.cspec", "sp"),
+                false => (X86_64_GCC_CSPEC, "x86-64-gcc.cspec", "RSP"),
+            };
+            an.sp = reg(sp)?;
+            let root = crate::xml::parse(cspec).map_err(|e| format!("{name}: {e}"))?;
             let proto = root
                 .kid("default_proto")
                 .and_then(|d| d.kid("prototype"))
-                .ok_or("x86-64-gcc.cspec: no default prototype")?;
+                .ok_or(format!("{name}: no default prototype"))?;
             let killed =
                 proto.kid("killedbycall").map(|k| k.kids_named("register").collect::<Vec<_>>()).unwrap_or_default();
             an.stackshift = (proto.attr("extrapop") != Some("unknown"))
@@ -1032,7 +1073,7 @@ impl Analysis {
                     .iter()
                     .find(|x| Some(x.0) == r.attr("name"))
                     .map(|x| (x.1, x.2))
-                    .ok_or("x86-64-gcc.cspec: unknown killedbycall register")?;
+                    .ok_or(format!("{name}: unknown killedbycall register"))?;
                 // the vector registers lie past the integer ones the fold keeps
                 if size == 8 {
                     an.killed.push(off);
@@ -1049,8 +1090,12 @@ impl Analysis {
             let named = img.imports.iter().map(|(&s, (_, n))| (s, n)).chain(img.elf_funcs.iter().map(|(a, n)| (*a, n)));
             an.noreturn.extend(named.filter(|(_, n)| listed(n)).map(|(a, _)| a).collect::<Vec<_>>());
             an.warnings.push(
-                "not ported for x86-64: Function ID, the PLT markup, the EXTERNAL block (in the facts only), DWARF; the X86 Function Callee Purge analyzer does not run on 64-bit (Java's canAnalyze)"
-                    .into(),
+                if img.aarch64 {
+                    "not ported for AArch64: Function Start Search (AARCH64_LE_patterns.xml), the AARCH64 ELF PLT Thunks analyzer (a PLT stub is a function only where a call names it, and no thunk), the decompiler's jump-table recovery (the cases of a `br` are not followed), the constant analyzer's references and computed calls (`adrp` pairs, `blr`), the GCC exception tables, Function ID, DWARF"
+                } else {
+                    "not ported for x86-64: Function ID, the PLT markup, the EXTERNAL block (in the facts only), DWARF; the X86 Function Callee Purge analyzer does not run on 64-bit (Java's canAnalyze)"
+                }
+                .into(),
             );
             if img.unapplied_relocs > 0 {
                 an.warnings.push(format!("not ported: {} ELF dynamic relocations not applied", img.unapplied_relocs));
@@ -1230,7 +1275,9 @@ impl Analysis {
         let mut body_noreturn = an.noreturn.clone();
         // the instructions the no-return analyzer looked at, and INT3 (checkNonReturningIndicators)
         let mut noreturn_seen = HashSet::new();
-        let int3 = |a: u32| !img.mips && img.block_of(a).is_some_and(|s| s.data[(a - s.addr) as usize] == 0xcc);
+        let int3 = |a: u32| {
+            !img.mips && !img.aarch64 && img.block_of(a).is_some_and(|s| s.data[(a - s.addr) as usize] == 0xcc)
+        };
         let mut repair = repair::RepairCounts::default();
         while let Some((task, set)) = mgr.next_task() {
             let mut data = BTreeSet::new();
@@ -1282,6 +1329,9 @@ impl Analysis {
                     queue.append(&mut tables_queue);
                     an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
                 }
+                // AArch64: AARCH64_LE_patterns.xml is not ported (its actions carry `validcode`,
+                // `contiguous` and `thunk`, which `start_patterns` does not read)
+                Task::StartSearch | Task::StartSearchAfterData if img.aarch64 => {}
                 // x86win_patterns.xml is the PE's, x86-64gcc_patterns.xml the ELF's
                 Task::StartSearch | Task::StartSearchAfterData if img.elf64 => {
                     an.start_search_gcc64(img, sl, &mut p, &mut owner, &mut queue)?
@@ -3448,7 +3498,10 @@ impl Analysis {
                                                    // the fold of the first jump that reached `start` (Ghidra: first flow wins)
             let mut fold = pending.remove(&start).unwrap_or_default();
             let before = reached.remove(&start).unwrap_or_default();
-            while self.is_code(img, a) && owner[(a - self.code_lo) as usize] == 0 {
+            // AArch64: an instruction lies at a multiple of 4 (the language's instruction
+            // alignment; Java's Disassembler refuses another address)
+            let aligned = |a: u32| !img.aarch64 || a.is_multiple_of(4);
+            while self.is_code(img, a) && aligned(a) && owner[(a - self.code_lo) as usize] == 0 {
                 let Some(ins) = self.decode(img, sl, p, a, &mut fold) else { break };
                 let o = (a - self.code_lo) as usize;
                 if owner[o..o + ins.len as usize].iter().any(|&b| b != 0) {
@@ -3485,9 +3538,11 @@ impl Analysis {
                                 None
                             }
                         },
+                        // AArch64: `switch_table` and `pic_switch_table` are x86 byte patterns
+                        false if img.aarch64 => None,
                         false => self.switch_table(img, a, &recent).map(|t| (t, img.ptr_size())),
                     };
-                    if found.is_none() && img.elf64 {
+                    if found.is_none() && img.elf64 && !img.aarch64 {
                         match self.pic_switch_table(img, a, &[&before[..], &recent[..]].concat()) {
                             Some(Ok(t)) => found = Some((t, 4)),
                             Some(Err(())) => drop(self.pic_switch_misses.insert(a)),
