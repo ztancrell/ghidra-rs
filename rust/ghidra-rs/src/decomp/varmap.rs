@@ -409,7 +409,7 @@ pub(crate) fn restrict_local(fd: &mut Funcdata, arch: &Arch) -> Result<i32> {
         let (space, off, size) = match e.storage {
             Storage::Space { space, offset, size } => (Space::Sleigh(space), offset, size),
             Storage::Stack { offset, size } => (Space::Stack, offset, size),
-            Storage::Join(_) => continue,
+            Storage::Join(_) | Storage::FloatExt { .. } => continue,
         };
         let Some(vn) = fd.loc_at(space, off, size).into_iter().find(|&v| fd.vn(v).is_input()) else { continue };
         if !fd.vn(vn).has(VnFlags::UNAFFECTED) {

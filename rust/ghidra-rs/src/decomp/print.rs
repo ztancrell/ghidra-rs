@@ -480,11 +480,14 @@ pub(crate) fn shortcut(name: &str) -> char {
 
 /// The join space's shortcut and `JoinSpace::printRaw`: the pieces' names.
 pub(crate) fn join_raw(fd: &Funcdata, arch: &Arch, index: u64) -> super::Result<String> {
-    let pieces = usize::try_from(index).ok().and_then(|i| fd.joins.get(i));
-    let pieces = pieces.ok_or_else(|| super::LowlevelError("join address without a record".into()))?;
+    let rec = usize::try_from(index).ok().and_then(|i| fd.joins.get(i));
+    let rec = rec.ok_or_else(|| super::LowlevelError("join address without a record".into()))?;
+    let pieces = &rec.pieces;
     let names: Vec<String> = pieces
         .iter()
         .map(|&(s, o, z)| arch.register_name(s, o, z).map_or_else(|| format!("r0x{o:x}"), |r| r.0.to_string()))
         .collect();
-    Ok(format!("j{{{}}}", names.join(",")))
+    // one piece: the size of the whole follows (a float extension)
+    let whole = if pieces.len() == 1 { format!(":{}", rec.unified) } else { String::new() };
+    Ok(format!("j{{{}{whole}}}", names.join(",")))
 }

@@ -39,6 +39,26 @@ pub(crate) enum Storage {
     Stack { offset: u64, size: u32 },
     /// a `join` of pieces, most significant first (`<addr space="join" piece1=.. piece2=..>`)
     Join(Vec<(u32, u64, u32)>),
+    /// a float extension (`JoinRecord::isFloatExtension`): a join of the one `piece` (space,
+    /// offset, size) whose whole has the smaller size `logical` (a `double` returned in ST0:
+    /// `<addr space="join" piece1="register:0x1100:10" logicalsize="0x8"/>`)
+    FloatExt { piece: (u32, u64, u32), logical: u32 },
+}
+
+/// Port of `JoinRecord` (translate.hh): the pieces (space, offset, size), most significant
+/// first, and the size of the whole (`unified.size`): the sum of the pieces, or the logical
+/// size of a float extension.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct JoinRecord {
+    pub(crate) pieces: Vec<(u32, u64, u32)>,
+    pub(crate) unified: u32,
+}
+
+impl JoinRecord {
+    /// Port of `JoinRecord::isFloatExtension`: one piece that is not a constant.
+    pub(crate) fn is_float_extension(&self) -> bool {
+        self.pieces.len() == 1 && super::varnode::Space::Sleigh(self.pieces[0].0) != super::varnode::CONST_SPACE
+    }
 }
 
 impl Storage {
@@ -82,13 +102,14 @@ impl Storage {
         match self {
             Storage::Space { size, .. } | Storage::Stack { size, .. } => *size,
             Storage::Join(pieces) => pieces.iter().map(|p| p.2).sum(),
+            Storage::FloatExt { logical, .. } => *logical,
         }
     }
 
     fn address_key(&self) -> (u32, u64) {
         match self {
             Storage::Space { space, offset, .. } => (*space, *offset),
-            Storage::Join(_) => (u32::MAX - 1, 0),
+            Storage::Join(_) | Storage::FloatExt { .. } => (u32::MAX - 1, 0),
             Storage::Stack { offset, .. } => (u32::MAX, *offset),
         }
     }
@@ -184,7 +205,7 @@ impl ParamEntry {
         match &self.storage {
             Storage::Space { space, offset, .. } => (Some(*space), *offset, size),
             Storage::Stack { offset, .. } => (None, *offset, size),
-            Storage::Join(_) => (None, u64::MAX, size),
+            Storage::Join(_) | Storage::FloatExt { .. } => (None, u64::MAX, size),
         }
     }
 
@@ -1464,7 +1485,7 @@ impl FuncProto {
                         return Ok(Some(match st {
                             Storage::Space { space, offset, size } => (Space::Sleigh(*space), *offset, *size),
                             Storage::Stack { offset, size } => (Space::Stack, *offset, *size),
-                            Storage::Join(_) => {
+                            Storage::Join(_) | Storage::FloatExt { .. } => {
                                 return err("unjustifiedInputParam: a locked join parameter is not ported")
                             }
                         }))
@@ -1603,7 +1624,9 @@ impl ParamList {
         match &e.storage {
             Storage::Space { space, offset, .. } => Ok((Space::Sleigh(*space), offset.wrapping_add(step), sz as u32)),
             Storage::Stack { offset, .. } => Ok((Space::Stack, offset.wrapping_add(step), sz as u32)),
-            Storage::Join(_) => err("buildTrialMap: an unreferenced parameter in a join entry is not ported"),
+            Storage::Join(_) | Storage::FloatExt { .. } => {
+                err("buildTrialMap: an unreferenced parameter in a join entry is not ported")
+            }
         }
     }
 
