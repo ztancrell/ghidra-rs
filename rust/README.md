@@ -732,6 +732,76 @@ byte for byte the same. The `data-pointer-missed` rows (data sites in vtables no
 references, e.g. 0xbcd238) are still missing: they need the slot itself as a reference, which
 only `--data-pointers` makes.
 
+Remeasured 2026-12-07 (branch `abi-missing` merged with master 57b9fda692, and a build of
+master 57b9fda692 to compare; reference: mercs2 35a7de4's `config/abi_callers.csv`,
+`register_abi.csv` and `securom_functions.csv`, of 2026-11-18; the x86.sla built from this
+repo; outputs and the script in `rust/target/abi-2026-12-07/`): same 56,103, differ 123, Java
+only 149, ghidra-rs only 765, for both binaries; no status row differs between them. Of the
+ledger's missing site rows, 36 are still missing (`data-pointer-missed` 18,
+`missed-code-undecoded` 14, `missed-ref-securom-section` 4) and nine are the same as Java's
+now (the six of 2026-12-04 below, and 0x672e30 at 0xbcd260, 0x5ffb10 at 0x4cd401, 0x5ffe90 at
+0x4cd3e5). The drop from 39 to 36 comes from master's commits since e4222f9bf3, not from this
+branch. The branch's only effect on the output is two lines of contract 0x84af20 (sites
+0x416dd0 and 0x6aef80, `unknown` on both sides), now byte-equal to Java's: they name the
+vftable slot (`DATA reference from 00b572e8`, `00b5869c`) and EDX alone, where master
+57b9fda692 writes "no references" and ECX and EDX. (Superseded: remeasured 2026-12-04, branch
+`abi-missing`, master e4222f9bf3, the same reference files of 2026-11-18 14:43, the x86.sla
+built from this repo: same 56,101, differ 124, Java only 150, ghidra-rs only 782; of the
+ledger's missing site rows, 39 still missing (`missed-code-undecoded` 16, `data-pointer-missed`
+19, `missed-ref-securom-section` 4) and six the same as Java's (0x60dbc0 at 0xbbc0bc, 0x640d00
+at 0xbc2d1c, 0x6e65a0 at 0xbd1310, 0x70b680 at 0xbd200c, 0x70b710 at 0xbd2014, 0x627bf0 at
+0x24f8bba; the ledger still lists them as of 2026-11-20).) The RTTI analyzer's vftable
+pointers are references now (`Analysis::vf_tables`, `vf_slots`: CreateVfTableBackgroundCmd
+with RttiUtil.getVfTableCount, over the vftables `scripts::vftables` finds; not the meta
+pointer or the terminator, and not in `--facts` or the store). On mercs2 this changes no
+status row of the shadow diff: the `data-pointer-missed` slots (19 on 2026-12-04, 18 on
+2026-12-07) are not found that way. They are holes of one to three words
+inside runs of code pointers whose other words ghidra-rs has as sites (0xbcd238 between
+0xbcd22c and 0xbcd23c; 0xbab638 and 0xbab63c; 0xbcc56c to 0xbcc574; 0xbb0424 and 0xbb0428),
+and no CompleteObjectLocator pointer stands before them. Which Java analyzer makes those words
+pointers is not established (not examined: the references Create Address Tables sees when it
+runs in Java's order, against all of them here).
+
+The 19 `data-pointer-missed` sites traced (2026-12-04, master e4222f9bf3, branch
+`abi-missing2`; no code change). The shadow diff of that master: same 56,101, differ 124, Java
+only 150, ghidra-rs only 782; 39 site rows of the ledger are still missing (19 + 16 + 4), and
+six more are stale and marked so in the ledger (0x60dbc0 at 0xbbc0bc, 0x640d00 at 0xbc2d1c,
+0x6e65a0 at 0xbd1310, 0x70b680 at 0xbd200c, 0x70b710 at 0xbd2014, 0x627bf0 at 0x24f8bba:
+ghidra-rs has them as Java). What ends the table at each of the 19, read from a dump of the
+references `address_tables` goes by on its first pass:
+
+- every slot lies in a run of 2 to 4 address words between two reference destinations, both
+  made by instructions (each vtable's start, set by a constructor or destructor); the ledger
+  names the run and the instructions per row. E.g. 0xbcd238: 0xbcd22c..0xbcd238 between the
+  references to 0xbcd22c (from 0x6718db) and to 0xbcd23c (from 0x671be8 and 0xb03580). In two
+  of them the run ends at a word that is no address (a zero at 0xbb1334, a string at 0xbb1464);
+- `table_entry` does there what `AddressTable.getEntry` does: a word after the second that has
+  a reference ends the run (`count > 1 && getReferenceCountTo(currentAddr) > 0`), the table is
+  cut at the next reference destination after its top (`getReferenceDestinationIterator`), and
+  fewer than `minimumTableSize` (5) entries are no table. `OperandReferenceAnalyzer.
+  getAddressTable` at the referenced first word finds the same run, below 5 too. The first
+  word of each run is a site here (an instruction references it); the others are the holes;
+- Java has the pointers, so by the same code it made its table when one of the two references
+  was not there yet: the code that holds it was disassembled later. Java's analysis goes in
+  steps (`AddressTableAnalyzer.added` makes one table per task at 899 and queues the rest
+  again, `processAddressTable` queues its entries for disassembly; `OperandReferenceAnalyzer`
+  at 600 asks `getAddressTable` with the references of the code decoded so far). Here
+  `--functions-from` seeds every function of Java's list at once, so `disassemble` sees every
+  reference before its first table. E.g. 0x671be8 lies in 0x671be0, which Java's
+  `abi_callers.csv` shows referenced from data only (0xbcd21c, 0xbcd23c): the vtable names the
+  function whose reference would cut it. Which of the two references Java lacked is not known
+  for 17 of the 19 (no log of Java's order); for 0xbb1330 and 0xbb1458 it is the first (to
+  0xbb1324 from 0x4cf282, to 0xbb1454 from 0x4f2b1d), since the run cannot go on after them;
+- not ported: it needs Java's order of discovery, which a run from Java's function list does
+  not have (see `../DESIGN.md`, Open). RTTI vftables were ruled out before (branch
+  `abi-missing`: no CompleteObjectLocator before these runs). The 16 `missed-code-undecoded`
+  and 4 `missed-ref-securom-section` sites were not looked at.
+
+2026-12-07 (master 57b9fda692 with `abi-missing`, "Remeasured 2026-12-07" above): 36 site
+rows still missing, 18 of them `data-pointer-missed`; master's commits since e4222f9bf3 found
+one of the 19 traced slots (0x672e30 at 0xbcd260) and two of the 16 `missed-code-undecoded`
+sites (0x5ffb10 at 0x4cd401, 0x5ffe90 at 0x4cd3e5).
+
 Every `violation` site of the reference is written with that status: the eight missing
 before the coverage changes (0x4793ff, 0x47940e, 0x479440, 0x479445, 0x479450, 0x47945b,
 0x479466 through the folded pointer at 0x553224, and 0x6fd52b through the address table at
