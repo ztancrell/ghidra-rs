@@ -1046,7 +1046,7 @@ impl Replacement {
         if arch.sleigh.big_endian {
             return err("subflow: renormalizeJoinAddress on a big-endian target is not ported");
         }
-        let Some(pieces) = usize::try_from(join).ok().and_then(|i| fd.joins.get(i)).cloned() else {
+        let Some(pieces) = usize::try_from(join).ok().and_then(|i| fd.joins.get(i)).map(|j| j.pieces.clone()) else {
             return err("subflow: join address not covered by a join record");
         };
         // JoinRecord::getEquivalentAddress: the piece holding byte `off` (from the least
