@@ -732,17 +732,30 @@ byte for byte the same. The `data-pointer-missed` rows (data sites in vtables no
 references, e.g. 0xbcd238) are still missing: they need the slot itself as a reference, which
 only `--data-pointers` makes.
 
-Remeasured 2026-12-04 (branch `abi-missing`, master e4222f9bf3, the same reference files of
-2026-11-18 14:43, the x86.sla built from this repo): same 56,101, differ 124, Java only 150,
-ghidra-rs only 782. Of the ledger's missing site rows, 39 are still missing
-(`missed-code-undecoded` 16, `data-pointer-missed` 19, `missed-ref-securom-section` 4); six
-are the same as Java's now (0x60dbc0 at 0xbbc0bc, 0x640d00 at 0xbc2d1c, 0x6e65a0 at 0xbd1310,
-0x70b680 at 0xbd200c, 0x70b710 at 0xbd2014, 0x627bf0 at 0x24f8bba; the ledger still lists them
-as of 2026-11-20). The RTTI analyzer's vftable pointers are references now
-(`Analysis::vf_tables`, `vf_slots`: CreateVfTableBackgroundCmd with RttiUtil.getVfTableCount,
-over the vftables `scripts::vftables` finds; not the meta pointer or the terminator, and not
-in `--facts` or the store). On mercs2 this changes no row of the shadow diff: the 19
-`data-pointer-missed` slots are not found that way. They are holes of one to three words
+Remeasured 2026-12-07 (branch `abi-missing` merged with master 57b9fda692, and a build of
+master 57b9fda692 to compare; reference: mercs2 35a7de4's `config/abi_callers.csv`,
+`register_abi.csv` and `securom_functions.csv`, of 2026-11-18; the x86.sla built from this
+repo; outputs and the script in `rust/target/abi-2026-12-07/`): same 56,103, differ 123, Java
+only 149, ghidra-rs only 765, for both binaries; no status row differs between them. Of the
+ledger's missing site rows, 36 are still missing (`data-pointer-missed` 18,
+`missed-code-undecoded` 14, `missed-ref-securom-section` 4) and nine are the same as Java's
+now (the six of 2026-12-04 below, and 0x672e30 at 0xbcd260, 0x5ffb10 at 0x4cd401, 0x5ffe90 at
+0x4cd3e5). The drop from 39 to 36 comes from master's commits since e4222f9bf3, not from this
+branch. The branch's only effect on the output is two lines of contract 0x84af20 (sites
+0x416dd0 and 0x6aef80, `unknown` on both sides), now byte-equal to Java's: they name the
+vftable slot (`DATA reference from 00b572e8`, `00b5869c`) and EDX alone, where master
+57b9fda692 writes "no references" and ECX and EDX. (Superseded: remeasured 2026-12-04, branch
+`abi-missing`, master e4222f9bf3, the same reference files of 2026-11-18 14:43, the x86.sla
+built from this repo: same 56,101, differ 124, Java only 150, ghidra-rs only 782; of the
+ledger's missing site rows, 39 still missing (`missed-code-undecoded` 16, `data-pointer-missed`
+19, `missed-ref-securom-section` 4) and six the same as Java's (0x60dbc0 at 0xbbc0bc, 0x640d00
+at 0xbc2d1c, 0x6e65a0 at 0xbd1310, 0x70b680 at 0xbd200c, 0x70b710 at 0xbd2014, 0x627bf0 at
+0x24f8bba; the ledger still lists them as of 2026-11-20).) The RTTI analyzer's vftable
+pointers are references now (`Analysis::vf_tables`, `vf_slots`: CreateVfTableBackgroundCmd
+with RttiUtil.getVfTableCount, over the vftables `scripts::vftables` finds; not the meta
+pointer or the terminator, and not in `--facts` or the store). On mercs2 this changes no
+status row of the shadow diff: the `data-pointer-missed` slots (19 on 2026-12-04, 18 on
+2026-12-07) are not found that way. They are holes of one to three words
 inside runs of code pointers whose other words ghidra-rs has as sites (0xbcd238 between
 0xbcd22c and 0xbcd23c; 0xbab638 and 0xbab63c; 0xbcc56c to 0xbcc574; 0xbb0424 and 0xbb0428),
 and no CompleteObjectLocator pointer stands before them. Which Java analyzer makes those words
