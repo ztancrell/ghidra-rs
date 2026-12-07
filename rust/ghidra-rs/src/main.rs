@@ -28,7 +28,8 @@ const USAGE: &str = "usage: ghidra-rs disasm <binary|psp-prx> [--func <symbol>|-
        ghidra-rs prx-xml <psp-prx> <out.xml>        (the same image as a `<binaryimage>` file, which `decomp_dbg` and `ghidra-rs decompile` load: the input of tools/mips-decomp.sh)
        ghidra-rs gdt-protos <archive.gdt> <out>     (the prototype file of tools/ghidra-protos.sh, from the archive)
        ghidra-rs dwarf <elf> <out>                  (the DWARF import's data types and signatures, as tools/ghidra/DumpDwarf.java)
-       ghidra-rs decompile -i <script>
+       ghidra-rs decompile -i <script> [--store <file> [--new-store]]
+       ghidra-rs mcp                (an MCP server on stdio: open, functions, decompile, disasm, xrefs, rename, retype, comment; docs/mcp.md)
        ghidra-rs datatest [--ref <decomp_dbg>] <test.xml|dir>...
        ghidra-rs gnu-demangle <names.txt>   (one name per line; the line demangler_gnu_v2_41 prints for each)
        ghidra-rs gnu-parse <tsv>     (mangled<TAB>native demangler text per line; the line format of tools/ghidra/GnuParseDump.java)";
@@ -83,12 +84,23 @@ fn run() -> Result<(), String> {
         );
         return std::fs::write(&args[2], text).map_err(|e| format!("{}: {e}", args[2]));
     }
-    if args.len() == 3 && args[0] == "decompile" && args[1] == "-i" {
+    if args.len() >= 3 && args[0] == "decompile" && args[1] == "-i" {
+        let mut console = match &args[3..] {
+            [] => ghidra_rs::console::Console::default(),
+            [s, f] if s == "--store" => ghidra_rs::console::Console::with_store(f.clone(), false),
+            [s, f, n] if s == "--store" && n == "--new-store" => {
+                ghidra_rs::console::Console::with_store(f.clone(), true)
+            }
+            _ => return Err(USAGE.into()),
+        };
         let stdout = std::io::stdout();
         let mut out = std::io::BufWriter::new(stdout.lock());
-        let r = ghidra_rs::console::Console::default().run_file(&args[2], &mut out);
+        let r = console.run_file(&args[2], &mut out);
         out.flush().map_err(|e| e.to_string())?;
         return r.map(|_| ());
+    }
+    if args.len() == 1 && args[0] == "mcp" {
+        return ghidra_rs::mcp::serve(std::io::stdin().lock(), &mut std::io::stdout().lock());
     }
     if args.len() == 2 && args[0] == "gnu-demangle" {
         return gnu_demangle(&args[1]);
@@ -126,6 +138,7 @@ fn run() -> Result<(), String> {
     let file = object::File::parse(&*data).map_err(|e| format!("{path}: {e}"))?;
     let own_sla = std::env::var_os("GHIDRA_RS_SLA").is_some() || args.iter().any(|a| a == "--sla");
     let mips = file.architecture() == Architecture::Mips;
+    let aarch64 = file.architecture() == Architecture::Aarch64;
     match file.architecture() {
         Architecture::X86_64 => {}
         Architecture::I386 if !own_sla => sla = Sleigh::sla_path("x86"),
@@ -136,7 +149,14 @@ fn run() -> Result<(), String> {
         }
         Architecture::Mips if file.is_little_endian() && !own_sla => sla = Sleigh::mips32le_sla_path(),
         Architecture::Mips if file.is_little_endian() => {}
-        a => return Err(format!("{path}: only x86, x86-64 and little-endian MIPS32 are supported (found {a:?})")),
+        // AARCH64:LE:64:v8A of AARCH64.ldefs; its processor spec is `AARCH64.pspec`, which `load` finds
+        Architecture::Aarch64 if file.is_little_endian() && !own_sla => sla = Sleigh::aarch64_sla_path(),
+        Architecture::Aarch64 if file.is_little_endian() => {}
+        a => {
+            return Err(format!(
+                "{path}: only x86, x86-64, little-endian MIPS32 and little-endian AArch64 are supported (found {a:?})"
+            ))
+        }
     }
     // a PSP PRX is loaded at `psp::DEFAULT_BASE` with its relocations applied
     let prx = match ghidra_rs::psp::is_prx(&data) {
@@ -199,8 +219,9 @@ fn run() -> Result<(), String> {
         true => Sleigh::load_with_pspec(&sla, Some(&sla.with_file_name("mips32.pspec")))?,
         false => Sleigh::load(&sla)?,
     };
-    // a word that does not decode is skipped whole on MIPS32 and Allegrex (fixed 4-byte instructions)
-    let bad_step = if mips { 4 } else { 1 };
+    // a word that does not decode is skipped whole on MIPS32, Allegrex and AArch64 (fixed 4-byte
+    // instructions)
+    let bad_step = if mips || aarch64 { 4 } else { 1 };
     // the names of a PRX's import stubs and exported functions: a `<name>:` line at the address
     // and `  ; <name>` after a `j` or `jal` to it (no other file gets names in `disasm`)
     let names = prx.as_ref().and_then(|p| p.module.as_ref().ok()).map(|m| m.names()).unwrap_or_default();
@@ -716,11 +737,8 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
     let t = std::time::Instant::now();
     // --facts: the functions discovery finds without the seeds are the ones Ghidra's
     // auto-analysis worked on; a seeded one stands for a function a script made afterwards
-    let plain = match &facts {
-        Some(_) if !seeds.is_empty() => {
-            let a = analysis::Analysis::run(&img, &sl, &[], false)?;
-            Some((a.funcs, a.callee_purges))
-        }
+    let mut plain = match &facts {
+        Some(_) if !seeds.is_empty() => Some(analysis::Analysis::run(&img, &sl, &[], false)?),
         _ => None,
     };
     // a store made on another binary or seed set fails before any analysis
@@ -772,15 +790,10 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
     let create = |p: &str| std::fs::File::create(p).map(std::io::BufWriter::new).map_err(|e| format!("{p}: {e}"));
     if functions.is_some() || prelude.is_some() || facts.is_some() {
         let t = std::time::Instant::now();
-        // the databases are x86:LE:32's; Function ID on x86-64 is not ported (warned)
-        let no_fid = img.elf64 || img.mips;
-        let files = if no_fid { Vec::new() } else { ghidra_rs::fid::default_files() };
-        let dbs = files.iter().map(|f| ghidra_rs::fid::FidDb::open(f)).collect::<Result<Vec<_>, _>>()?;
-        let fid = if no_fid { Default::default() } else { ghidra_rs::fid::apply(&img, &an, &sl, &dbs)? };
+        let (fid, dbs) = ghidra_rs::fid::apply_default(&img, &an, &sl)?;
         eprintln!(
-            "function id: {} functions named from {} databases in {:.1}s",
+            "function id: {} functions named from {dbs} databases in {:.1}s",
             fid.len(),
-            dbs.len(),
             t.elapsed().as_secs_f64()
         );
         if let Some(p) = functions {
@@ -817,7 +830,7 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
             let strings =
                 ghidra_rs::strings::Model::parse(&model).map_err(|e| format!("{}: {e}", model_path.display()))?;
             // the purges of auto-analysis: of the run without seeds, where seeds were given
-            let callee_purges = plain.as_ref().map_or_else(|| an.callee_purges.clone(), |p| p.1.clone());
+            let callee_purges = plain.as_ref().map_or_else(|| an.callee_purges.clone(), |p| p.callee_purges.clone());
             let mut w = create(&p)?;
             // ELF: the function names of the archive Java's Apply Data Archives analyzer applies
             // (DataTypeArchiveUtility.getArchiveList: `generic_clib_64`), from the Ghidra tree
@@ -840,10 +853,10 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
             } else {
                 None
             };
-            let inputs = ghidra_rs::factsout::Inputs {
+            let base = ghidra_rs::factsout::Inputs {
                 fid: &fid,
                 protos: archive.as_ref().map(|a| &a.1).or(protos.as_ref()),
-                analyzed: plain.as_ref().map(|p| &p.0),
+                analyzed: None,
                 purges: &callee_purges,
                 cspec: &cspec,
                 strings: Some(&strings),
@@ -853,6 +866,15 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
                 eh_sites: eh_sites.as_ref().ok().map(|v| &v[..]),
                 dwarf_pre: &dwarf_pre,
             };
+            // with seeds, the Stack analyzer ran on the analysis without them: its walk there goes
+            // by that analysis's call purges and call fixups (both stay swapped in)
+            if let Some(pl) = plain.as_mut() {
+                let purges = ghidra_rs::factsout::call_purges(&img, pl, &base);
+                let fixups = ghidra_rs::factsout::call_fixups(&img, pl, &sl, &base).map_err(|e| format!("{p}: {e}"))?;
+                pl.swap_call_purges(purges);
+                pl.swap_call_fixups(fixups);
+            }
+            let inputs = ghidra_rs::factsout::Inputs { analyzed: plain.as_ref(), ..base };
             // the stack analysis goes by the purges Ghidra has at a call site
             let purges = ghidra_rs::factsout::call_purges(&img, &an, &inputs);
             // and runs the call fixups the Call-Fixup Installer set

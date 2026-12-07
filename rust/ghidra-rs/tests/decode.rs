@@ -64,6 +64,32 @@ fn decode_mips32le_delay_slot() {
     assert_eq!(format!("{} {}", ins.mnemonic, ins.body), "addiu a0, a0, -0x6768");
 }
 
+// The frame push of Debian's arm64 `ls` (coreutils 9.7-3; bytes copied in), with AARCH64.sla
+// and the context defaults of AARCH64.pspec. Text and p-code are what sleigh_ref prints for the
+// same bytes.
+#[test]
+fn decode_aarch64() {
+    let path = Sleigh::aarch64_sla_path();
+    assert!(path.exists(), "{} is missing: run rust/build-sla.sh first", path.display());
+    let sl = Sleigh::load(&path).unwrap();
+    let mut p = sl.new_parse();
+    let ins = sl.disasm(&mut p, 0x4484, &[0xfd, 0x7b, 0xbf, 0xa9]).unwrap();
+    assert_eq!((ins.len, p.fall), (4, 4));
+    assert_eq!(format!("{} {}", ins.mnemonic, ins.body), "stp x29, x30, [sp, #-0x10]!");
+    let ops: Vec<String> = sl.pcode(&p).unwrap().iter().map(|o| sl.fmt_op(o)).collect();
+    assert_eq!(
+        ops,
+        [
+            "unique[0x74200]:8 = COPY x29",
+            "unique[0x74300]:8 = COPY x30",
+            "sp = INT_ADD sp, 0xfffffffffffffff0:8",
+            "STORE ram, sp, unique[0x74200]:8",
+            "unique[0x74400]:8 = INT_ADD sp, 0x8:8",
+            "STORE ram, unique[0x74400]:8, unique[0x74300]:8"
+        ]
+    );
+}
+
 // Two words of SOCOM FTB's BOOT.BIN that only the PSP's Allegrex has, with allegrex.sla
 // (ghidra-allegrex's spec): a VFPU dot product, which stock MIPS32 decodes as `daddiu`, and the
 // integer `max`, stock `dadd`. Text and p-code are what sleigh_ref prints for the same bytes.

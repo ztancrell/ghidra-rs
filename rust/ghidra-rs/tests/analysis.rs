@@ -85,12 +85,76 @@ fn code_constants_x86_32() {
         }],
         ..Image::default()
     };
-    let mut an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+    // the queue's Reference task disassembles both targets and makes no function there
+    let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
     assert!(an.insns[&0x401000].code_imms.is_empty());
-    assert!(!an.insns.contains_key(&0x401010) && !an.insns.contains_key(&0x401020));
-    an.disassemble(&img, &sl, &[], true);
     assert!(an.insns.contains_key(&0x401010) && an.insns.contains_key(&0x401020));
+    assert!(!an.funcs.contains(&0x401010) && !an.funcs.contains(&0x401020));
     assert_eq!(an.bodies[&0x401000].len(), 4);
+}
+
+// PseudoDisassembler lets four instructions in a row be one repeated byte, not five: the data
+// after a SecuROM stub (`PUSH data; ...; RET`, then zeros up to the next stub) is not
+// disassembled from the stub's constant.
+#[test]
+fn repeated_byte_run_is_no_subroutine_x86_32() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let mut text = vec![
+        0x68, 0x10, 0x10, 0x40, 0x00, // 401000 PUSH 0x401010
+        0x68, 0x30, 0x10, 0x40, 0x00, // 401005 PUSH 0x401030
+        0xc3, // 40100a RET
+    ];
+    for (at, zeros) in [(0x10, 4), (0x30, 5)] {
+        text.resize(at, 0xcc);
+        text.extend([0x33, 0xc0]); // XOR EAX,EAX
+        text.extend(vec![0; 2 * zeros]); // ADD byte ptr [EAX],AL, `zeros` times
+        text.push(0xc3); // RET
+    }
+    text.resize(0x50, 0xcc);
+    let img = Image {
+        sections: vec![Section {
+            name: ".text".into(),
+            exec: true,
+            readonly: true,
+            zero_tail: 0,
+            addr: 0x401000,
+            data: text,
+        }],
+        ..Image::default()
+    };
+    let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+    assert!(an.insns.contains_key(&0x401010));
+    assert!(!an.insns.contains_key(&0x401030));
+}
+
+// Create Address Tables in the queue: a table of name and function pairs (a `luaL_Reg` array)
+// no instruction refers to becomes pointers, the code one points to is disassembled without
+// making a function there, and the call in that code makes its function (Subroutine
+// References).
+#[test]
+fn address_table_of_pairs_reaches_its_code_x86_32() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let mut text = vec![0xc3]; // 401000 RET
+    text.resize(0x10, 0xcc);
+    text.extend([0xe8, 0x1b, 0x00, 0x00, 0x00, 0xc3]); // 401010 CALL 0x401030; RET
+    text.resize(0x30, 0xcc);
+    text.extend([0x33, 0xc0, 0xc3]); // 401030 XOR EAX,EAX; RET
+    text.resize(0x40, 0xcc);
+    // 402000: { "ab", 0x401010 }, { "cd", 0x401010 }, then the names
+    let mut data: Vec<u8> = [0x402040u32, 0x401010, 0x402044, 0x401010].iter().flat_map(|v| v.to_le_bytes()).collect();
+    data.resize(0x40, 0);
+    data.extend(b"ab\0\0cd\0\0");
+    let img = Image {
+        sections: vec![
+            Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: text },
+            Section { name: ".rdata".into(), exec: false, readonly: true, zero_tail: 0, addr: 0x402000, data },
+        ],
+        ..Image::default()
+    };
+    let an = Analysis::run(&img, &sl, &[0x401000], false).unwrap();
+    assert_eq!(an.table_slots.get(&0x402004), Some(&0x401010));
+    assert!(an.insns.contains_key(&0x401010));
+    assert!(an.funcs.contains(&0x401030) && !an.funcs.contains(&0x401010));
 }
 
 // SecuROM hides a code address as two dwords XORed together (`MOV EDI,[a]; XOR EDI,[b];
@@ -117,10 +181,9 @@ fn xor_folded_code_pointer_x86_32() {
         ],
         ..Image::default()
     };
-    let mut an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+    // (inside the queue: the Reference task)
+    let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
     assert_eq!(an.insns[&0x40100c].code_imms, [0x401020]);
-    assert!(!an.insns.contains_key(&0x401020));
-    an.disassemble(&img, &sl, &[], true);
     assert!(an.insns.contains_key(&0x401020) && an.insns.contains_key(&0x401022));
 }
 
@@ -228,9 +291,8 @@ fn pointer_in_referenced_data_x86_32() {
         ],
         ..Image::default()
     };
-    let mut an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
-    assert!(!an.insns.contains_key(&0x401020));
-    an.disassemble(&img, &sl, &[], true);
+    // (inside the queue: the Reference task)
+    let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
     assert!(an.insns.contains_key(&0x401020) && an.insns.contains_key(&0x401022));
 }
 
@@ -291,6 +353,35 @@ fn address_table_in_executable_data_x86_32() {
     assert_eq!(an.table_slots.get(&0x402000), Some(&0x402004));
     assert_eq!(an.table_slots.get(&0x402008), Some(&0x402000));
     assert!(an.insns.range(0x402000..0x402030).next().is_none());
+}
+
+// A pointer of an address table whose own bytes decode as code (`58 c3`: POP EAX; RET), and
+// pointers to it: the slot is defined data, so the second pass (`disassemble` after `run`)
+// leaves it data (OperandReferenceAnalyzer: only undefined data is disassembled).
+#[test]
+fn table_slot_that_decodes_as_code_stays_data_x86_32() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let mut text = vec![0x68, 0x50, 0xc3, 0x40, 0x00, 0xc3]; // 401000 PUSH 0x40c350; RET
+    text.resize(0x20, 0xcc);
+    let mut data = vec![0; 0x350];
+    // 40c350: a table; its pointer at 40c358 holds 0x41c358, bytes 58 c3 41 00, and the others
+    // point at that pointer
+    for w in [0x40c358u32, 0x40c358, 0x41c358, 0x40c358] {
+        data.extend(w.to_le_bytes());
+    }
+    data.resize(0x10400, 0);
+    let img = Image {
+        sections: vec![
+            Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: text },
+            Section { name: "Sdata".into(), exec: true, readonly: false, zero_tail: 0, addr: 0x40c000, data },
+        ],
+        ..Image::default()
+    };
+    let mut an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+    assert_eq!(an.table_slots.get(&0x40c35c), Some(&0x40c358));
+    an.disassemble(&img, &sl, &[], true);
+    assert_eq!(an.table_slots.get(&0x40c358), Some(&0x41c358));
+    assert!(an.insns.range(0x40c000..0x40c380).next().is_none());
 }
 
 // MIPS (Allegrex) discovery on a hand-made image: a `jal` with its delay slot makes its target

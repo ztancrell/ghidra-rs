@@ -95,6 +95,17 @@ pub struct Console {
     /// functions `load function` or `load addr` selected: the C++ follows the flow there
     /// (`IfaceDecompData::followFlow`), so a flow override given later does not reach it
     flowed: std::collections::HashSet<u32>,
+    /// `--store <file>` and whether `--new-store` makes it
+    store_path: Option<(String, bool)>,
+    /// the project store, read (or made) at `load file`: its function names, variable
+    /// names and comments reach every decompile; `rename` and `comment` edit it
+    store: Option<crate::store::Store>,
+    /// no `--store`, but `load file` makes a store kept in memory (the MCP server without a
+    /// store file): the edit commands work and nothing is written
+    memory_store: bool,
+    /// `map address s0x<offset> <type> <name>`, by function entry: the locked stack locals the
+    /// C++ keeps in the function's scope
+    locals: std::collections::HashMap<u32, Vec<(u32, String)>>,
 }
 
 /// The language `load file` gives a program, as `BfdArchitecture::resolveArchitecture`
@@ -153,6 +164,62 @@ fn binaryimage(text: &str) -> Result<Image, String> {
 }
 
 impl Console {
+    /// The program `load file` loaded (the MCP server reads its image and SLEIGH).
+    pub(crate) fn arch(&self) -> Option<&Arch> {
+        self.arch.as_ref()
+    }
+
+    /// A console whose `load file` reads the project store at `path` (or, with `new`, makes it
+    /// there: an existing file is then an error, as a missing one is without `new`).
+    pub fn with_store(path: String, new: bool) -> Console {
+        Console { store_path: Some((path, new)), ..Console::default() }
+    }
+
+    /// A console whose `load file` makes a project store that is never written: the edits last
+    /// as long as the console.
+    pub fn with_memory_store() -> Console {
+        Console { memory_store: true, ..Console::default() }
+    }
+
+    /// Write the store to its file; a store kept in memory has none.
+    fn save_store(&self) -> Result<(), String> {
+        match (&self.store_path, &self.store) {
+            (Some((path, _)), Some(store)) => store.save(path),
+            _ => Ok(()),
+        }
+    }
+
+    /// The project store and the program's record of the function at `a` (its name and its
+    /// prototype, which a decompile locks from the store), for `restore` to put back.
+    pub(crate) fn snapshot(&self, a: u32) -> (Option<crate::store::Store>, Option<crate::decomp::Function>) {
+        let func = self.arch.as_ref().and_then(|arch| arch.functions.get(&u64::from(a)).cloned());
+        (self.store.clone(), func)
+    }
+
+    /// Undo edits: what `snapshot` took of the function at `a` is the state again, and the store
+    /// is written to the store file.
+    pub(crate) fn restore(
+        &mut self,
+        a: u32,
+        (store, func): (Option<crate::store::Store>, Option<crate::decomp::Function>),
+    ) -> Result<(), String> {
+        self.store = store;
+        if let (Some(arch), Some(func)) = (self.arch.as_mut(), func) {
+            if let Some((at, n)) = &mut self.function {
+                if *at == a {
+                    n.clone_from(&func.name);
+                }
+            }
+            arch.functions.insert(u64::from(a), func);
+        }
+        self.save_store()
+    }
+
+    /// The name the store gives the function at `a`.
+    fn stored_name(&self, a: u32) -> Option<String> {
+        self.store.as_ref().and_then(|s| s.names.get(&a).cloned())
+    }
+
     /// Run (or resume) the actions on the current function and print where they stopped, as
     /// `IfcDecompile`/`IfcContinue` do. `set` is the outcome of setting the breakpoint. An error
     /// is reported and drops the function, and the script goes on (`abortFunction`).
@@ -166,7 +233,16 @@ impl Console {
         });
         match res {
             Ok(Outcome::Break(path)) => writeln!(out, "Break at {path}").map_err(io)?,
-            Ok(Outcome::Complete) => writeln!(out, "Decompilation complete").map_err(io)?,
+            Ok(Outcome::Complete) => {
+                writeln!(out, "Decompilation complete").map_err(io)?;
+                // the store's variable names (`rename`), on the names the decompiler gave
+                let entry = u32::try_from(fd.entry).ok();
+                for ((_, from), to) in self.store.iter().flat_map(|s| &s.vars).filter(|((f, _), _)| Some(*f) == entry) {
+                    if !crate::decomp::rename_variable(fd, from, to).map_err(|e| e.to_string())? {
+                        writeln!(out, "store: no variable {from} to rename to {to}").map_err(io)?;
+                    }
+                }
+            }
             Err(e) => {
                 writeln!(out, "Low-level ERROR: {e}\nUnable to proceed with function: {name}").map_err(io)?;
                 self.fd = None;
@@ -224,6 +300,28 @@ impl Console {
                     Image::from_pe(&data)
                 };
                 let image = image.map_err(|e| format!("{path}: {e}"))?;
+                if let Some((p, new)) = &self.store_path {
+                    // the console's own store names no seed set: the analysis without seeds
+                    let basis = crate::store::Basis::new(&data, &[], false);
+                    let store = match (std::path::Path::new(p).exists(), *new) {
+                        (true, false) => crate::store::Store::load(p)?,
+                        (false, true) => {
+                            let s = crate::store::Store::new(basis);
+                            s.save(p)?;
+                            s
+                        }
+                        (true, true) => {
+                            return Err(format!("{p}: exists; --new-store makes a store only where none is"))
+                        }
+                        (false, false) => return Err(format!("{p}: no such store (--new-store makes one)")),
+                    };
+                    if store.basis.binary != basis.binary {
+                        return Err(format!("{p}: the store was made on another binary than {path}"));
+                    }
+                    self.store = Some(store);
+                } else if self.memory_store {
+                    self.store = Some(crate::store::Store::new(crate::store::Basis::new(&data, &[], false)));
+                }
                 let (sleigh, cspec, desc) = language(&image)?;
                 self.arch = Some(Arch::new(sleigh, image, &cspec).map_err(|e| e.to_string())?);
                 writeln!(out, "{path} successfully loaded: {desc}").map_err(io)?;
@@ -243,9 +341,9 @@ impl Console {
                 // with facts, the function has the name the listing gives it
                 let listed =
                     self.arch.as_ref().filter(|_| self.facts).and_then(|arch| arch.function_name(u64::from(a)));
-                let name = rest
-                    .get(1)
-                    .map(|n| n.to_string())
+                let name = self
+                    .stored_name(a)
+                    .or(rest.get(1).map(|n| n.to_string()))
                     .or(listed.map(String::from))
                     .unwrap_or_else(|| format!("func_0x{a:08x}"));
                 writeln!(out, "Function {name}: 0x{a:08x}").map_err(io)?;
@@ -260,14 +358,17 @@ impl Console {
             }
             // `map function <addr> [<name>] [nocode]`: remembered for `load function`
             ["map", "function", a, rest @ ..] => {
-                let arch = self.arch.as_mut().ok_or("map function: no program loaded")?;
                 let a = addr(Some(a))?;
-                let name = rest
+                let given = rest
                     .first()
                     .filter(|n| **n != "nocode")
                     .map_or_else(|| format!("func_0x{a:08x}"), |n| n.to_string());
+                // a name in the store wins; `load function` still finds the given one
+                let name = self.stored_name(a).unwrap_or_else(|| given.clone());
+                let arch = self.arch.as_mut().ok_or("map function: no program loaded")?;
                 arch.add_function(u64::from(a), name.clone());
                 // a name mapped twice finds the first (`findFirstByName`: the lowest dedup number)
+                self.functions.entry(given).or_insert(a);
                 self.functions.entry(name.clone()).or_insert(a);
                 if rest.contains(&"nocode") {
                     self.nocode.insert(a);
@@ -277,9 +378,10 @@ impl Console {
             }
             ["load", "function", name] if self.arch.is_some() => {
                 let a = *self.functions.get(*name).ok_or(format!("Unknown function name: {name}"))?;
+                let name = self.stored_name(a).unwrap_or_else(|| name.to_string());
                 writeln!(out, "Function {name}: 0x{a:08x}").map_err(io)?;
                 self.flowed.insert(a);
-                self.function = Some((a, name.to_string()));
+                self.function = Some((a, name));
             }
             ["break", "start", action] if self.arch.is_some() => self.break_start = Some(action.to_string()),
             // `map externalref <slot> <refaddr> [<name>]`: the slot's symbol (read-only lookups skip it)
@@ -409,9 +511,27 @@ impl Console {
                     Some(b) => actions.set_break_start(b),
                     None => Ok(()),
                 };
+                // the store's prototypes (`retype` of a parameter) lock their functions, and its
+                // locals (`retype` of a local) join those of `map address`
+                let mut locked_locals = Vec::new();
+                if let Some(arch) = &mut self.arch {
+                    for (&f, decl) in self.store.iter().flat_map(|s| &s.protos) {
+                        if arch.functions.contains_key(&u64::from(f)) {
+                            crate::decomp::lock_function(arch, u64::from(f), decl)
+                                .map_err(|e| format!("store: proto 0x{f:08x}: {e}"))?;
+                        }
+                    }
+                    let stored = self.store.iter().flat_map(|s| &s.locals);
+                    let stored = stored.filter(|((f, _), _)| f == a).map(|((_, off), d)| (*off, d.clone()));
+                    for (off, decl) in self.locals.get(a).cloned().unwrap_or_default().into_iter().chain(stored) {
+                        let local = crate::decomp::locked_local(arch, u64::from(off), &decl);
+                        locked_locals.push(local.map_err(|e| e.to_string())?);
+                    }
+                }
                 self.fd = Some(Funcdata::new(u64::from(*a)));
                 if let (Some(fd), Some(arch)) = (&mut self.fd, &self.arch) {
                     fd.types = arch.types.clone();
+                    fd.locked_locals = locked_locals;
                     fd.call_returns = self.call_returns.get(a).cloned().unwrap_or_default();
                     // the function symbol's prototype (`Funcdata::funcp`), locked by `parse line`
                     if let Some(p) = arch.function_proto(u64::from(*a)) {
@@ -423,6 +543,12 @@ impl Console {
                     (Some(fd), Some(arch)) => set.and_then(|()| arch.start_function(fd)),
                     _ => set,
                 };
+                // the store's comments join the listing's (`print C` places those of the function)
+                if let (Some(fd), Some(s)) = (&mut self.fd, &self.store) {
+                    for (&c, text) in &s.comments {
+                        crate::decomp::add_comment(fd, u64::from(c), text);
+                    }
+                }
                 self.actions = set.is_ok().then_some(actions);
                 self.run_actions(set, out)?;
             }
@@ -480,6 +606,88 @@ impl Console {
                 };
                 let name = self.function.as_ref().map_or("", |f| f.1.as_str());
                 write!(out, "{}", crate::decomp::print_c(fd, arch, name).map_err(|e| e.to_string())?).map_err(io)?;
+            }
+            // the project store's edits (`--store`, no console command of Ghidra's but `IfcRename` in
+            // shape): each is written to the store at once and reaches every
+            // decompile from here on. `rename <old> <new>`: the current function, or a variable of
+            // it once decompiled (renamed in the decompiled function too)
+            ["rename", from, to] => {
+                if !crate::store::is_name(to) {
+                    return Err(format!("{line}: {to} is not a C identifier"));
+                }
+                let (a, fname) = self.function.clone().ok_or("rename: no function selected")?;
+                let Some(store) = &mut self.store else {
+                    return Err("rename: no project store (--store)".into());
+                };
+                if *from == fname {
+                    let arch = self.arch.as_mut().ok_or("rename: no program loaded")?;
+                    if let Some(f) = arch.functions.get_mut(&u64::from(a)) {
+                        f.name = to.to_string();
+                    }
+                    self.functions.entry(to.to_string()).or_insert(a);
+                    self.function = Some((a, to.to_string()));
+                    store.names.insert(a, to.to_string());
+                } else {
+                    let Some(fd) = self.fd.as_mut().filter(|fd| fd.entry == u64::from(a)) else {
+                        return Err(format!("rename: {from} is not the function; decompile it to rename a variable"));
+                    };
+                    if !crate::decomp::rename_variable(fd, from, to).map_err(|e| e.to_string())? {
+                        return Err(format!("rename: {from} is neither the function nor one of its variables"));
+                    }
+                    // the record keys the name the decompiler gives, whatever it was renamed to since
+                    let own = store.vars.iter().find(|((f, _), n)| *f == a && n == from).map(|((_, o), _)| o.clone());
+                    let own = own.unwrap_or_else(|| from.to_string());
+                    store.vars.remove(&(a, own.clone()));
+                    if own != *to {
+                        store.vars.insert((a, own), to.to_string());
+                    }
+                }
+                self.save_store()?;
+                writeln!(out, "Renamed {from} to {to}").map_err(io)?;
+            }
+            // `comment <address> <text>`: a pre comment at the address
+            ["comment", at, text @ ..] if !text.is_empty() => {
+                let at = addr(Some(at))?;
+                let Some(store) = &mut self.store else {
+                    return Err("comment: no project store (--store)".into());
+                };
+                store.comments.insert(at, text.join(" "));
+                self.save_store()?;
+                writeln!(out, "Comment set at 0x{at:08x}").map_err(io)?;
+            }
+            // `IfcMapaddress` on a stack address with a current function: a name- and
+            // type-locked symbol of its local scope (`map address s0xffffffec int4 count`).
+            // Any other address is not ported
+            ["map", "address", at, decl @ ..] if at.starts_with("s0x") && !decl.is_empty() => {
+                let (a, _) = self.function.clone().ok_or("map address: no function selected")?;
+                let off = u32::from_str_radix(&at[3..], 16).map_err(|_| format!("map address: bad address {at}"))?;
+                self.locals.entry(a).or_default().push((off, decl.join(" ")));
+            }
+            // `retype <variable> <type>`: a parameter or a stack local of the function decompiled
+            // last takes the data-type, as Ghidra commits it: a parameter as the function's
+            // locked prototype (`proto`), a local as a locked symbol (`local`). The next
+            // `decompile` shows it
+            ["retype", var, ty @ ..] if !ty.is_empty() => {
+                let (a, fname) = self.function.clone().ok_or("retype: no function selected")?;
+                let Some(store) = &mut self.store else {
+                    return Err("retype: no project store (--store)".into());
+                };
+                let arch = self.arch.as_mut().ok_or("retype: no program loaded")?;
+                let Some(fd) = self.fd.as_ref().filter(|fd| fd.entry == u64::from(a)) else {
+                    return Err(format!("retype: decompile {fname} first"));
+                };
+                let ty = ty.join(" ");
+                // the declaration names the function when its name is an identifier
+                let dname = if crate::store::is_name(&fname) { fname.as_str() } else { "f" };
+                let (record, names) = crate::decomp::retype(fd, arch, dname, var, &ty).map_err(|e| e.to_string())?;
+                match record {
+                    crate::decomp::Retype::Proto(decl) => store.protos.insert(a, decl),
+                    crate::decomp::Retype::Local(off, decl) => store.locals.insert((a, off), decl),
+                };
+                // the record carries the names the variables have now: their `var` records go
+                store.vars.retain(|(f, _), to| *f != a || !names.contains(to));
+                self.save_store()?;
+                writeln!(out, "Retyped {var} to {ty}").map_err(io)?;
             }
             _ => return Err(format!("not implemented in ghidra-rs: {line}")),
         }
