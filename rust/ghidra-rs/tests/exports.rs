@@ -56,10 +56,11 @@ fn scripts_on_a_small_image() {
         text(|o| exports::slot_owners(&p, "site,slot,target\n0x401009,1,2\n\n", o)),
         "site,function\n0x401009,0x00401000\n"
     );
+    // the call, and the pointer of the table (Create Address Tables, in the queue on x86-32)
     assert_eq!(
-        text(|o| exports::call_contexts(&p, "0x401010", o).map(|n| assert_eq!(n, 1))),
+        text(|o| exports::call_contexts(&p, "0x401010", o).map(|n| assert_eq!(n, 2))),
         "REFERENCE 00401003 UNCONDITIONAL_CALL owner=00401000\n00401000 PUSH EBP\n00401001 MOV EBP,ESP\n\
-         00401003 CALL 0x00401010\n00401008 POP EBP\n00401009 RET\n\nTOTAL_REFERENCES 1\n"
+         00401003 CALL 0x00401010\n00401008 POP EBP\n00401009 RET\n\nREFERENCE 00402024 DATA owner=none\nTOTAL_REFERENCES 2\n"
     );
     let around = text(|o| exports::inspect_boundaries(&p, &["0x401014"], o));
     assert!(
