@@ -32,6 +32,166 @@ const UNDEFINED: (&str, &str) =
 /// program (a block of its own) and the value it gives `FS_OFFSET` everywhere.
 const TEB: (u32, u32) = (0xffdf_f000, 0x1000);
 
+/// A TEB field's data-type, or the element of its array (`ThreadEnvironmentBlock.setupDataTypes`,
+/// java:193-218).
+#[derive(Clone, Copy)]
+enum E {
+    /// `PVOID`, `HANDLE`, `ULONG_PTR`: a 32-bit pointer to void
+    Ptr,
+    /// `DWORD`, `ULONG`, `LONG`, `DWORDsize`
+    Dword,
+    Ushort,
+    Uchar,
+    Wchar16,
+    ClientId,
+    Guid,
+}
+
+/// The id `CLIENT_ID` is written with: Java's is a database key (`tools/facts-diff.sh` leaves
+/// it out), which an archive's type can have too, so it gets a range of its own.
+const CLIENT_ID_ID: &str = "de00000000000001";
+
+/// The `type` records the TEB's fields refer to: the built-in `wchar16` and `GUID` with Java's
+/// ids, and `CLIENT_ID` (java:215-217).
+const TEB_TYPES: [(&str, &str); 3] = [
+    ("c0000000000000d5", "<type name=\"wchar16\" id=\"0xc0000000000000d5\" metatype=\"int\" size=\"2\" utf=\"true\"/>"),
+    ("c00000000000006a", "<type name=\"GUID\" id=\"0xc00000000000006a\" metatype=\"struct\" size=\"16\"/>"),
+    (
+        CLIENT_ID_ID,
+        "<type name=\"CLIENT_ID\" id=\"0xde00000000000001\" metatype=\"struct\" size=\"8\" alignment=\"1\">\
+         <field name=\"UniqueProcess\" offset=\"0\"><type name=\"\" metatype=\"ptr\" size=\"4\"><void/></type></field>\
+         <field name=\"UniqueThread\" offset=\"4\"><type name=\"\" metatype=\"ptr\" size=\"4\"><void/></type></field></type>",
+    ),
+];
+
+/// The fields `ThreadEnvironmentBlock.create` (java:226-682) lays down in a 32-bit program for
+/// Windows 7 (`winVersion` 60001), the default of the analyzer's version option
+/// (`TEBAnalyzer.java:44`): offset, name, data-type and array length (0: no array).
+/// lean: the other Windows versions (an analysis option) and the 64-bit offsets are not ported;
+/// porting them means the `winVersion` conditions of `create` in place of this table.
+const TEB_FIELDS: [(u32, &str, E, u32); 86] = [
+    (0x0, "ExceptionList", E::Ptr, 0),
+    (0x4, "StackBase", E::Ptr, 0),
+    (0x8, "StackLimit", E::Ptr, 0),
+    (0xc, "SubSystemTib", E::Ptr, 0),
+    (0x10, "FiberData", E::Ptr, 0),
+    (0x14, "ArbitraryUserPointer", E::Ptr, 0),
+    (0x18, "Self", E::Ptr, 0),
+    (0x1c, "EnvironmentPointer", E::Ptr, 0),
+    (0x20, "ClientId", E::ClientId, 0),
+    (0x28, "ActiveRpcHandle", E::Ptr, 0),
+    (0x2c, "ThreadLocalStoragePointer", E::Ptr, 0),
+    (0x30, "ProcessEnvironmentBlock", E::Ptr, 0),
+    (0x34, "LastErrorValue", E::Dword, 0),
+    (0x38, "CountOfOwnedCriticalSections", E::Dword, 0),
+    (0x3c, "CsrClientThread", E::Ptr, 0),
+    (0x40, "Win32ThreadInfo", E::Ptr, 0),
+    (0x44, "User32Reserved", E::Dword, 26),
+    (0xac, "UserReserved", E::Dword, 5),
+    (0xc0, "WOW32Reserved", E::Ptr, 0),
+    (0xc4, "CurrentLocale", E::Dword, 0),
+    (0xc8, "FpSoftwareStatusRegister", E::Dword, 0),
+    (0xcc, "SystemReserved1", E::Ptr, 54),
+    (0x1a4, "ExceptionCode", E::Dword, 0),
+    (0x1a8, "ActivationContextStackPointer", E::Ptr, 0),
+    (0x1ac, "SpareBytes", E::Uchar, 36),
+    (0x1d0, "TxFsContext", E::Dword, 0),
+    (0x1d4, "GdiTebBatch", E::Dword, 0),
+    (0x6b4, "RealClientId", E::ClientId, 0),
+    (0x6bc, "GdiCachedProcessHandle", E::Ptr, 0),
+    (0x6c0, "GdiClientPID", E::Dword, 0),
+    (0x6c4, "GdiCLientTID", E::Dword, 0),
+    (0x6c8, "GdiThreadLocalInfo", E::Ptr, 0),
+    (0x6cc, "Win32ClientInfo", E::Ptr, 62),
+    (0x7c4, "glDispatchTable", E::Ptr, 233),
+    (0xb68, "glReserved1", E::Ptr, 29),
+    (0xbdc, "glReserved2", E::Ptr, 0),
+    (0xbe0, "glSectionInfo", E::Ptr, 0),
+    (0xbe4, "glSection", E::Ptr, 0),
+    (0xbe8, "glTable", E::Ptr, 0),
+    (0xbec, "glCurrentRC", E::Ptr, 0),
+    (0xbf0, "glContext", E::Ptr, 0),
+    (0xbf4, "LastStatusValue", E::Dword, 0),
+    (0xc00, "StaticUnicodeBuffer", E::Wchar16, 261),
+    (0xe0c, "DeallocationStack", E::Ptr, 0),
+    (0xe10, "TlsSlots", E::Ptr, 64),
+    (0xf10, "TlsLinks.Flink", E::Ptr, 0),
+    (0xf14, "TlsLinks.Blink", E::Ptr, 0),
+    (0xf18, "Vdm", E::Ptr, 0),
+    (0xf1c, "ReservedForNtRpc", E::Ptr, 0),
+    (0xf20, "DbgSsReserved", E::Ptr, 2),
+    (0xf28, "HardErrorMode", E::Dword, 0),
+    (0xf2c, "Instrumentation", E::Ptr, 9),
+    (0xf50, "ActivityId", E::Guid, 0),
+    (0xf60, "SubProcessTag", E::Ptr, 0),
+    (0xf64, "EtwLocalData", E::Ptr, 0),
+    (0xf68, "EtwTraceData", E::Ptr, 0),
+    (0xf6c, "WinSockData", E::Ptr, 0),
+    (0xf70, "GdiBatchCount", E::Dword, 0),
+    (0xf74, "IdealProcessorValue", E::Dword, 0),
+    (0xf78, "GuaranteedStackBytes", E::Dword, 0),
+    (0xf7c, "ReservedForPerf", E::Ptr, 0),
+    (0xf80, "ReservedForOle", E::Ptr, 0),
+    (0xf84, "WaitingOnLoaderLock", E::Dword, 0),
+    (0xf88, "SavedPriorityState", E::Ptr, 0),
+    (0xf8c, "SoftPatchPtr1", E::Ptr, 0),
+    (0xf90, "ThreadPoolData", E::Ptr, 0),
+    (0xf94, "TlsExpansionSlots", E::Ptr, 0),
+    (0xf98, "MuiGeneration", E::Dword, 0),
+    (0xf9c, "IsImpersonating", E::Dword, 0),
+    (0xfa0, "NlsCache", E::Ptr, 0),
+    (0xfa4, "pShimData", E::Ptr, 0),
+    (0xfa8, "HeapVirtualAffinity", E::Dword, 0),
+    (0xfac, "CurrentTransactionHandle", E::Ptr, 0),
+    (0xfb0, "ActiveFrame", E::Ptr, 0),
+    (0xfb4, "FlsData", E::Ptr, 0),
+    (0xfb8, "PreferredLanguages", E::Ptr, 0),
+    (0xfbc, "UserPrefLanguages", E::Ptr, 0),
+    (0xfc0, "MergedPrefLanguages", E::Ptr, 0),
+    (0xfc4, "MuiImpersonation", E::Dword, 0),
+    (0xfc8, "CrossTebFlags", E::Ushort, 0),
+    (0xfca, "SameTebFlags", E::Ushort, 0),
+    (0xfcc, "TxnScopeEnterCallback", E::Ptr, 0),
+    (0xfd0, "TxnScopeExitCallback", E::Ptr, 0),
+    (0xfd4, "TxnScopeContext", E::Ptr, 0),
+    (0xfd8, "LockCount", E::Dword, 0),
+    (0xfe0, "ResourceRetValue", E::Ptr, 0),
+];
+
+/// The TEB's data as `LayDownFlat.addEntry` creates it (java:162-179): address, size, name and
+/// data-type of each field.
+fn teb_fields() -> impl Iterator<Item = (u32, u32, &'static str, String)> {
+    TEB_FIELDS.iter().map(|&(off, name, elem, n)| {
+        let (size, ty) = match elem {
+            E::Ptr => (4, "<type name=\"\" metatype=\"ptr\" size=\"4\"><void/></type>".to_string()),
+            E::Dword => {
+                (4, "<type name=\"dword\" id=\"0xc00000000000007f\" metatype=\"uint\" size=\"4\"/>".to_string())
+            }
+            E::Ushort => {
+                (2, "<type name=\"ushort\" id=\"0xc0000000000000d2\" metatype=\"uint\" size=\"2\"/>".to_string())
+            }
+            E::Uchar => (
+                1,
+                "<type name=\"uchar\" id=\"0xc0000000000000c7\" metatype=\"uint\" size=\"1\" char=\"true\"/>"
+                    .to_string(),
+            ),
+            E::Wchar16 => (2, format!("<typeref name=\"wchar16\" id=\"0x{}\"/>", TEB_TYPES[0].0)),
+            E::Guid => (16, format!("<typeref name=\"GUID\" id=\"0x{}\"/>", TEB_TYPES[1].0)),
+            E::ClientId => (8, format!("<typeref name=\"CLIENT_ID\" id=\"0x{CLIENT_ID_ID}\"/>")),
+        };
+        if n == 0 {
+            return (TEB.0 + off, size, name, ty);
+        }
+        let all = size * n;
+        (
+            TEB.0 + off,
+            all,
+            name,
+            format!("<type name=\"\" metatype=\"array\" size=\"{all}\" arraysize=\"{n}\">{ty}</type>"),
+        )
+    })
+}
+
 /// `DecompileCallback.MAX_FUNCTION_OFFCUT`
 const MAX_FUNCTION_OFFCUT: u32 = 8;
 
@@ -1902,6 +2062,22 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         }
     }
 
+    // the fields of the TEB block (`ThreadEnvironmentBlock.createBlocksAndSymbols`,
+    // java:793-815): the block's bytes are zero, so a character array is an empty string, and
+    // `Self` is marked constant (`markDataAsConstant`)
+    if !img.elf64 {
+        for (a, size, name, ty) in teb_fields() {
+            if ty.contains("char") {
+                writeln!(out, "string\t{a:x}\t{size}\t0")?;
+            }
+            let mut sym = ex.symbol_xml(name, a, size, &ty);
+            if name == "Self" {
+                sym = sym.replacen(" merge=", " readonly=\"true\" merge=", 1);
+            }
+            writeln!(out, "data\t{a:x}\t{size}\t{sym}")?;
+        }
+    }
+
     // the undefined bytes of the blocks that are not writable: Java gives each one without a
     // symbol a read-only `UNK_` symbol of one byte
     defined.extend(an.insns.iter().map(|(&a, i)| (a, a + i.len as u32)));
@@ -1948,6 +2124,11 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     if !ex.types.contains(UNDEFINED.0) {
         writeln!(out, "type\t{}\t{}", UNDEFINED.0, UNDEFINED.1)?;
     }
+    if !img.elf64 {
+        for (id, rec) in TEB_TYPES.iter().filter(|t| !ex.types.contains(t.0)) {
+            writeln!(out, "type\t{id}\t{rec}")?;
+        }
+    }
     Ok(())
 }
 
@@ -1972,6 +2153,25 @@ fn pointee_name(ex: &Exporter, defs: &BTreeMap<u32, Def>, to: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn teb_fields_as_java_lays_them_down_for_windows_7() {
+        let fields: Vec<_> = teb_fields().collect();
+        let at = |name: &str| fields.iter().find(|f| f.2 == name).map(|f| (f.0, f.1, f.3.as_str()));
+        let ptr = "<type name=\"\" metatype=\"ptr\" size=\"4\"><void/></type>";
+        assert_eq!(at("ThreadLocalStoragePointer"), Some((0xffdf_f02c, 4, ptr)));
+        assert_eq!(at("Self"), Some((0xffdf_f018, 4, ptr)));
+        assert_eq!(at("ClientId").map(|f| (f.0, f.1)), Some((0xffdf_f020, 8)));
+        let buffer = "<type name=\"\" metatype=\"array\" size=\"522\" arraysize=\"261\">\
+                      <typeref name=\"wchar16\" id=\"0xc0000000000000d5\"/></type>";
+        assert_eq!(at("StaticUnicodeBuffer"), Some((0xffdf_fc00, 522, buffer)));
+        // Windows 7 has `SpareBytes` (0x24 bytes at 0x1ac), not the `SpareBytes1` of the others
+        assert_eq!(at("SpareBytes").map(|f| (f.0, f.1)), Some((0xffdf_f1ac, 0x24)));
+        assert_eq!(at("SpareBytes1"), None);
+        // in the order of the addresses, none over the one after it or the block's end
+        assert!(fields.windows(2).all(|w| w[0].0 + w[0].1 <= w[1].0));
+        assert!(fields.last().is_some_and(|f| u64::from(f.0) + u64::from(f.1) <= u64::from(TEB.0) + u64::from(TEB.1)));
+    }
 
     #[test]
     fn stack_op_index_adds_up_registers_and_scalars() {
