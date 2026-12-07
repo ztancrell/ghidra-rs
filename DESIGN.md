@@ -380,6 +380,16 @@ Ghidra 1:1", the idea until 2026-12-05.
    truth is `violation`, but 39 true call sites are missing on our side (undecoded code, vtable
    slots, SecuROM sections) and 92 rows where we are the looser side are still `unknown` or
    `unverified`, so the bar to switch is not met; the swapped sweeps have not started.
+   Branch `abi-missing2` (2026-12-04, master e4222f9bf3: same 56,101, differ 124, Java only 150,
+   ghidra-rs only 782; no code change): 39 site rows are still missing (vtable slots 19,
+   undecoded code 16, SecuROM sections 4) and six stale ledger rows are marked. The 19 vtable
+   slots are traced: each lies in a run of 2 to 4 address words between two references from
+   instructions, where `AddressTable.getEntry` makes no table; Java made its table before one
+   of the two references existed. Porting that needs Java's order of discovery, which a run
+   from Java's function list does not have (see Open questions).
+   2026-12-07 (master 57b9fda692 with `abi-missing`): 36 site rows still missing (vtable slots
+   18, undecoded code 14, SecuROM sections 4); same 56,103, differ 123, Java only 149,
+   ghidra-rs only 765. Master's commits found the other three, `abi-missing` none.
 3. Decompilation: a Rust decompiler, checked against Ghidra's C++ one.
    Plan: `docs/plans/m3-decompiler.md` (stages, reference checks, decisions).
    S0 (harness) done on branch `m3-s0`: the reference `decomp_dbg` builds with the `print raw`
@@ -888,3 +898,13 @@ Open (asked 2026-11-26, with MIPS-1; details in `docs/plans/mips-psp.md`):
   with the 2026-11-17 `--seeds` question.
   Superseded (2026-12-04): confirmed by the user, merged; the `--seeds` part is decided (see
   Decided). Open: the re-made owners (612 records).
+- 2026-12-04: Where does `analyze --abi-callers` take Java's order of discovery from? The 19
+  vtable slots it misses (`data-pointer-missed`) are in address tables Java made before a
+  reference that cuts them existed (`rust/README.md`, "CheckAbiCallers"). A run from Java's
+  function list (`--functions-from`) decodes every function first, so no order is left. Ways
+  seen, none chosen: (a) keep it, the 19 stay a known difference of order; (b) run ghidra-rs's
+  own discovery through the task queue first, with `address_tables` as its 899 task, and take
+  its tables (twice the analysis; as close as own discovery is to Java's); (c) read Java's
+  pointers from the facts of its project (`load facts`); (d) `--data-pointers`, which finds
+  them but no longer matches Java elsewhere.
+  2026-12-07: 18 such slots on master 57b9fda692 (master's commits found 0x672e30 at 0xbcd260).

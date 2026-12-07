@@ -590,13 +590,16 @@ impl<'a> Checker<'a> {
                 let at = s.addr + 4 * o as u32;
                 if (self.data_pointers || referenced.contains(&at))
                     && !an.table_slots.contains_key(&at)
+                    && !an.vf_slots.contains_key(&at)
                     && !(at >= ed && at - ed < en)
                 {
                     add(u32::from_le_bytes(*c), at, RefKind::Data);
                 }
             }
         }
-        for (&at, &v) in &an.table_slots {
+        // the vftables of the RTTI analyzer (CreateVfTableBackgroundCmd), where no table has the slot
+        let vf = an.vf_slots.iter().filter(|(at, _)| !an.table_slots.contains_key(at));
+        for (&at, &v) in an.table_slots.iter().chain(vf) {
             if !(at >= ed && at - ed < en) {
                 add(v, at, RefKind::Data);
             }
