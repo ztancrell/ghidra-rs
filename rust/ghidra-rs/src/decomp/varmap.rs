@@ -54,6 +54,11 @@ pub(crate) struct LocalSym {
     pub(crate) id: SymbolId,
     /// category `fake_input` (`fakeInputSymbols`)
     pub(crate) fake_input: bool,
+    /// type-locked (a locked stack parameter or a locked local, locked.rs): no pass of
+    /// `restructureVarnode` clears it
+    pub(crate) locked: bool,
+    /// category `function_parameter`
+    pub(crate) param: bool,
     live: bool,
 }
 
@@ -120,7 +125,18 @@ impl LocalMap {
     /// (`Funcdata::add_local_sym` makes the two).
     pub(crate) fn add_sym(&mut self, off: u64, size: u64, fake_input: bool, id: SymbolId) {
         let last = off.saturating_add(size.max(1) - 1);
-        self.syms.push(LocalSym { off, last, noalias: false, id, fake_input, live: true });
+        self.syms.push(LocalSym { off, last, noalias: false, id, fake_input, locked: false, param: false, live: true });
+        self.entries.insert(self.syms.len() - 1, off, last, super::rangemap::SUB_FIRST);
+    }
+
+    /// The entry of the type-locked symbol `id` over `[off, off + size)`: a locked stack
+    /// parameter (`param`) or a locked local. One entry per symbol.
+    pub(crate) fn add_locked_sym(&mut self, off: u64, size: u64, param: bool, id: SymbolId) {
+        if self.syms.iter().any(|s| s.live && s.id == id) {
+            return;
+        }
+        let last = off.saturating_add(size.max(1) - 1);
+        self.syms.push(LocalSym { off, last, noalias: false, id, fake_input: false, locked: true, param, live: true });
         self.entries.insert(self.syms.len() - 1, off, last, super::rangemap::SUB_FIRST);
     }
 
@@ -132,7 +148,7 @@ impl LocalMap {
         let mut gone = Vec::new();
         for i in 0..self.syms.len() {
             let s = self.syms[i];
-            if s.live && s.fake_input == fake_input {
+            if s.live && !s.locked && s.fake_input == fake_input {
                 self.entries.erase(i, s.off, s.last);
                 self.syms[i].live = false;
                 gone.push(s.id);
@@ -162,19 +178,20 @@ impl LocalMap {
     }
 
     /// The symbol loop of `ScopeLocal::markNotMapped` over `[off, last]`: each symbol under the
-    /// range is removed (`removeSymbol`; none is typelocked), until a `fake_input` one stops it.
-    /// True when one did: the range then stays mapped. The symbols removed go to `gone`.
-    fn unmap_syms(&mut self, off: u64, last: u64, gone: &mut Vec<SymbolId>) -> bool {
+    /// range is removed (`removeSymbol`), until a type-locked or a `fake_input` one stops it.
+    /// That one is returned: the range then stays mapped. The symbols removed go to `gone`.
+    /// (Superseded: "none is typelocked".)
+    fn unmap_syms(&mut self, off: u64, last: u64, gone: &mut Vec<SymbolId>) -> Option<LocalSym> {
         while let Some(i) = self.entries.find_overlap(off, last) {
             let s = self.syms[i];
-            if s.fake_input {
-                return true;
+            if s.locked || s.fake_input {
+                return Some(s);
             }
             self.entries.erase(i, s.off, s.last);
             self.syms[i].live = false;
             gone.push(s.id);
         }
-        false
+        None
     }
 
     /// Port of `ScopeInternal::findContainer`: the smallest symbol holding all of
@@ -241,15 +258,21 @@ impl LocalMap {
         self.locals.iter().any(|&(a, b)| a <= off && off <= b)
     }
 
-    /// The locked-parameter "symbol" of the local scope holding stack offset `addr`
-    /// (`Scope::queryContainer`): its offset and type.
+    /// The type-locked symbol of the local scope holding stack offset `addr`
+    /// (`Scope::queryContainer`), a locked parameter or a locked local: its offset and type.
     pub(crate) fn locked_param_at(fd: &Funcdata, addr: u64) -> Option<(u64, super::types::TypeId)> {
-        let l = fd.proto.locked.as_ref()?;
-        l.inputs.iter().find_map(|p| match p.storage {
-            Some(Storage::Stack { offset, size }) if offset <= addr && addr < offset + u64::from(size) => {
-                Some((offset, p.ty))
-            }
-            _ => None,
+        let param = fd.proto.locked.as_ref().and_then(|l| {
+            l.inputs.iter().find_map(|p| match p.storage {
+                Some(Storage::Stack { offset, size }) if offset <= addr && addr < offset + u64::from(size) => {
+                    Some((offset, p.ty))
+                }
+                _ => None,
+            })
+        });
+        param.or_else(|| {
+            let holds =
+                |l: &&super::locked::LockedLocal| l.offset <= addr && addr - l.offset < u64::from(fd.types.size(l.ty));
+            fd.locked_locals.iter().find(holds).map(|l| (l.offset, l.ty))
         })
     }
 
@@ -307,27 +330,14 @@ impl LocalMap {
     }
 }
 
-/// The locked stack parameters of `fd`'s own prototype: `(offset, size, name)`, the only local
-/// symbols ghidra-rs has.
-fn locked_stack_params(fd: &Funcdata) -> Vec<(u64, u32, String)> {
-    let Some(l) = &fd.proto.locked else { return Vec::new() };
-    l.inputs
-        .iter()
-        .filter_map(|p| match p.storage {
-            Some(Storage::Stack { offset, size }) => Some((offset, size, p.name.clone())),
-            _ => None,
-        })
-        .collect()
-}
-
 /// Port of `ScopeLocal::markNotMapped`: the stack range is no longer mapped by the local
-/// scope. A parameter range widens the parameter extent first; a typelocked symbol under it (a
-/// locked parameter) keeps the range, with a warning unless both are parameters. A symbol of
-/// `restructureVarnode` under it is removed, and a `fake_input` one keeps the range
-/// (`LocalMap::unmap_syms`). Any other local symbol under it fails loudly. So does a locked
-/// parameter under it while such symbols exist (the order `findOverlap` gives the two in is not
-/// ported; `restructureVarnode` makes no symbol under a locked prototype), and a range that
-/// wraps the space while they do.
+/// scope. A parameter range widens the parameter extent first. The symbols under the range go
+/// in the order `findOverlap` gives them (`LocalMap::unmap_syms`): a symbol of
+/// `restructureVarnode` is removed; a type-locked one (a locked stack parameter or local) keeps
+/// the range, with a warning unless both are parameters; a `fake_input` one keeps the range.
+/// A local symbol under it that is no entry of `LocalMap` fails loudly, and so does a range
+/// that wraps the space while there are entries. (Superseded: "a locked parameter under it
+/// while such symbols exist" failed; the locked parameters are entries now.)
 pub(crate) fn mark_not_mapped(fd: &mut Funcdata, space: Space, first: u64, sz: u32, parameter: bool) -> Result<()> {
     if space != Space::Stack {
         return Ok(());
@@ -335,43 +345,36 @@ pub(crate) fn mark_not_mapped(fd: &mut Funcdata, space: Space, first: u64, sz: u
     if parameter {
         fd.localmap.widen_params(first, sz);
     }
-    let end = u128::from(first) + u128::from(sz);
-    let locked = locked_stack_params(fd);
-    let other = fd.symtab.overlapping(super::scope::LOCAL, Space::Stack, first, sz).into_iter().any(|s| {
-        let sym = fd.symtab.symbol(s);
-        // (the symbols of `restructureVarnode` are handled below)
-        !(sym.flags.type_locked && sym.entries.iter().any(|e| locked.iter().any(|l| l.0 == e.offset)))
-            && !fd.localmap.syms.iter().any(|l| l.live && l.id == s)
-    });
+    let other = fd
+        .symtab
+        .overlapping(super::scope::LOCAL, Space::Stack, first, sz)
+        .into_iter()
+        .any(|s| !fd.localmap.syms.iter().any(|l| l.live && l.id == s));
     if other {
         return super::err(
-            "markNotMapped over a local symbol that is not a locked parameter: not implemented in ghidra-rs yet",
+            "markNotMapped over a local symbol that is not an entry of the stack map: not implemented in ghidra-rs yet",
         );
     }
-    let hit = locked
-        .into_iter()
-        .find(|&(off, size, _)| u128::from(off) < end && u128::from(first) < u128::from(off) + u128::from(size));
     // findOverlap(addr, sz) takes the range as given, not clipped
     let sym_last = first.checked_add(u64::from(sz.max(1)) - 1);
-    if !fd.localmap.entries.records().is_empty() && (sym_last.is_none() || hit.is_some()) {
+    if !fd.localmap.entries.records().is_empty() && sym_last.is_none() {
         return super::err(
-            "markNotMapped with symbols of restructureVarnode over a locked parameter or a range wrapping the stack space: not implemented in ghidra-rs yet",
+            "markNotMapped with symbols under a range wrapping the stack space: not implemented in ghidra-rs yet",
         );
     }
-    if let Some((_, _, name)) = hit {
-        // every symbol here is a typelocked function parameter
-        if !parameter {
-            fd.warning_header(format!("Variable defined which should be unmapped: {name}"));
-        }
-        return Ok(());
-    }
     let mut gone = Vec::new();
-    let kept = sym_last.is_some_and(|l| fd.localmap.unmap_syms(first, l, &mut gone));
+    let kept = sym_last.and_then(|l| fd.localmap.unmap_syms(first, l, &mut gone));
     for id in gone {
         fd.symtab.remove_symbol(id);
     }
-    if kept {
-        return Ok(()); // inputs in the stack space are not unmapped
+    if let Some(s) = kept {
+        // a parameter range over a locked parameter is likely a shared-return call sharing the
+        // parameter location: no warning; inputs in the stack space are not unmapped
+        if s.locked && !(parameter && s.param) {
+            let name = fd.symtab.symbol(s.id).name.clone();
+            fd.warning_header(format!("Variable defined which should be unmapped: {name}"));
+        }
+        return Ok(());
     }
     fd.localmap.remove_range(first, sz);
     Ok(())
@@ -640,9 +643,9 @@ mod tests {
         m.add_sym(0x20, 4, true, SymbolId(8));
         assert!(m.find_container(0x12, 2).is_some() && m.find_container(0x12, 4).is_none());
         let mut gone = Vec::new();
-        assert!(!m.unmap_syms(0x8, 0x13, &mut gone));
+        assert!(m.unmap_syms(0x8, 0x13, &mut gone).is_none());
         assert!(!m.has_container(0x10, 4));
-        assert!(m.unmap_syms(0x1c, 0x23, &mut gone));
+        assert!(m.unmap_syms(0x1c, 0x23, &mut gone).is_some());
         assert!(m.has_container(0x20, 4));
         assert_eq!(gone, [SymbolId(7)]);
     }

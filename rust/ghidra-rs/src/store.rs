@@ -21,7 +21,15 @@
 //! function <entry> create|remove     a function analysis lacks, or one it has
 //! body <entry> <first>-<last>...     a fixed body in place of the flow from the entry
 //! thunk <entry> off|<target>         the function is (not) a thunk
+//! name <entry> <name>                the function's name (console `rename`)
+//! var <entry> <from> <to>            the variable the decompiler names <from> is named <to>
+//! proto <entry> <declaration>        the function's locked prototype (console `retype` of a parameter)
+//! local <entry> <stack offset> <type> <name>   a locked stack local (console `retype` of a local)
+//! comment <addr> <text>              a pre comment at the address (console `comment`)
 //! ```
+//!
+//! The last three are the decompiler's edits (`crate::console`): the final state, sorted like
+//! `function`, after it. `apply` does not read them.
 
 use crate::analysis::{Analysis, Flow, Image, Ins};
 use crate::sleigh::Sleigh;
@@ -75,6 +83,17 @@ pub struct Store {
     pub functions: BTreeMap<u32, bool>,
     pub bodies: BTreeMap<u32, Vec<(u32, u32)>>,
     pub thunks: BTreeMap<u32, Option<u32>>,
+    /// function names (`name`)
+    pub names: BTreeMap<u32, String>,
+    /// (function, the decompiler's name) -> the name given (`var`)
+    pub vars: BTreeMap<(u32, String), String>,
+    /// function -> its locked prototype, a declaration (`proto`; console `retype` of a parameter)
+    pub protos: BTreeMap<u32, String>,
+    /// (function, stack offset) -> a locked local declared `<type> <name>` (`local`; console
+    /// `retype` of a local)
+    pub locals: BTreeMap<(u32, u32), String>,
+    /// pre comments (`comment`)
+    pub comments: BTreeMap<u32, String>,
 }
 
 impl std::fmt::Display for Store {
@@ -105,6 +124,21 @@ impl std::fmt::Display for Store {
         }
         for (a, t) in &self.thunks {
             writeln!(f, "thunk 0x{a:08x} {}", t.map_or("off".into(), |t| format!("0x{t:08x}")))?;
+        }
+        for (a, n) in &self.names {
+            writeln!(f, "name 0x{a:08x} {n}")?;
+        }
+        for ((a, from), to) in &self.vars {
+            writeln!(f, "var 0x{a:08x} {from} {to}")?;
+        }
+        for (a, d) in &self.protos {
+            writeln!(f, "proto 0x{a:08x} {d}")?;
+        }
+        for ((a, off), d) in &self.locals {
+            writeln!(f, "local 0x{a:08x} 0x{off:08x} {d}")?;
+        }
+        for (a, t) in &self.comments {
+            writeln!(f, "comment 0x{a:08x} {t}")?;
         }
         Ok(())
     }
@@ -174,6 +208,15 @@ impl Store {
                 }
                 ["thunk", a, "off"] => s.thunks.insert(addr(a)?, None).is_none(),
                 ["thunk", a, t] => s.thunks.insert(addr(a)?, Some(addr(t)?)).is_none(),
+                ["name", a, n] if is_name(n) => s.names.insert(addr(a)?, n.to_string()).is_none(),
+                ["var", a, from, to] if is_name(from) && is_name(to) => {
+                    s.vars.insert((addr(a)?, from.to_string()), to.to_string()).is_none()
+                }
+                ["proto", a, d @ ..] if !d.is_empty() => s.protos.insert(addr(a)?, d.join(" ")).is_none(),
+                ["local", a, off, d @ ..] if !d.is_empty() => {
+                    s.locals.insert((addr(a)?, addr(off)?), d.join(" ")).is_none()
+                }
+                ["comment", a, t @ ..] if !t.is_empty() => s.comments.insert(addr(a)?, t.join(" ")).is_none(),
                 _ => return Err(err("unknown record")),
             };
             if !fresh {
@@ -186,6 +229,14 @@ impl Store {
     pub fn load(path: &str) -> Result<Store, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
         Store::parse(&text).map_err(|e| format!("{path}: {e}"))
+    }
+
+    /// Writes the store to `<path>.part` and renames it over `path`, so a failed write leaves
+    /// the old store whole (as `edit` does).
+    pub fn save(&self, path: &str) -> Result<(), String> {
+        let part = format!("{path}.part");
+        std::fs::write(&part, self.to_string()).map_err(|e| format!("{part}: {e}"))?;
+        std::fs::rename(&part, path).map_err(|e| format!("{path}: {e}"))
     }
 
     /// An error unless the store was made on `basis`: the same binary and seed set.
@@ -281,6 +332,12 @@ impl Store {
         an.stack_purges(img);
         Ok(())
     }
+}
+
+/// A name the store and the console take for a function or variable: a C identifier.
+pub fn is_name(s: &str) -> bool {
+    let mut c = s.chars();
+    c.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && c.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Ghidra's `clearListing(lo, hi)` for instructions: every one overlapping the range goes,
