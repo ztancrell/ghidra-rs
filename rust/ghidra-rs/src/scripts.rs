@@ -89,6 +89,16 @@ pub fn demangle(sym: &str) -> std::io::Result<String> {
 
 /// RTTI: vftable address -> owning class, from MSVC CompleteObjectLocators.
 pub fn vftables(img: &Image) -> BTreeMap<u32, String> {
+    let class = |name: String| {
+        let mangled = name.strip_prefix(".?AV").or_else(|| name.strip_prefix(".?AU"))?;
+        Some(qualified(mangled)?.0)
+    };
+    vftable_types(img).into_iter().filter_map(|(v, (_, name))| Some((v, class(name)?))).collect()
+}
+
+/// RTTI: vftable address -> the type descriptor (RTTI 0) its CompleteObjectLocator names and
+/// that descriptor's name (`.?AVname@@`), for the descriptors of a class or a struct.
+pub fn vftable_types(img: &Image) -> BTreeMap<u32, (u32, String)> {
     let mut out = BTreeMap::new();
     let Some(rdata) = img.section(".rdata") else { return out };
     for o in (0..rdata.data.len().saturating_sub(4)).step_by(4) {
@@ -102,9 +112,8 @@ pub fn vftables(img: &Image) -> BTreeMap<u32, String> {
         let start = (td + 8 - sec.addr) as usize;
         let name: Vec<u8> = sec.data[start..].iter().take_while(|&&b| b != 0).take(512).copied().collect();
         let Ok(name) = std::str::from_utf8(&name) else { continue };
-        let Some(mangled) = name.strip_prefix(".?AV").or_else(|| name.strip_prefix(".?AU")) else { continue };
-        if let Some((cls, _)) = qualified(mangled) {
-            out.insert(slot + 4, cls);
+        if name.starts_with(".?AV") || name.starts_with(".?AU") {
+            out.insert(slot + 4, (td, name.to_string()));
         }
     }
     out
