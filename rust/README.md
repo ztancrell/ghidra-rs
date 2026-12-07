@@ -29,8 +29,8 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 There is no single overall percentage: two of four milestones are done, and the open work
 in 3 and 4 is not sized. The `m3-rest` `tools/bars.sh` pass is measured (2026-12-07, desktop):
 branch `m3-rest` `6138e2c2fb` against master `f86c2fdf00`, the same scripts, reference and
-ref-cache, 133 / 133 summary lines equal to master `f86c2fdf00` (summaries in the `m3-rest`
-worktree: `rust/target/bars-m3/summary.out`, `rust/target/bars-master/summary.out`).
+ref-cache, 133 / 133 summary lines equal to master `f86c2fdf00` (summaries in the desktop main
+checkout: `rust/target/bars/m3-rest-2026-12-07/m3-rest.summary.out` and `master.summary.out`).
 Superseded: "Waiting: the `m3-rest` `tools/bars.sh` pass (not rerun after the merge of
 master ...)" (until 2026-12-07). Waiting: the user's confirmation of the MIPS
 calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
