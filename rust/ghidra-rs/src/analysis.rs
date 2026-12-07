@@ -743,6 +743,8 @@ pub struct Analysis {
     /// During `run`: the function whose body holds each instruction (Ghidra's bodies do not
     /// overlap); emptied when `run` ends.
     body_owner: HashMap<u32, u32>,
+    /// the jumps Shared Return Calls gave CALL_RETURN at its turns (`function_jumps`)
+    pub shared_jumps: BTreeSet<u32>,
     /// What `run` met that is not ported, one line each, for the caller to print.
     pub warnings: Vec<String>,
     /// decodes of a direct flow whose target is past 32 bits (out of the image), for a warning
@@ -846,6 +848,56 @@ struct StartHits {
 
 fn matches(bytes: &[u8], pat: &[(u8, u8)]) -> bool {
     bytes.len() >= pat.len() && pat.iter().zip(bytes).all(|(&(v, m), &b)| b & m == v & m)
+}
+
+/// The labelled `<pattern>`s of x86win_patterns.xml (lines 94-156): the `<data>`, the `label`
+/// of its `<funcstart>` and its `noreturn`. The last two have `validcode="function"`.
+const START_LABELS: [(&str, &str, bool); 7] = [
+    (
+        "0x518d4c24042bc81bc0f7d023c88bc42500f0ffff3bc8720a8bc159948b00890424c32d001000008500ebe9",
+        "__alloca_probe",
+        false,
+    ),
+    ("0x518d4c24082bc883e10f03c11bc90bc159e9........", "__alloca_probe_16", false),
+    ("0x518d4c24082bc883e10703c11bc90bc159e9........", "__alloca_probe_8", false),
+    ("0x8b4df4 0x64890d 0x00000000 0x59 0x5f 0x5f 0x5e 0x5b 0x8be5 0x5d 0x51 0xc3", "__EH_epilog3", false),
+    ("0x8b4df0 0x64890d 0x00000000 0x59 0x5f 0x5f 0x5e 0x5b 0x8be5 0x5d 0x51 0xc3", "__SEH_epilog4", false),
+    ("0xcc", "__break", true),
+    ("0x3b 0x0d 0x.. 0x.. 0x.. 0x.. 0x75 0x01 0xc3 0xe9", "__security_check_cookie", false),
+];
+
+/// The label the Function Start analyzer gives the function at `a` and whether it marks it as
+/// not returning (`FunctionStartAction.applyActionToSet` and `setFunctionLabel`,
+/// FunctionStartAnalyzer.java:288-366): the first labelled pattern of x86win_patterns.xml whose
+/// bytes are at `a`. The label is made primary there (java:363-368), so it stays the function's
+/// name when Function ID adds its own as a second label (`ApplyFidEntriesCommand`,
+/// ApplyFidEntriesCommand.java:479-483).
+// lean: for the entry of a function there is at the end of the analysis. Java applies a label
+// where its search comes by, at code in no function too, and the five patterns without
+// `validcode="function"` are function starts as well; `start_hits_x86` does not search them,
+// and the `noreturn` of `__break` does not reach the flow of its callers.
+// Upgrade: the labelled patterns in `start_hits_x86`, their labels and `noreturn` in `Analysis`.
+pub(crate) fn start_label(img: &Image, a: u32) -> Option<(&'static str, bool)> {
+    if img.elf64 || img.mips || img.aarch64 {
+        return None;
+    }
+    let s = img.block_of(a).filter(|s| s.exec)?;
+    start_label_at(s.data.get((a - s.addr) as usize..)?)
+}
+
+/// `start_label` on the bytes at an address.
+fn start_label_at(bytes: &[u8]) -> Option<(&'static str, bool)> {
+    static PATTERNS: std::sync::OnceLock<Vec<(Vec<(u8, u8)>, &'static str, bool)>> = std::sync::OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| {
+        START_LABELS.iter().filter_map(|&(data, label, noreturn)| Some((ditted(data).ok()?, label, noreturn))).collect()
+    });
+    // lean: `__break` (one `CC`, `validcode="function"`) is not applied. Java labels a function
+    // of one INT3 only where it was a function when the analyzer came by: 2 of the 5 of mercs2
+    // (0x407653, 0x41509e), which this end-state rule cannot tell from the other 3.
+    // Upgrade: with the patterns in `start_hits_x86`, the potential matches Java keeps
+    // (FunctionStartAnalyzer.java:236-242).
+    let hit = patterns.iter().find(|(p, ..)| matches(bytes, p)).map(|&(_, label, noreturn)| (label, noreturn));
+    hit.filter(|h| h.0 != "__break")
 }
 
 /// PatternPairSet.createFinalPatterns: a prepattern/postpattern pair of `<patternpairs
@@ -1041,6 +1093,7 @@ impl Analysis {
             thunks: HashMap::new(),
             thunk_of: BTreeMap::new(),
             body_owner: HashMap::new(),
+            shared_jumps: BTreeSet::new(),
             warnings: Vec::new(),
             wide_flows: Default::default(),
         };
@@ -3870,12 +3923,21 @@ impl Analysis {
     /// (`processFunctionJumpReferences`): ghidra-rs derives that override (`call_return`).
     fn shared_returns(&mut self, set: &BTreeSet<u32>) {
         let mut cond = HashSet::new();
-        for i in self.insns.values() {
-            if i.flow == Flow::CondJump {
-                cond.extend(i.target);
+        // the unconditional jumps by target: the jump references to a function
+        let mut jumps: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (&a, i) in &self.insns {
+            match (i.flow, i.target) {
+                (Flow::CondJump, t) => cond.extend(t),
+                (Flow::Jump, Some(t)) => jumps.entry(t).or_default().push(a),
+                _ => {}
             }
         }
         let funcs = &self.bodies;
+        // "Check destination functions within set" (SharedReturnAnalysisCmd.java:64-72)
+        let mut given = BTreeSet::new();
+        for &f in set.iter().filter(|f| funcs.contains_key(f)) {
+            self.function_jumps(f, &jumps, &mut given);
+        }
         let mut scan = RangeSet::default();
         for &f in set.iter().filter(|f| funcs.contains_key(f)) {
             // checkAboveFunction
@@ -3919,7 +3981,7 @@ impl Analysis {
                     }
                 }
                 if after.flatten().is_some_and(|a| dest >= a) {
-                    self.shared_target(dest, &mut created);
+                    self.shared_target(dest, &mut created, &jumps, &mut given);
                 }
             } else {
                 if after.is_none() {
@@ -3941,19 +4003,27 @@ impl Analysis {
                     }
                 }
                 if before.flatten().is_some_and(|b| dest < b) {
-                    self.shared_target(dest, &mut created);
+                    self.shared_target(dest, &mut created, &jumps, &mut given);
                 }
             }
         }
         self.funcs.extend(created);
+        self.shared_jumps.extend(given);
     }
 
     /// SharedReturnAnalysisCmd.createFunction: nothing for an existing function (its jump
     /// overrides are derived, see `call_return`), else a function unless something could fall
     /// into the target (`checkIfCouldHaveFallThruTo`): no instruction there, an instruction
     /// whose fallthrough is the target, or a lone terminator (a return).
-    fn shared_target(&self, dest: u32, created: &mut BTreeSet<u32>) {
+    fn shared_target(
+        &self,
+        dest: u32,
+        created: &mut BTreeSet<u32>,
+        jumps: &HashMap<u32, Vec<u32>>,
+        given: &mut BTreeSet<u32>,
+    ) {
         if self.bodies.contains_key(&dest) {
+            self.function_jumps(dest, jumps, given);
             return;
         }
         let Some(i) = self.insns.get(&dest) else { return };
@@ -3967,6 +4037,19 @@ impl Analysis {
         });
         if !falls_in {
             created.insert(dest);
+        }
+    }
+
+    /// SharedReturnAnalysisCmd.processFunctionJumpReferences (SharedReturnAnalysisCmd.java:
+    /// 419-468): the unconditional jumps to the function `entry` (`jumps`: by target) are given
+    /// CALL_RETURN (`given`), but for a jump that is a function's entry itself (java:447-449)
+    /// and one in the body of `entry` (java:454-457). It runs when the analyzer has `entry` in
+    /// its set or meets a jump to it there, so a jump decoded after that has no override.
+    fn function_jumps(&self, entry: u32, jumps: &HashMap<u32, Vec<u32>>, given: &mut BTreeSet<u32>) {
+        for &src in jumps.get(&entry).into_iter().flatten() {
+            if !self.bodies.contains_key(&src) && self.body_owner.get(&src) != Some(&entry) {
+                given.insert(src);
+            }
         }
     }
 
@@ -4363,6 +4446,22 @@ impl RangeSet {
 
 #[cfg(test)]
 mod tests {
+    /// The labelled start patterns of x86win_patterns.xml: every one parses, a `.` nibble is
+    /// not tested, and other bytes have no label.
+    #[test]
+    fn labelled_start_patterns() {
+        use super::{start_label_at, START_LABELS};
+        assert_eq!(START_LABELS.iter().filter(|p| ditted(p.0).is_ok()).count(), 7);
+        let probe16 = [0x51, 0x8d, 0x4c, 0x24, 0x08, 0x2b, 0xc8, 0x83, 0xe1, 0x0f, 0x03, 0xc1, 0x1b, 0xc9, 0x0b, 0xc1];
+        let whole = [&probe16[..], &[0x59, 0xe9, 0x12, 0x34, 0x56, 0x78]].concat();
+        assert_eq!(start_label_at(&whole), Some(("__alloca_probe_16", false)));
+        assert_eq!(start_label_at(&probe16), None); // cut short
+        assert_eq!(start_label_at(&[0xcc, 0x90]), None); // `__break` is not applied
+        let cookie = [0x3b, 0x0d, 0xaa, 0xbb, 0xcc, 0xdd, 0x75, 0x01, 0xc3, 0xe9, 0, 0, 0, 0];
+        assert_eq!(start_label_at(&cookie), Some(("__security_check_cookie", false)));
+        assert_eq!(start_label_at(&[0x55, 0x8b, 0xec]), None);
+    }
+
     use super::{
         ditted, pair_hit, repair, start_patterns, Analysis, Flow, Image, Ins, RangeSet, Section, StartAct,
         GCC64_PATTERNS, POST_FILL, PRE_FILL,
@@ -4482,6 +4581,7 @@ mod tests {
             thunks: HashMap::new(),
             thunk_of: BTreeMap::new(),
             body_owner: HashMap::new(),
+            shared_jumps: BTreeSet::new(),
             warnings: Vec::new(),
             wide_flows: Default::default(),
         };
