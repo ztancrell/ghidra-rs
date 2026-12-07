@@ -22,7 +22,7 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | Milestone | State | Measured |
 |-----------|-------|----------|
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
-| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-07, desktop, branch `own-gap` on master `9af12022f8`, "The own-facts gap on master `9af12022f8`"): 432 / 499 (86.6%) with Java's function list and 258 / 499 (51.7%) with plain discovery. Superseded (2026-12-06): 425 / 499 (85.2%) with Java's function list on master `f86c2fdf00` (branch `own-silent`), 423 / 499 (84.8%) on branch `m3-rest` with master `a0dd7ff5e3`; the two together are not measured at this merge. With plain discovery 255 / 499 (51.1%) on both. Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
+| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-07, desktop, branch `own-gap` on master `9af12022f8`, "The own-facts gap on master `9af12022f8`"): 438 / 499 (87.8%) with Java's function list and 261 / 499 (52.3%) with plain discovery (with `--exports`, "The loader's purge of an import"). Superseded (2026-12-06): 425 / 499 (85.2%) with Java's function list on master `f86c2fdf00` (branch `own-silent`), 423 / 499 (84.8%) on branch `m3-rest` with master `a0dd7ff5e3`; the two together are not measured at this merge. With plain discovery 255 / 499 (51.1%) on both. Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
 | 3. Decompiler | most stages ported | M500 with Java's facts on branch `m3-rest` with master `a0dd7ff5e3` merged (desktop, 2026-12-06, "`m3-rest` brought up to master"): 484 / 499 (97.0%; loud 6, silent 9) against the Java C captured on the Mac; Superseded: 480 / 499 (loud 10, silent 9), master `a0dd7ff5e3` before `m3-rest`; 489 / 499, 0 silent, against an earlier capture not on the desktop now; branch `m3-rest` 493 / 499 (2026-11-25), against that earlier capture too |
 | 4. More processors, project DB | in part | MIPS-1, -2, -5 done; MIPS-3 11,398 / 11,399 of Java's functions (switch tables by pattern); MIPS-4 first step 497 / 500 (99.4%) `print C` identical; AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 2 (2026-12-06): `analyze` finds 258 / 439 of Java 12.3's functions on it, 0 extra (no pattern search, PLT thunks or switch recovery yet: "AArch64, step 2"), decompiler not started (Superseded: "analysis and decompiler not started"); ARM (32-bit) not started; project store in part |
 
@@ -270,7 +270,7 @@ tools were decided on 2026-12-05 (`../DESIGN.md`).
 
 ```sh
 ghidra-rs analyze <pe32|elf64|psp-prx> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
-                         [--decomp-prelude <out>] [--facts <out> [--protos <file>]] [--seeds <csv> | --functions-from <csv>]... [--store <file>] [--sla <file>]
+                         [--decomp-prelude <out>] [--facts <out> [--protos <file>] [--exports <dir>]...] [--seeds <csv> | --functions-from <csv>]... [--store <file>] [--sla <file>]
 ```
 
 `--facts` is stage S10, slices 2 and 3 (below): the facts `load facts` reads, from this
@@ -9297,6 +9297,74 @@ same lists (the `.miss` lists compared address by address).
 **What is left** is 52 functions (43 silent, 9 loud) of the table above. None has a traced,
 single missing piece of a Java analyzer yet; the largest group to trace next is the eight loud
 ones (the purge of an external function).
+
+### The loader's purge of an import (branch `own-gap`, 2026-12-07)
+
+**Cause** of the eight loud misses of the table above. Java's PE loader gives an external
+function a stack purge from the library it is imported from
+(`Ghidra/Features/Base/src/main/java/ghidra/app/util/opinion/AbstractOrdinalSupportLoader.java:249-322`,
+`applyImports`): `LibraryLookupTable.getSymbolTable` reads `<library>.exports` from Ghidra's
+`symbols/win32` directories (`LibrarySymbolTable.read`,
+`Ghidra/Features/Base/src/main/java/ghidra/app/util/opinion/LibrarySymbolTable.java:415-455`),
+and a PURGE that is not -1 and within -1024..=1024 makes the function and sets its purge
+(java:309-319). Ghidra writes such a file from a library it finds on disk at import: on this
+desktop `~/.config/ghidra/ghidra_12.1.2_DEV/symbols/win32/` has `d3dx9_36.exports`,
+`msvcr80.exports`, `dbghelp.exports` and `xinput1_3.exports`, made from the game's install. So
+Java's facts have `extrapop="40"` at `D3DXLoadSurfaceFromFileInMemory` (PURGE 36 and the
+return address) and `unknown` at `D3DXVec3TransformCoord` (PURGE -1), and at `_BinkPause@8`
+(no file for `binkw32`). The own facts had no such input: an import without a prototype of the
+archives got `extrapop="unknown"` and the mark `underived`, which `load facts` refuses at a
+call ("the function at … are not derived").
+
+**Fix.** `analyze --facts … --exports <dir>` (repeatable, in Ghidra's order: the user's
+directory, then the install's `Ghidra/Features/Base/data/symbols/win32`; `EXPORTS` of
+`tools/facts-own.sh`). `ghidra-rs/src/factsout.rs`: `Exports::parse` reads a file's EXPORT
+elements, `Exports::purge` is the loader's rule, and `loader_purge` gives it to the `extref`
+record of the slot, to the thunks of the import (`JMP [slot]`) and to `call_purges` (the stack
+analysis at a call of the import). With `--exports` an import without a prototype is derived:
+its purge, or none as in Java. Without it nothing changes.
+Limits (`lean:` in the code): the `.ord` files, the forwards and NO_RETURN are not read. A name
+the table does not have that is an ordinal (`Ordinal_<n>`: Java renames it from the table,
+java:285-302) and a negative purge stay `underived`. The files are an input from outside the
+program, as `win32.protos` is: they have to be those Java's import read.
+
+**Test.** `loader_purges_from_an_exports_file` (`factsout.rs`): a purge, none for -1, for a
+value past 1024, for a name or a library without a table; an XML entity in a name; an ordinal
+and a file without PURGE are errors.
+
+**Numbers** (desktop, 2026-12-07, `heavy-run`; `rust/target/og/{rtti,purge}`; "before" is the
+vftable commit `56bebc9988`; `--exports` with the two directories above).
+
+| row | before `56bebc9988` | after |
+|---|---|---|
+| own facts, Java's list, M500 | 432 / 499 (15, 52) | 438 / 499 (6, 55) |
+| own facts, plain, M500 | 258 / 499 (105, 136) | 261 / 499 (97, 141) |
+| own facts, Java's list, M8 | 5 / 7 (1, 1) | 6 / 7 (0, 1) |
+| own facts, plain, M8 | 2 / 7 (1, 4) | 2 / 7 (0, 5) |
+| Java's facts, M500 / M8 | 484 / 499 (6, 9); 7 / 7 | the same |
+| `func` equal / different, Java's list | 42,336 / 2,641 | 42,375 / 2,602 |
+| `extref` equal / different, Java's list | 920 / 102 | 968 / 54 |
+| `data`, `string`, `undef`, `label`, `override`, Java's list | as "after" above | unchanged |
+| `underived` records, Java's list | 8,674 (705 functions) | 8,393 (424 functions) |
+| `func` equal, plain | 25,599 | 25,638 |
+
+Gained with Java's list: 0x40fca0, 0x4615a0, 0x5c5ba0, 0x5c64a0, 0x71af30, 0x74fae0 (M500),
+0x401080 (M8); plain: 0x4615a0, 0x5c5ba0, 0x74fae0. Lost: none in any of the four own-facts
+rows; Java's rows have the same lists. Three of the nine loud ones are silent misses now
+(0x446c10, 0x4891e0: their stack variables or a `DAT_`; 0x47f890 is one Java's facts miss
+too), and 0x7a54b0 is still loud (the C++ name of Function ID). The six loud ones
+left with Java's list: 0x4098c0, 0x60e680, 0x760610 (decompiler errors), 0x75f610, 0x75ff90 ("not
+derived" at the function itself) and 0x7a54b0; only the last is in the gap.
+
+**The 70 `extref` records** that differed among the `underived` ones: 48 are equal now. Of the
+54 that still differ, 8 are `underived` (the ordinals of `xinput1_3` and others, C++ names) and
+46 are not: 18 are `_CIacos` … `_CIsqrt`, which Java does not demangle (here `CIpow` with
+`__cdecl`); 4 are the data imports `_acmdln` and `_adjust_fdiv`; 10 are `_Bink…@N` of
+`binkw32`, where Java has an `extrapop` (not traced: no `binkw32.exports` in the directories
+read); the rest are prototypes that differ (`_vswprintf`, `_amsg_exit`, `RaiseException`,
+`OpenProcess`), not read.
+
+The gap is 46 functions after this fix.
 
 ## MIPS32 and the PSP (MIPS-1, branch `mips-m1`, 2026-11-26)
 
