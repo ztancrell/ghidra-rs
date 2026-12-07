@@ -512,3 +512,38 @@ fn psp_exports_and_import_stubs() {
         std::str::from_utf8(&purges).unwrap().lines().map(|l| l.split(' ').nth(2).unwrap()).collect();
     assert_eq!(thunks, ["-", "-", "EXTERNAL"]);
 }
+
+// AArch64 (step 2): the entry point and a `bl` target are functions, `cbz` and `ret` end and
+// split the flow as their p-code says, and no pattern search makes a function of unreached code.
+#[test]
+fn discover_functions_aarch64() {
+    let path = Sleigh::aarch64_sla_path();
+    assert!(path.exists(), "{} is missing: run rust/build-sla.sh first", path.display());
+    let sl = Sleigh::load(&path).unwrap();
+    let words: [u32; 10] = [
+        0xa9bf_7bfd, // 101000 stp x29,x30,[sp,#-0x10]!
+        0x9400_0005, // 101004 bl 0x101018
+        0xb400_0040, // 101008 cbz x0,0x101010
+        0xd503_201f, // 10100c nop
+        0xa8c1_7bfd, // 101010 ldp x29,x30,[sp],#0x10
+        0xd65f_03c0, // 101014 ret
+        0x5280_0020, // 101018 mov w0,#1
+        0xd65f_03c0, // 10101c ret
+        0x5280_0040, // 101020 mov w0,#2: reached by nothing
+        0xd65f_03c0, // 101024 ret
+    ];
+    let text = Section {
+        name: ".text".into(),
+        exec: true,
+        readonly: true,
+        zero_tail: 0,
+        addr: 0x10_1000,
+        data: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+    };
+    let img = Image { sections: vec![text], entry: Some(0x10_1000), elf64: true, aarch64: true, ..Image::default() };
+    let an = Analysis::run(&img, &sl, &[], false).unwrap();
+    assert_eq!(an.funcs.iter().copied().collect::<Vec<_>>(), [0x10_1000, 0x10_1018]);
+    assert_eq!([an.body_size(0x10_1000), an.body_size(0x10_1018)], [24, 8]);
+    assert_eq!(an.insns.len(), 8);
+    assert!(!an.insns.contains_key(&0x10_1020));
+}
