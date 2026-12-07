@@ -305,11 +305,25 @@ impl Func {
         } else if let Some(n) = raw.strip_prefix('@').filter(|n| sized(n)) {
             (self.name, self.model) = (n.rsplit_once('@').map_or(n, |x| x.0).to_string(), Some("__fastcall"));
         } else if let Some(n) = raw.strip_prefix('_').filter(|n| !n.starts_with('_') && !n.contains('@')) {
-            (self.name, self.model) = (n.to_string(), Some("__cdecl"));
+            match cdecl_c_name(raw) {
+                true => (self.name, self.model) = (n.to_string(), Some("__cdecl")),
+                false => self.name = raw.to_string(),
+            }
         } else {
             self.name = raw.to_string();
         }
     }
+}
+
+/// Whether `MicrosoftDemangler.demangle` at a function makes `_name` a `__cdecl` C function
+/// (`MDObjectC`, `MicrosoftDemanglerUtil.processItem`). It does not where MDMang reads the name
+/// as something else: `_CIpow` starts as the reserved `_C…` names do and stays as it is.
+fn cdecl_c_name(raw: &str) -> bool {
+    let ctx = crate::mdmang::Context { arch: 32, is_function: true };
+    matches!(
+        crate::mdmang::microsoft_demangle(raw, ctx),
+        Ok(Some(d)) if d.kind == crate::mdmang::Kind::Function && d.calling_convention.as_deref() == Some("__cdecl")
+    )
 }
 
 /// The namespaces Java's demangler puts a symbol in, the outermost first
@@ -2337,6 +2351,20 @@ fn pointee_name(ex: &Exporter, defs: &BTreeMap<u32, Def>, to: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The demangler at a function: `_initterm` is the C function `initterm`, `_CIpow` stays.
+    #[test]
+    fn c_names_the_demangler_takes() {
+        assert!(cdecl_c_name("_initterm"));
+        assert!(cdecl_c_name("_purecall"));
+        assert!(!cdecl_c_name("_CIpow"));
+        assert!(!cdecl_c_name("_CIacos"));
+        let mut f = Func::default();
+        f.named("_CIpow");
+        assert_eq!((f.name.as_str(), f.model), ("_CIpow", None));
+        f.named("_initterm");
+        assert_eq!((f.name.as_str(), f.model), ("initterm", Some("__cdecl")));
+    }
 
     /// `AbstractOrdinalSupportLoader`: the purge of a library's `.exports` file, none for -1, a
     /// value past 1024, a name or a library without one; an ordinal is not ported.

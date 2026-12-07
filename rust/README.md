@@ -22,7 +22,7 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | Milestone | State | Measured |
 |-----------|-------|----------|
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
-| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-07, desktop, branch `own-gap` on master `9af12022f8`, "The own-facts gap on master `9af12022f8`"): 438 / 499 (87.8%) with Java's function list and 261 / 499 (52.3%) with plain discovery (with `--exports`, "The loader's purge of an import"). Superseded (2026-12-06): 425 / 499 (85.2%) with Java's function list on master `f86c2fdf00` (branch `own-silent`), 423 / 499 (84.8%) on branch `m3-rest` with master `a0dd7ff5e3`; the two together are not measured at this merge. With plain discovery 255 / 499 (51.1%) on both. Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
+| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-07, desktop, branch `own-gap` on master `9af12022f8`, "The own-facts gap on master `9af12022f8`"): 439 / 499 (88.0%) with Java's function list and 262 / 499 (52.5%) with plain discovery (with `--exports`, "The loader's purge of an import"). Superseded (2026-12-06): 425 / 499 (85.2%) with Java's function list on master `f86c2fdf00` (branch `own-silent`), 423 / 499 (84.8%) on branch `m3-rest` with master `a0dd7ff5e3`; the two together are not measured at this merge. With plain discovery 255 / 499 (51.1%) on both. Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
 | 3. Decompiler | most stages ported | M500 with Java's facts on branch `m3-rest` with master `a0dd7ff5e3` merged (desktop, 2026-12-06, "`m3-rest` brought up to master"): 484 / 499 (97.0%; loud 6, silent 9) against the Java C captured on the Mac; Superseded: 480 / 499 (loud 10, silent 9), master `a0dd7ff5e3` before `m3-rest`; 489 / 499, 0 silent, against an earlier capture not on the desktop now; branch `m3-rest` 493 / 499 (2026-11-25), against that earlier capture too |
 | 4. More processors, project DB | in part | MIPS-1, -2, -5 done; MIPS-3 11,398 / 11,399 of Java's functions (switch tables by pattern); MIPS-4 first step 497 / 500 (99.4%) `print C` identical; AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 2 (2026-12-06): `analyze` finds 258 / 439 of Java 12.3's functions on it, 0 extra (no pattern search, PLT thunks or switch recovery yet: "AArch64, step 2"), decompiler not started (Superseded: "analysis and decompiler not started"); ARM (32-bit) not started; project store in part |
 
@@ -9365,6 +9365,65 @@ read); the rest are prototypes that differ (`_vswprintf`, `_amsg_exit`, `RaiseEx
 `OpenProcess`), not read.
 
 The gap is 46 functions after this fix.
+
+### C names the demangler leaves, and what is left of the gap (branch `own-gap`, 2026-12-07)
+
+**Cause** of 0x7649e0 (`_CIpow()`, here `CIpow()`). `analyze --facts` took every `_name`
+symbol for a `__cdecl` C function and dropped the `_` (a rule of its own, `Func::named`).
+Java's Demangler analyzer asks `MicrosoftDemangler` at the external function
+(`MicrosoftMangledContext.shouldInterpretAsFunction`,
+`Ghidra/Features/MicrosoftDemangler/src/main/java/ghidra/app/util/demangler/microsoft/MicrosoftMangledContext.java:64-73`),
+and for `_CIpow` it gives no `__cdecl` function (the result of the port, `mdmang.rs`; which rule
+of MDMang decides it is not read), so the
+name stays and the model is unknown. `_initterm`, `_purecall` and the like do become
+`initterm` with `__cdecl`.
+
+**Fix** (`ghidra-rs/src/factsout.rs`, `cdecl_c_name` in `Func::named`): the `_` is dropped
+only where the demangler port (`mdmang::microsoft_demangle` at a function) gives a `__cdecl`
+function. Limit: a data import (`_acmdln`, `_adjust_fdiv`: no function there, so Java asks
+with "not a function") is still asked as a function; 4 `extref` records.
+
+**Test.** `c_names_the_demangler_takes` (`factsout.rs`): `_initterm` and `_purecall` are C
+functions, `_CIpow` and `_CIacos` are not, and `named` keeps or drops the `_` by it.
+
+**Numbers** (desktop, 2026-12-07, `heavy-run`; `rust/target/og/{purge,name}`; "before" is
+`c731d128b6`; both with `--exports`). This is the final binary of the branch.
+
+| row | before `c731d128b6` | after |
+|---|---|---|
+| own facts, Java's list, M500 | 438 / 499 (6, 55) | 439 / 499 (6, 54) |
+| own facts, plain, M500 | 261 / 499 (97, 141) | 262 / 499 (97, 140) |
+| own facts, Java's list, M8 | 6 / 7 (0, 1) | 6 / 7 (0, 1) |
+| own facts, plain, M8 | 2 / 7 (0, 5) | 2 / 7 (0, 5) |
+| Java's facts, M500 / M8 | 484 / 499 (6, 9); 7 / 7 | the same |
+| `func` equal / different, Java's list | 42,375 / 2,602 | 42,386 / 2,591 |
+| `extref` equal / different, Java's list | 968 / 54 | 986 / 36 |
+| `data` equal / different / missing / extra, Java's list | 234,321 / 9,618 / 27,563 / 6,028 | 234,339 / 9,600 / 27,563 / 6,028 |
+| `label` equal / different, Java's list | 206,589 / 1,111 | 206,593 / 1,107 |
+| `func` equal, plain | 25,638 | 25,649 |
+
+Gained: 0x7649e0, with Java's list and plain. Lost: none in any of the four own-facts rows;
+Java's rows have the same lists.
+
+Checks (desktop, `heavy-run`, on this tree with every `.sla` built by `build-sla.sh`):
+`cargo test --release -p ghidra-rs` 239 passed, 0 failed in 14 result lines; `cargo fmt
+--check` and `cargo clippy --release --all-targets -- -D warnings` clean.
+
+**What is left** is 45 functions (`rust/target/og/name/gap.txt`).
+
+| cause | functions | examples | Java analyzer or class | state |
+|---|---|---|---|---|
+| not traced: the prototype, a call's arguments or the flow differ in the C | 10 | 0x410b50, 0x429b80, 0x565180, 0x6b0260, 0x78ecb0, 0x798f50, 0x4b8e50, 0x4ceea0, 0x62e650, 0x5d9cb0 | a callee's record or an override (inferred) | open |
+| the function's own stack variables, `local_` against `Stack_` | 8 | 0x4324b0, 0x48b8c0, 0x53dcf0, 0x544cf0, 0x559790, 0x6b21e0, 0x6c3cb0, 0x446c10 (loud before the purge fix) | `FunctionStackAnalysisCmd`, `NewFunctionStackAnalysisCmd`; not traced | open |
+| a `DAT_` label Java has at a constant (`DAT_9fe1234a`, outside every block, 4) | 7 | 0x7709e0, 0x78f700, 0x799060, 0x79ff80, 0x72fcc0, 0x40ffb0, 0x751740 | not traced; `ConstantPropagationContextEvaluator.evaluateConstant` (`ConstantPropagationContextEvaluator.java:158-179`) lets such a constant through, where the reference is made is not found | open |
+| the size of a `DAT_`, `undefined` against `undefined4`, both ways | 7 | 0x4296b0, 0x46a4a0, 0x4c0070, 0x4e8580, 0x4ec930; 0x407aa0, 0x5c0a40 | `ConstantPropagationContextEvaluator.createData`; the own size is read from one instruction (`Exporter::accesses`), Java's from the propagator across instructions; the rule is not traced | open |
+| a `CALL_RETURN` flow override Java has | 3 | 0x41d5f0, 0x4ec780, 0x4f0370 | `FindNoReturnFunctionsAnalyzer`, `SharedReturnAnalyzer` | open |
+| `DAT_0040fb97` in a code block; `PTR_DAT_` against `PTR_LAB_`; an indirect jump Java keeps | 3 | 0x40ff50, 0x42c340, 0x4f15d0 | not traced | open |
+| `__alloca_probe`, here `__chkstk` (the callee 0x9ee940) | 2 | 0x40e770, 0x6c71e0 | traced, not ported: the labelled pattern of `Ghidra/Processors/x86/data/patterns/x86win_patterns.xml:94-97` (`<funcstart label="__alloca_probe"/>`); `FunctionStartAnalyzer.setFunctionLabel` (`Ghidra/Features/BytePatterns/src/main/java/ghidra/app/analyzers/FunctionStartAnalyzer.java:338-366`) makes the label primary, and Function ID adds `__chkstk` as a second label (`ApplyFidEntriesCommand.addSymbolToFunction`, java:479-483). `start_hits_x86` of `analysis.rs` does not search the seven labelled patterns (`lean:` there) | open |
+| a callee's `extrapop` | 2 | 0x404960, 0x52f1eb | `FunctionPurgeAnalysisCmd`; script-made where the callee is one of mercs2's re-made owners (`DESIGN.md`, Open questions, 2026-12-04): needs the user's call, not checked per callee | open |
+| `switchD_02326780::switchdataD_00403060`, here `thunk_FUN_02561db0` | 1 | 0x403060 | not traced | open |
+| loud: a callee Function ID names with a C++ name (`GMatrix2D::TransformByInverse` at 0x75fcb0) | 1 | 0x7a54b0 | `FidAnalyzer`, then `DemangledFunction.applyTo`: the namespace and the prototype of the mangling are not derived | open |
+| a `DAT_` the own facts have and Java does not (`&DAT_01286c50 + iVar12`, Java `iVar12 + 0x1286c50`) | 1 | 0x4891e0 (loud before the purge fix) | not traced | open |
 
 ## MIPS32 and the PSP (MIPS-1, branch `mips-m1`, 2026-11-26)
 
