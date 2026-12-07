@@ -2640,7 +2640,9 @@ pub(crate) fn output_prototype(fd: &mut Funcdata, _: &Arch) -> Result<i32> {
                 (v.space, v.offset, v.size) == (Space::Sleigh(space), offset, size)
             }
             Some(Storage::Stack { offset, size }) => (v.space, v.offset, v.size) == (Space::Stack, offset, size),
-            Some(Storage::Join(_)) => return err("ActionOutputPrototype: a size-locked join output is not ported"),
+            Some(Storage::Join(_) | Storage::FloatExt { .. }) => {
+                return err("ActionOutputPrototype: a size-locked join output is not ported")
+            }
             None => false,
         };
         if same {

@@ -1519,10 +1519,18 @@ impl PrintC<'_> {
                 // made (`setSymbolProperties`): a function or an external reference
                 if let Some(e) = super::infertypes::query_global(self.arch, off, size) {
                     let whole = if e.externref { self.arch.externref_size() } else { 1 };
-                    if e.addr != off || size != whole {
-                        return err("print C: part of an external reference (pushPartialSymbol of a code pointer) is not ported");
+                    // HighVariable::setSymbol: the symbol offset is -1 (the whole symbol) for a
+                    // varnode that is the symbol's data-type at its address, and also for one
+                    // that starts past the data-type (`overlapJoin` finds no overlap): the
+                    // `code` of a function is 1 byte and its entry up to 8 (`consumeSize`), so
+                    // a read of code bytes after the first prints the function's name
+                    // (`pushSymbolDetail`: `pushSymbol`). Any other offset is a part of the
+                    // symbol or a mismatch
+                    let past = off - e.addr >= u64::from(whole);
+                    if !past && (e.addr != off || size != whole) {
+                        return err("print C: part of a function or an external reference (pushPartialSymbol of a code pointer, pushMismatchSymbol of a function) is not ported");
                     }
-                    let name = if e.externref { self.externref_name(off)? } else { self.function_name(off)? };
+                    let name = if e.externref { self.externref_name(e.addr)? } else { self.function_name(e.addr)? };
                     self.check_scope_depth(&name)?;
                     return self.push_atom(Atom::Name(name));
                 }
