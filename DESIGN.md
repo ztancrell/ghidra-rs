@@ -2,13 +2,23 @@
 
 ## Idea
 
-A fast, headless reverse-engineering core in Rust that lives next to upstream Ghidra.
-It reuses Ghidra's processor specs (SLEIGH) as data and doesn't rewrite Ghidra 1:1.
-It covers load → disassemble → p-code → function/xref analysis, as a CLI and a library,
-so large binaries and batch runs are much faster than Ghidra's Java pipeline.
+A fast, headless reverse-engineering tool in Rust that replaces Java Ghidra for headless
+and AI-agent work: load → disassemble → p-code → analysis → decompile → edit, with no Java
+at run time. It reuses Ghidra's processor specs (SLEIGH) as data. Agents drive it through
+a small MCP server and a CLI with compact output; people and scripts use the same CLI and
+library. The GUI, debugger and version tracking stay in Java Ghidra.
+
+Superseded (2026-12-05): "a core that lives next to upstream Ghidra" and "doesn't rewrite
+Ghidra 1:1", the idea until 2026-12-05.
 
 ## Decided
 
+- 2026-12-05: Goal: replace Java Ghidra for headless and agent reverse engineering (the
+  user's decision, after looking at wrong-nebula/forma, a Rust tool for AI agents). Done
+  means: analysis without Java's facts matches Java's, the decompiler is checked on more
+  than mercs2, an agent can edit (rename, retype, comment) and see the C, and an MCP
+  server exists. Supersedes the 2026-11-11 "core, not a full rewrite" entry for the
+  headless part; no GUI still holds.
 - 2026-11-11: Scope is a headless Rust core, not a full rewrite. No GUI for now.
 - 2026-11-11: Rust code lives in `rust/` (a Cargo workspace). The upstream Java/C++ tree stays as it is.
 - 2026-11-11: Processor support comes from compiled `.sla` files that Ghidra's existing
@@ -297,6 +307,33 @@ so large binaries and batch runs are much faster than Ghidra's Java pipeline.
 - 2026-11-26 (MIPS-4): the reference decompiler loads a PRX as a `<binaryimage>` file that
   `ghidra-rs prx-xml` writes (the system's libbfd reads no MIPS ELF), and ghidra-rs's console
   loads the same file. Claude's call from evidence; the user may override.
+- 2026-12-04: `--seeds` / `--functions-from`: a function only the seeds bring (discovery does not
+  find it) stays a function a script made after auto-analysis: no purge, no stack variables, its
+  instructions size no data. Measured against the other rule (full analysis, branch `seeds-full`,
+  `734bd6be6d`, option `--seeds-analyzed`, not merged): own facts M500 with Java's function list
+  417 / 499 (silent 64) against 399 (silent 82), `func` records equal 41,520 against 26,333; Java's
+  project ran its analyzers on about 106 of the ~17,000 seed-only functions. User's decision.
+  Open: which seed-only functions Java did analyze, and why (3 M500 functions, 0x5b48e0, 0x5c1880,
+  0x6fc7e0, are identical only under the other rule).
+  Superseded in part (2026-12-06): "its instructions size no data" is refined, see the 2026-12-06
+  entry below.
+- 2026-12-05: The project store's four open choices, as proposed (user's decision): one store file per
+  project, passed as `--store` (not a directory); the store keeps the final state, not a log of
+  edits; no function is created where nothing decodes (Java makes a one-byte one); derived flow
+  overrides and thunks are stored only as exceptions. The decompiler's edits (function and
+  variable names, comments) go in the same file
+  (`rust/README.md`, "Project store").
+- 2026-12-05: The MCP server gets three edit tools, `rename`, `retype` and `comment` (not one
+  generic `edit` tool taking a console line). Each writes to the open project's `--store` file
+  and returns the function's new C. With no `--store` open, edits are kept in memory for the
+  session and lost when it ends. User's decision.
+- 2026-12-06: Data sized outside function bodies (branch `facts-gap3`), as Java's
+  ConstantPropagationAnalyzer (`findLocationsRemoveFunctionBodies`, `analyzeSet`). Three choices,
+  user's decision: an instruction of a seed-only function sizes data when the analysis without
+  seeds disassembled it anyway (purge and stack variables unchanged); the old case (an
+  instruction in an auto-analysed function) stays next to Java's rule, a union, until its
+  regressions are measured; an address held in a register outside a function body is not sized
+  yet (`lean:` in `factsout.rs`). Measured in `rust/README.md`, "Own-facts gap by record kind".
 
 ## Milestones
 
@@ -614,6 +651,7 @@ so large binaries and batch runs are much faster than Ghidra's Java pipeline.
    as on the export branch. Not run: M500, the full pass. See `rust/README.md`, "Integration `m3-int7`".
    Java-facts gap (2026-11-20, branch `gap-javafacts`, M500 identical of 499): 461 (loud 22, silent 16) -> 467 (loud 23, silent 9), M8 7 / 7, the 57 M8 bars as `analysis-queue`. Fixed: `void` is the size-0 TypeVoid (3 silent), a function symbol covers its facts size of 2 to 8 bytes (`FunctionSymbol::consumeSize`; 2 silent, 1 silent now loud), `isString` takes the empty string (1 silent). Of the 9 silent left, 8 are reference-version differences: `/opt/ghidra` is 12.3 and its decompiler lacks GP-7356 (`register0x00000010` for `register_ESP`) and GP-7474 (`_BinkPause_8`); the repo C++ replaying Java's debug XML (`DecompileRef.java` with `DECOMP_DEBUG_DIR`) prints what ghidra-rs prints. The ninth (0x47f890, variable numbering) is open. Superseded: the 461 / 16 counts above.
    Java-facts gap, continued (2026-11-20, branch `gap-javafacts2`, M500 identical of 499): 467 (loud 23, silent 9) -> 469 (loud 21, silent 9), M8 7 / 7. The deindirect restart is ported: `ActionDeindirect` records the call as an override (`Override::insertDeindirect`) and asks for a restart when the callee does not return, is inlined, or has a locked prototype the call cannot take; the `universal` group (`ActionRestartGroup`, at most 1 restart) clears the function (`clearAnalysis`) and runs again, and the flow makes the call direct (`Override::applyIndirect`). The restart starts from the prototype the decompile started with, where the C++ clears only the unlocked inputs and output of the one it has. Of the 9 functions that stopped there, 2 are identical; 7 stop at later not-ported paths: a call to a locked varargs prototype 4, a logical value in a join varnode (subflow) 2, a data-type needing resolution in `setcasts` 1. 0x47f890 is a reference-version difference too: decomp_dbg built from this repo's C++, on Java's debug XML with Java's options, prints `auStack_82 [2]` where Java prints `uStack_90` and `unaff_EDI`, as ghidra-rs does; so all 9 silent are reference-version differences. Correction: `/opt/ghidra` is 12.2 (its application.properties) and this repo's source is 12.3. Superseded: the 467 / 23 counts, "`/opt/ghidra` is 12.3" and "0x47f890 is open" above. Then a logical value in a join varnode (`SubvariableFlow::getReplacementAddress` with `renormalizeJoinAddress`, little-endian) is ported: 469 (loud 21, silent 9) -> 470 (loud 20, silent 9), M8 7 / 7; 0x5cee30 is identical, 0x5d8680 and 0x5d87c0 now stop at a call to a locked varargs prototype, which 7 functions stop at. 0x4098c0 stops at type propagation into a union. Superseded: the 469 / 21 counts. Then a call to a locked varargs prototype is ported (`funcLinkInput` with `initActiveInput` and the fixed position of each locked parameter, `sortFixedPosition` in `buildInputFromTrials`; `lateRestriction` refuses to give a varargs call a non-varargs prototype, as `isCompatible` does, and a varargs call taking a varargs prototype stays loud), and the name recommendations stay for a restart (the C++ keeps `nameRecommend`; the restart lost `local_80` of 0x6c3cb0): 470 (loud 20, silent 9) -> 473 (loud 16, silent 10), M8 7 / 7, the M8 bars unchanged (57 lines). 0x4b8e50, 0x5d84e0 and 0x5d87c0 are identical; 0x5d8680 stops at StringSequence, 0x5e66c0 at `getTypePartialStruct`, 0x74d520 at type propagation into a struct. 0x6c3cb0 is newly silent and no version difference (the repo C++ on Java's debug XML prints Java's C): in the pass after the restart the C++ gives the COPYs in the split return blocks the global's types (`char`, `float`) where ghidra-rs keeps `undefined1` / `undefined4`, so ghidra-rs prints `DAT_014e0432 = 1` for `'\x01'` three times; the first passes agree, and keeping the global scope's symbols over the restart did not change it. Superseded: the 470 / 20 counts. Then the global scope keeps its symbols over a restart (`Funcdata::clear` clears the local scope only) and a type-locked data symbol of an unknown data-type is size-locked (`Symbol::checkSizeTypeLock`), so `ActionNameVars` gives it the type of its high variable (`overrideSizeLockType`) and the varnodes of the pass after the restart take that type from the symbol (`setSymbolProperties`, the global scope before the facts): 473 (loud 16, silent 10) -> 474 (loud 16, silent 9), M8 7 / 7, the M8 bars unchanged (57 lines); 0x6c3cb0 is identical. Superseded: the 473 / 10 counts and "0x6c3cb0 is newly silent" above. Then `StringSequence` is ported up to its validity (the constructor: `collectCopyOps`, `checkInterference`, `formByteArray`); a COPY that roots no sequence of four characters in an array of the symbol is left alone, a valid one and a symbol of a struct or union stay loud (`StringSequence::transform` is not ported): 474 (loud 16, silent 9) -> 478 (loud 11, silent 10), M8 7 / 7, the M8 bars unchanged (57 lines). 0x5a9b80, 0x5bed50, 0x5d8680 and 0x740a90 are identical. 0x5d9a20 is newly silent and a reference-version difference: decomp_dbg built from this repo's C++, on Java's debug XML, prints what ghidra-rs prints (early returns where Java nests if / else); which 12.3 change it is was not traced (GP-7115, which splits out `BlockIfNoExit`, is a candidate). Superseded: the 474 / 16 counts. On the 12.3 reference (`rust/target/ref123/`, Ghidra 12.3 built from this repository, `GHIDRA` names the install) the row is 487 (loud 11, silent 1: 0x5c64a0), M8 7 / 7. Superseded: the 478 / 10 counts (12.2) as the measure. With Java's facts loaded, name tokens (function, variable, type, field and label names, not constants) print as Java's `PrettyPrinter` prints them through `IllegalCharCppTransformer` (`DecompileResults.getDecompiledFunction`; a namespace prefix, printed by `emitSymbolScope` as syntax, is kept): `_BinkPause@8` -> `_BinkPause_8`, 488 (loud 11, silent 0), M8 7 / 7; without facts names print as the C++ console prints them (M8 bars unchanged, 57 lines). A non-ASCII letter in a name fails loudly (`Character.isLetter` is not ported). `lateRestriction` is ported for every prototype a deindirected call takes, locked or not, with `FuncProto::isCompatible` (`ProtoModel::isCompatible`: the facts' `unknown` model is compatible with the default; both outputs locked compare storage and data-type; extrapop; varargs, where an unlocked call may take a varargs prototype; call fixup; no-return), so an unlocked callee that is not compatible restarts as in the C++, no longer copied; a varargs prototype onto a call still recovering its inputs fails loudly (`collectUnlockedTrials`), one onto a call not recovering them restarts. A call fixup no longer stands for `isInline` (no prototype is inline: the facts refuse the flag); a prototype with its own effect or likely-trash list is refused by the facts. Java-facts row on 12.3 unchanged: 488 (loud 11, silent 0), M8 7 / 7; M8 bars unchanged. A restart keeps the prototype as the pass before left it (model, extrapop, flags, as `Funcdata::clear` keeps `funcp`) and clears only its unlocked output and `returnBytesConsumed` (`FuncProto::clearUnlockedOutput`; a size-locked output back to an unknown data-type, `resetSizeLockType`). Superseded: "the restart starts from the prototype" above. Small fixes after a review: a restart keeps the join records (global in the C++, `AddrSpaceManager`); `renormalizeJoinAddress` in SubvariableFlow fails loudly on a constant piece (`!addr1.isConstant()`) and on a big-endian target; a function record's malformed `size` attribute is a facts error, no longer read as 0; a cached global symbol without a data-type fails loudly instead of skipping the facts. Not done: `findContainer`'s smallest container in `query_global` (functions are still checked before external references) and the split of `string_sequence_valid` (constseq.rs).
+   Java-facts gap, the loud functions (2026-11-25, branch `m3-rest`, 12.3 reference, M500 identical of 499): 489 (loud 10, silent 0) -> 493 (loud 6, silent 0), M8 7 / 7. The 489 is master b0738cc3a7 measured on the MacBook before the branch; the 488 (loud 11) recorded above was not reproduced there, and which function differs was not traced. None of the 10 stopped at `ValueSetSolver` or `RulePiecePathology` (both ported earlier), `StringSequence::transform`, `findContainer` or `Character.isLetter`: they stopped at data-type paths of S6b and at the facts' prototypes. Ported: (1) a pointer to anything other than a union is its own resolution (`TypePointer::findResolve`, `resolveInFlow`; `TypeFactory::resolves_to_self`) for every reader of a facing type (`setcasts`, type propagation, `SplitDatatype`, `opUndoPtradd`, the constant and symbol printers), with the decisions of `ActionSetCasts::tryResolutionAdjustment` and `tryResolutionCopy` (`Datatype::findCompatibleResolve` of a pointer, array, structure and union); a resolution to a field (`ResolvedUnion`, `ScoreUnionFields`, unionresolve.cc) still fails loudly: 0x4bff10 (`(HWND)0x0`) is identical. (2) `SplitDatatype::buildOutConcats` (little-endian): the PIECE ops that rebuild the output of a split COPY or LOAD that something reads, its proto-partial pieces and its partial root, which `Merge::groupPartials` groups: 0x5e66c0 is identical. (3) `TypeStruct::getSubType` (`getFieldIter`) in the type store, a piece of a structure as a partial struct in the three `getExactPiece` ports, and a structure or union among the stack hints of `restructure_varnode`: 0x74d520 (`_SYSTEMTIME` fields on the stack) and 0x7a54b0 are identical. (4) Java's `Character.isLetter` for name tokens: the table of the UTF-16 units that are letters (`isletter.rs`, printed by `tools/ghidra/IsLetterRanges.java` on the reference's Java 25); no name of the corpora has one outside ASCII. Superseded: "A non-ASCII letter in a name fails loudly (`Character.isLetter` is not ported)", "the CONCAT of split outputs (`buildOutConcats`...)" as a loud error, "a piece of a structure" as a loud error of `getExactPiece` (a piece of a union or an enumeration still is one), "a structure or union on the stack: not ported", and "type propagation into a struct, union or enum" (a structure gives its field, a union or enumeration has no sub-type; `downChain` into a structure or array still fails). The 6 loud left: 0x4098c0 a piece of a union (`TypePartialUnion`, then `ScoreUnionFields`); 0x60e680 `TypePointer::downChain` into a structure (`TypePointerRel` and the structure paths of `RulePtrArith`); 0x494400 part of a function symbol in `print C`; 0x75f610 a prototype with only its inputs or only its output locked; 0x75ff90 and 0x760610 a join storage in a prototype of the facts. Not done: `StringSequence::transform` and `HeapSequence::transform` (the built-in string copy user-op, the internal string and their printing; no function of any corpus reaches them, so nothing would check the port); `findContainer`'s smallest container in `query_global` (open: with Java's facts the C++ asks Java through `ScopeGhidra`'s cache, so the symbol that answers depends on the order of the queries; the owner's choice); the parameter symbols of a locked prototype in the local scope ("a piece of a locked stack parameter", the largest loud group of the full pass: 72 misses in `r5slock`, `r5dtlocksv` and `svlock`). Checks: `bars.sh` on the MacBook, M8 all 57 lines and the first 5 M500 pairs (`stack`, `stackhigh`, `funclink`, `heritage`, `paramdouble`) equal to the full pass of 3e44b31ec6 (no decompiler or tools change between it and master b0738cc3a7). The full pass was not finished: on the MacBook alone, with a cold reference cache and another bars run beside it, an M500 pair took about 26 minutes (57 M500 pairs and the switch corpus left), so it was stopped after 62 of 133 pairs and the branch is not merged. No miss of that earlier full pass has one of the errors this branch removes (its loud misses: a piece of a locked stack parameter 72, a multistage jump table 8, a second table after the partial function 4, the dead-code restart 2, `ActionParamDouble` 1).
    Full pass 2026-11-18 (249c32cf94): 133 / 133 pairs, silent 0 in every pair, none worse than `m3-int6`;
    `r5s`, `r5slock`, `r5dtlocksv` and `pmd` M500 gained identical functions. Superseded: "Not run: M500, the full
    pass". Merged to master with the reference-output cache of `decomp-diff.sh`.
@@ -713,6 +751,13 @@ so large binaries and batch runs are much faster than Ghidra's Java pipeline.
    known reference timeout on 0x6b21e0; it does not finish in 1500 s), `pcd-m500` 493 -> 499 and
    `pmd-m500` 496 -> 499 (loud 0). The rest are equal apart from "all outputs identical" on 0x4c48d0.
    Superseded: "Not run: the full pass" for `int8`. See `rust/README.md`, "Full pass of `int8`".
+   Own-facts gap, stack variables (2026-12-04, branch `facts-gap2`): with `--seeds` or
+   `--functions-from` a function's stack variables are walked on the analysis without seeds, as
+   its purge already was (its body there, none where it is a thunk there). Own facts with Java's
+   function list 413 (loud 18, silent 68) -> 417 (18, 64), plain 243 unchanged, M8 bars unchanged.
+   Most of causes 2 and 4 of the 2026-11-25 measurement are mercs2's FoldSlotFragments edits made
+   after auto-analysis, not analyzer differences (612 of 872 purge records, 418 of 452 stack
+   records). See `rust/README.md`, "Stack variables from the analysis without seeds".
    S7 (merging into high variables) in part on branch `m3-s7`: the merge actions `assignhigh`
    .. `copymarker` (`merge.rs`, `variable.rs`, `cover.rs`); `print raw` with high variables at
    `break start inputprototype`: M8 8 / 8, M500 492 / 499 (rules on) and 492 / 499 (types on), also with create indices.
@@ -789,6 +834,8 @@ scripts live", decided 2026-11-15 (plain files, see Decided).
   (`rust/README.md`, "The archive read in Rust").
   Superseded in part: "a rule ... ported with an approximation is written and measured instead" is
   decided (2026-11-17, see Decided): approximations give way to ports; the other choices stay open.
+  Superseded in part (2026-12-04): the `--seeds` choice is decided (see Decided): such a function
+  stays script-made.
 - 2026-11-17: Choices of S10 slice 3 made without the user, to confirm or change (`rust/README.md`,
   "Stage S10, slice 3"): `PseudoDisassembler.checkPseudoBody` is ported whole although, with the
   references of all discovered code at once, it loses 452 labels of SecuROM's code that Java has
@@ -814,6 +861,7 @@ Open (asked 2026-11-17, with the project store):
   as `--store` (not a directory); final state, not a log of edits; a function is not created
   where nothing decodes (Java makes a one-byte function); derived flow overrides and thunks
   with only the exceptions stored.
+  Superseded (2026-12-05): decided, see Decided.
 - Whether ExportBindings `--recover` and AuditRecoveredFunctions `--remove-empty` get ported
   (both fail by name now), and whether mercs2 switches its pipeline to the store.
 
@@ -830,3 +878,11 @@ Open (asked 2026-11-26, with MIPS-1; details in `docs/plans/mips-psp.md`):
   decided (MIPS-5, PSPSDK's import files in `rust/psp-nids`), see Decided; the calling
   convention is still open. Superseded (2026-11-26, MIPS-4): decided, `allegrex.cspec`, see
   Decided.
+- 2026-12-04: Choice of branch `facts-gap2` made without the user, to confirm or change: with
+  `--seeds` / `--functions-from`, the stack variables of a function discovery also finds come
+  from the analysis without seeds (its body there, none where it is a thunk there), as its
+  purge already did. Open with it, not decided: whether an owner that FoldSlotFragments made
+  again after its thunk was deleted counts as script-made (no purge; 612 records). It belongs
+  with the 2026-11-17 `--seeds` question.
+  Superseded (2026-12-04): confirmed by the user, merged; the `--seeds` part is decided (see
+  Decided). Open: the re-made owners (612 records).
