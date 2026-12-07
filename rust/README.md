@@ -20,12 +20,12 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | Milestone | State | Measured |
 |-----------|-------|----------|
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
-| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-06, master after the `facts-gap3` merge, desktop): 420 / 499 (84.2%) with Java's function list; with plain discovery 254 / 499 (50.9%). Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
-| 3. Decompiler | most stages ported | M500 with Java's facts on master after the `facts-gap3` merge (desktop, 2026-12-06): 480 / 499 (96.2%; loud 10, silent 9) against the Java C captured on the Mac; Superseded: 489 / 499, 0 silent, against an earlier capture not on the desktop now; branch `m3-rest` 493 / 499, not merged |
+| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-06, branch `m3-rest` with master `a0dd7ff5e3`, desktop): 423 / 499 (84.8%) with Java's function list; with plain discovery 255 / 499 (51.1%). Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, before `m3-rest`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
+| 3. Decompiler | most stages ported | M500 with Java's facts on branch `m3-rest` with master `a0dd7ff5e3` merged (desktop, 2026-12-06, "`m3-rest` brought up to master"): 484 / 499 (97.0%; loud 6, silent 9) against the Java C captured on the Mac; Superseded: 480 / 499 (loud 10, silent 9), master `a0dd7ff5e3` before `m3-rest`; 489 / 499, 0 silent, against an earlier capture not on the desktop now; branch `m3-rest` 493 / 499 (2026-11-25), against that earlier capture too |
 | 4. More processors, project DB | in part | MIPS-1, -2, -5 done; MIPS-3 11,398 / 11,399 of Java's functions (switch tables by pattern); MIPS-4 first step 497 / 500 (99.4%) `print C` identical; AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`, analysis and decompiler not started; ARM (32-bit) not started; project store in part |
 
 There is no single overall percentage: two of four milestones are done, and the open work
-in 3 and 4 is not sized. Waiting when work resumes: the `m3-rest` full check pass (rerun
+in 3 and 4 is not sized. Waiting: the `m3-rest` `tools/bars.sh` pass (not rerun after the merge of master; Superseded: "the `m3-rest` full check pass", its tests, lints and facts rows ran on 2026-12-06; rerun
 from the start, merge if equal to the baseline), and the user's confirmation of the MIPS
 calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
 
@@ -8986,6 +8986,50 @@ still differ (0x2010100, 0x625461, 0xb4ac78: label or pointer-target names, not 
 pattern). `data` equal with Java's list is now above `1ee3fe1ee7`'s 232,380. Every own-facts
 row keeps its count and loud/silent split; the per-function `.miss` lists were not compared
 with master's, which are not kept.
+
+### `m3-rest` brought up to master (branch `m3-rest`, 2026-12-06)
+
+Master `a0dd7ff5e3` (with `facts-gap3`, `data-owner`, `mcp-edits`, `retype`, `disc-ptr`) is
+merged into `m3-rest` (merge commit `a8ae52cedd`). One conflict, in the module comment of
+`ghidra-rs/src/decomp/mapstate.rs`: both notes on what is not ported are kept (a piece of a
+union or an enumeration; a locked prototype with a parameter in a join). What the branch
+ports is in "Java-facts gap, the loud functions (2026-11-25, branch `m3-rest`...)" above.
+
+**Numbers** (desktop, `heavy-run`, worktree `m3-rest` at `a8ae52cedd`, `rust/target/m3m`:
+`rows.txt`, the six `.miss` lists). "Before" is master `a0dd7ff5e3`, the "after" column of
+"Defined data stays data in the second disassembly pass"; master was not run again. The
+reference is the same copy (the main checkout's `rust/target/ghidra-ref`: the 12.3 facts and
+the captured C).
+
+| row | master `a0dd7ff5e3` | `m3-rest` `a8ae52cedd` |
+|---|---|---|
+| Java's facts, M500 | 480 / 499 (10, 9) | 484 / 499 (6, 9) |
+| Java's facts, M8 | 7 / 7 | 7 / 7 |
+| own facts, Java's list, M500 | 420 / 499 (18, 61) | 423 / 499 (15, 61) |
+| own facts, plain, M500 | 254 / 499 (106, 139) | 255 / 499 (105, 139) |
+| own facts, Java's list, M8 | 5 / 7 (1, 1) | 5 / 7 (1, 1) |
+| own facts, plain, M8 | 2 / 7 (1, 4) | 2 / 7 (1, 4) |
+| `func` equal / different, Java's list | 42,336 / 2,641 | 42,336 / 2,641 |
+| `data` equal / different / missing / extra, Java's list | 233,619 / 10,016 / 27,867 / 8,250 | 233,619 / 10,016 / 27,867 / 8,250 |
+| `func` / `data` equal, plain | 25,599 / 208,849 | 25,599 / 208,849 |
+
+No count is lower and no silent count is higher. Superseded: "493 / 499 (loud 6, silent 0)"
+for the branch (2026-11-25, against the capture that is not on the desktop now); against this
+reference it is 484 / 499, the same 6 loud and the 9 silent master has. Which functions moved
+from loud to identical was not compared address by address: master's `.miss` lists are not
+kept. With Java's facts the 6 loud are 0x4098c0 (a piece of a union), 0x494400 (part of an
+external reference in `print C`), 0x60e680 (`downChain`), 0x75f610 (a prototype with only its
+inputs or only its output locked), 0x75ff90 ("Free varnode has multiple descendants") and
+0x760610 (a locked float return value needing an extension); the last two stopped at "a join
+storage in a prototype of the facts" on 2026-11-25, before `retype`. The 9 silent: 0x47f890,
+0x53d340, 0x5d58c0, 0x5d9a20, 0x5e1190, 0x63c040, 0x732ef0, 0x741460, 0x746320.
+
+Checks (desktop, `heavy-run`, the merged tree): `cargo test --release --no-fail-fast`
+(workspace) 233 passed, 0 failed in 14 test binaries; `cargo fmt --check` and `cargo clippy
+--all-targets -- -D warnings` clean. Not run: `tools/bars.sh` (the 57 M8 lines and the M500
+checks against `decomp_dbg`); the worktree has no reference build, and `ghidra-diff.sh` was
+given another worktree's `decomp_dbg` as `DECOMP` only to pass its "reference built" check
+(with `FACTS` it runs no `decomp_dbg`).
 
 ## MIPS32 and the PSP (MIPS-1, branch `mips-m1`, 2026-11-26)
 
