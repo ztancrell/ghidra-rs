@@ -1343,8 +1343,78 @@ fn archive_applied<'a>(
     out
 }
 
+/// The stack purges of the functions the imported libraries export: the `.exports` files of
+/// Ghidra's `symbols/win32` directories (`LibraryLookupTable`), which Ghidra writes from a
+/// library it finds on disk at import, by library name (lower case, no extension:
+/// `LibraryLookupTable.stripPossibleExtensionFromFilename`, LibraryLookupTable.java:300-306).
+// lean: the `.ord` files, the ordinals, the forwards and NO_RETURN are not read. Upgrade: the
+// rest of `LibrarySymbolTable.read`.
+#[derive(Default)]
+pub struct Exports {
+    libs: HashMap<String, HashMap<String, i32>>,
+}
+
+impl Exports {
+    /// `LibrarySymbolTable.read` (LibrarySymbolTable.java:415-455) of one `.exports` file: the
+    /// PURGE of each EXPORT by its NAME.
+    pub fn parse(text: &str) -> Result<HashMap<String, i32>, String> {
+        let attr = |line: &str, key: &str| {
+            let at = line.find(&format!(" {key}=\""))? + key.len() + 3;
+            let v = &line[at..line[at..].find('"')? + at];
+            Some(
+                v.replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&quot;", "\"")
+                    .replace("&apos;", "'")
+                    .replace("&amp;", "&"),
+            )
+        };
+        let mut table = HashMap::new();
+        for line in text.lines().filter(|l| l.trim_start().starts_with("<EXPORT ")) {
+            let bad = || format!("bad EXPORT element: {}", line.trim().chars().take(80).collect::<String>());
+            let name = attr(line, "NAME").ok_or_else(bad)?;
+            let purge = attr(line, "PURGE").and_then(|p| p.parse::<i32>().ok()).ok_or_else(bad)?;
+            table.insert(name, purge);
+        }
+        Ok(table)
+    }
+
+    /// The table of `<library>.exports`. The first one given for a library stays, as the user's
+    /// directory comes before the install's (`LibraryLookupTable.getExistingExtensionedFile`).
+    pub fn add(&mut self, library: &str, table: HashMap<String, i32>) {
+        self.libs.entry(library.to_lowercase()).or_insert(table);
+    }
+
+    /// The purge `AbstractOrdinalSupportLoader` gives the external function `name` of `library`
+    /// (AbstractOrdinalSupportLoader.java:262-319): the PURGE of the library's table, and none
+    /// without a table, without the name in it, or for a PURGE that is -1 or outside
+    /// -1024..=1024. `Err`: not ported, a name the table does not have that is an ordinal
+    /// (`Ordinal_<n>`, java:285-302) and a negative purge.
+    fn purge(&self, library: &str, name: &str) -> Result<Option<u32>, ()> {
+        let stem = library.rfind('.').map_or(library, |dot| &library[..dot]).to_lowercase();
+        let Some(table) = self.libs.get(&stem) else { return Ok(None) };
+        match table.get(name) {
+            None if name.starts_with("Ordinal_") => Err(()),
+            None | Some(-1) => Ok(None),
+            Some(&p) if !(-1024..=1024).contains(&p) => Ok(None),
+            Some(&p) => u32::try_from(p).map(Some).map_err(|_| ()),
+        }
+    }
+}
+
+/// The purge the loader gave the external function of an import slot (`Exports::purge`).
+/// `Err`: not derived, without the libraries' tables (`--exports`) or where `purge` is not
+/// ported.
+fn loader_purge(img: &Image, exports: Option<&Exports>, slot: u32) -> Result<Option<u32>, ()> {
+    let (Some(exports), Some((library, name))) = (exports, img.imports.get(&slot)) else { return Err(()) };
+    exports.purge(library, name)
+}
+
 /// What `export` takes besides the analysis.
 pub struct Inputs<'a> {
+    /// the libraries' exported functions (`--exports`), for the purge of an import without a
+    /// prototype
+    pub exports: Option<&'a Exports>,
     /// Function ID's names
     pub fid: &'a BTreeMap<u32, Applied>,
     /// the prototypes of Ghidra's data-type archives, for the imports
@@ -1491,7 +1561,9 @@ pub fn call_purges(img: &Image, an: &Analysis, inputs: &Inputs) -> HashMap<u32, 
     };
     let mut out = HashMap::new();
     for (&slot, (_, name)) in &img.imports {
-        if let Some(n) = proto_purge(name) {
+        // without a prototype, the purge the loader gave the external function
+        let loader = || loader_purge(img, inputs.exports, slot).ok().flatten().filter(|_| !img.elf64);
+        if let Some(n) = proto_purge(name).or_else(loader) {
             out.insert(slot, n);
         }
     }
@@ -1511,8 +1583,10 @@ pub fn call_purges(img: &Image, an: &Analysis, inputs: &Inputs) -> HashMap<u32, 
 
 /// Write the facts of `an` to `out`.
 pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mut dyn Write) -> io::Result<()> {
-    let Inputs { fid, protos, analyzed, purges, cspec, strings, dwarf, dwarf_types, archive, eh_sites, dwarf_pre } =
-        *inputs;
+    let Inputs {
+        fid, protos, analyzed, purges, cspec, strings, dwarf, dwarf_types, archive, eh_sites, dwarf_pre, ..
+    } = *inputs;
+    let lib_exports = inputs.exports;
     let none = Protos::default();
     let mut ex = Exporter {
         img,
@@ -1747,9 +1821,16 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         let end = func.thunked.unwrap_or(f);
         let noreturn = an.noreturn.contains(&f) || func.import.is_some_and(|s| an.noreturn.contains(&s));
         let size = ex.func_size(f);
+        // an import without a prototype of the archives has the purge the loader gave it
+        let loader = match func.import {
+            Some(slot) if func.model != Some("__cdecl") && !ex.protos.by_name.contains_key(&func.name) => {
+                loader_purge(img, lib_exports, slot)
+            }
+            _ => Ok(None),
+        };
         let purge = match func.import {
             // an import: `__cdecl` pops nothing, any other is the prototype's business
-            Some(_) => (func.model == Some("__cdecl")).then_some(0),
+            Some(_) => (func.model == Some("__cdecl")).then_some(0).or(loader.ok().flatten()),
             None => purges.get(&end).copied(),
         };
         let thunk = func.thunked.is_some() || func.import.is_some();
@@ -1852,7 +1933,6 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
             }
             writeln!(out, "tracked\t{f:x}\t{x}</tracked_pointset>")?;
         }
-        let cdecl = func.model == Some("__cdecl");
         // a function the DWARF importer gives a signature has it written (`dwarf_signature`),
         // or is not derived; a GNU name without one has the signature of its mangling in Java
         // what only the function's own decompile reads: a caller still has its prototype
@@ -1884,7 +1964,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         if (dw.is_some() && !dwarf_ok)
             || (dw.is_none() && func.underived)
             || def.is_err()
-            || (!img.elf64 && func.import.is_some() && !cdecl && !ex.protos.by_name.contains_key(&func.name))
+            || (!img.elf64 && loader.is_err())
         {
             ex.underived.insert((f, Underived::Function));
             // GHIDRA_RS_UNDERIVED_DEBUG: why, one stderr line per function
@@ -1993,9 +2073,15 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         writeln!(out, "data\t{slot:x}\t{}\t{sym}", ex.ptr)?;
         // a `__cdecl` function pops nothing: its extrapop is known without a prototype
         let cdecl = func.model == Some("__cdecl");
-        let xml = ex.function_xml(&func, slot, 2, cdecl.then_some(0), an.noreturn.contains(&slot), "", None, None);
+        // without a prototype of the archives: the purge the loader gave it
+        let loader = match cdecl || ex.protos.by_name.contains_key(name) {
+            true => Ok(None),
+            false => loader_purge(img, lib_exports, slot),
+        };
+        let purge = cdecl.then_some(0).or(loader.ok().flatten());
+        let xml = ex.function_xml(&func, slot, 2, purge, an.noreturn.contains(&slot), "", None, None);
         writeln!(out, "extref\t{slot:x}\t{xml}")?;
-        if func.underived || !(cdecl || ex.protos.by_name.contains_key(name)) {
+        if func.underived || loader.is_err() {
             ex.underived.insert((slot, Underived::Function));
         }
         targets.remove(&slot);
@@ -2251,6 +2337,27 @@ fn pointee_name(ex: &Exporter, defs: &BTreeMap<u32, Def>, to: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `AbstractOrdinalSupportLoader`: the purge of a library's `.exports` file, none for -1, a
+    /// value past 1024, a name or a library without one; an ordinal is not ported.
+    #[test]
+    fn loader_purges_from_an_exports_file() {
+        let text = "<?xml version=\"1.0\"?>\n<LIBRARY NAME=\"d3dx9_36.dll\" PATH=\"x\">\n\
+                    \x20   <EXPORT ORDINAL=\"1\" NAME=\"D3DXAssembleShader\" PURGE=\"28\" COMMENT=\"\" />\n\
+                    \x20   <EXPORT ORDINAL=\"2\" NAME=\"D3DXVec3TransformCoord\" PURGE=\"-1\" COMMENT=\"\" />\n\
+                    \x20   <EXPORT ORDINAL=\"3\" NAME=\"Far\" PURGE=\"2048\" COMMENT=\"\" />\n\
+                    \x20   <EXPORT ORDINAL=\"4\" NAME=\"operator&lt;\" PURGE=\"0\" COMMENT=\"\" />\n</LIBRARY>\n";
+        let mut ex = Exports::default();
+        ex.add("d3dx9_36", Exports::parse(text).unwrap_or_default());
+        assert_eq!(ex.purge("D3DX9_36.dll", "D3DXAssembleShader"), Ok(Some(28)));
+        assert_eq!(ex.purge("d3dx9_36.dll", "D3DXVec3TransformCoord"), Ok(None));
+        assert_eq!(ex.purge("d3dx9_36.dll", "Far"), Ok(None));
+        assert_eq!(ex.purge("d3dx9_36.dll", "operator<"), Ok(Some(0)));
+        assert_eq!(ex.purge("d3dx9_36.dll", "NotThere"), Ok(None));
+        assert_eq!(ex.purge("d3dx9_36.dll", "Ordinal_7"), Err(()));
+        assert_eq!(ex.purge("binkw32.dll", "_BinkPause@8"), Ok(None));
+        assert!(Exports::parse("<EXPORT ORDINAL=\"1\" NAME=\"x\" />").is_err());
+    }
 
     /// `TypeDescriptorModel.getDescriptorAsNamespace`: the demangled class with its namespaces,
     /// one namespace for the vftables of one descriptor, `_<address>` for a second descriptor
