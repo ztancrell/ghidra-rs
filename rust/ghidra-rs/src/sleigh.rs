@@ -723,6 +723,13 @@ impl Sleigh {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../processors/Allegrex/data/languages/allegrex.sla")
     }
 
+    /// Default location of `AARCH64.sla` (AArch64 little endian, the language AARCH64:LE:64:v8A of
+    /// `AARCH64.ldefs`; built by `rust/build-sla.sh`). Its processor spec is `AARCH64.pspec` next
+    /// to it, which `load` finds.
+    pub fn aarch64_sla_path() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Ghidra/Processors/AARCH64/data/languages/AARCH64.sla")
+    }
+
     /// ghidra-rs reads no `.ldefs`, whose `<truncate_space>` shortens a space's addresses
     /// (`SleighArchitecture::modifySpaces`) and puts `RulePtrFlow` to work. So a `.sla` that a
     /// language of an `.ldefs` next to it uses with a `<truncate_space>` is refused.
