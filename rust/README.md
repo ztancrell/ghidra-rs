@@ -22,7 +22,7 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | Milestone | State | Measured |
 |-----------|-------|----------|
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
-| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-07, desktop, branch `own-gap` on master `9af12022f8`, "The own-facts gap on master `9af12022f8`"): 439 / 499 (88.0%) with Java's function list and 262 / 499 (52.5%) with plain discovery (with `--exports`, "The loader's purge of an import"). Superseded (2026-12-06): 425 / 499 (85.2%) with Java's function list on master `f86c2fdf00` (branch `own-silent`), 423 / 499 (84.8%) on branch `m3-rest` with master `a0dd7ff5e3`; the two together are not measured at this merge. With plain discovery 255 / 499 (51.1%) on both. Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
+| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-07, desktop, branch `own-gap` on master `9af12022f8`, "The own-facts gap on master `9af12022f8`"): 442 / 499 (88.6%) with Java's function list and 265 / 499 (53.1%) with plain discovery (after master `4c6e25c532` merged) (with `--exports`, "The loader's purge of an import"). Superseded (2026-12-06): 425 / 499 (85.2%) with Java's function list on master `f86c2fdf00` (branch `own-silent`), 423 / 499 (84.8%) on branch `m3-rest` with master `a0dd7ff5e3`; the two together are not measured at this merge. With plain discovery 255 / 499 (51.1%) on both. Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
 | 3. Decompiler | most stages ported | M500 with Java's facts on branch `m3-loud5` with master `57b9fda692` merged (desktop, 2026-12-07, `d0dc9d1579`, "Java-facts gap, the float-extension join"): 487 / 499 (97.6%; loud 3, silent 9) against the Java C captured on the Mac; Superseded: 484 / 499 (loud 6, silent 9), branch `m3-rest` with master `a0dd7ff5e3` merged (desktop, 2026-12-06, "`m3-rest` brought up to master"), the code of master `57b9fda692`; 480 / 499 (loud 10, silent 9), master `a0dd7ff5e3` before `m3-rest`; 489 / 499, 0 silent, against an earlier capture not on the desktop now; branch `m3-rest` 493 / 499 (2026-11-25), against that earlier capture too; branch `m3-loud6` (from `m3-rest` with master merged in) 494 / 499 and branch `m3-loud5` (from `m3-loud6`) 496 / 499 (MacBook, 2026-12-04), against that earlier capture too |
 | 4. More processors, project DB | in part | MIPS-1, -2, -5 done; MIPS-3 11,398 / 11,399 of Java's functions (switch tables by pattern); MIPS-4 first step 497 / 500 (99.4%) `print C` identical; AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 2 (2026-12-06): `analyze` finds 258 / 439 of Java 12.3's functions on it, 0 extra (no pattern search, PLT thunks or switch recovery yet: "AArch64, step 2"), decompiler not started (Superseded: "analysis and decompiler not started"); ARM (32-bit) not started; project store in part |
 
@@ -9439,6 +9439,63 @@ Checks (desktop, `heavy-run`, on this tree with every `.sla` built by `build-sla
 | `switchD_02326780::switchdataD_00403060`, here `thunk_FUN_02561db0` | 1 | 0x403060 | not traced | open |
 | loud: a callee Function ID names with a C++ name (`GMatrix2D::TransformByInverse` at 0x75fcb0) | 1 | 0x7a54b0 | `FidAnalyzer`, then `DemangledFunction.applyTo`: the namespace and the prototype of the mangling are not derived | open |
 | a `DAT_` the own facts have and Java does not (`&DAT_01286c50 + iVar12`, Java `iVar12 + 0x1286c50`) | 1 | 0x4891e0 (loud before the purge fix) | not traced | open |
+
+### `own-gap` on master `4c6e25c532`, and the labelled start patterns (branch `own-gap`, 2026-12-07)
+
+**Baseline.** Master `4c6e25c532` (`m3-loud5`) merged into `own-gap` (`fa4e2464e6`) and every
+row measured again (desktop, `heavy-run`, `rust/target/og/m2`). The `.exports` files are now
+read from `rust/target/ghidra-ref/exports/` of the main checkout: copies of `d3dx9_36.exports`,
+`dbghelp.exports`, `msvcr80.exports` and `xinput1_3.exports` from
+`~/.config/ghidra/ghidra_12.1.2_DEV/symbols/win32/` (written by Ghidra 12.1.2 from the game's
+libraries), then the install's `Ghidra/Features/Base/data/symbols/win32`. Java's facts give
+487 / 499 (loud 3, silent 9) and the own facts with Java's list 440 / 499 (loud 5, silent 54):
+the gap is 47 functions (45 before the merge: Java's facts gained three with `m3-loud5` and
+the own facts one; which functions is not read).
+
+**Cause** of 0x40e770 and 0x6c71e0 (`__alloca_probe`, here `__chkstk`, at the callee
+0x9ee940). Seven `<pattern>`s of `Ghidra/Processors/x86/data/patterns/x86win_patterns.xml`
+(lines 94-156) carry a label. Java's Function Start analyzer makes it a primary label where
+the bytes match (`FunctionStartAction.applyActionToSet` and `setFunctionLabel`,
+`Ghidra/Features/BytePatterns/src/main/java/ghidra/app/analyzers/FunctionStartAnalyzer.java:288-368`),
+and Function ID later adds its own name as a second label, not the primary one
+(`ApplyFidEntriesCommand.addSymbolToFunction`,
+`Ghidra/Features/FunctionID/src/main/java/ghidra/feature/fid/cmd/ApplyFidEntriesCommand.java:479-483`).
+`analyze` did not look at the labelled patterns, so the function had Function ID's `__chkstk`.
+
+**Fix** (`ghidra-rs/src/analysis.rs`: `START_LABELS`, `start_label`;
+`ghidra-rs/src/factsout.rs`: `name_functions`). The seven patterns are a table (data, label,
+`noreturn`); a function whose entry has the bytes of one takes its label as its name, ahead
+of Function ID's, unless its name is the label already or an export has the label in its name.
+Limits (`lean:` in the code): the label goes to a function there is at the end of the analysis,
+where Java labels what its search comes by; the five patterns without `validcode="function"`
+are not searched as function starts. `__break` (one `CC`, `validcode="function"`,
+`noreturn`) is in the table and not applied: Java labels 2 of mercs2's 5 one-`INT3` functions
+(0x407653, 0x41509e; none of the 5 is a function of plain discovery), and the end state does
+not tell them from the other 3. The binary measured below still applied it, to all 5; it was
+taken out after, and the rows of the final binary are in the next section.
+
+**Test.** `labelled_start_patterns` (`analysis.rs`): the seven patterns parse, a `.` nibble is
+not tested, a pattern cut short and other bytes give no label, `__break` is not applied.
+
+**Numbers** (desktop, 2026-12-07, `heavy-run`; `rust/target/og/{m2,label}`; "before" is the
+merge `fa4e2464e6`; both with `--exports`).
+
+| row | before `fa4e2464e6` | after |
+|---|---|---|
+| own facts, Java's list, M500 | 440 / 499 (5, 54) | 442 / 499 (5, 52) |
+| own facts, plain, M500 | 263 / 499 (96, 140) | 265 / 499 (96, 138) |
+| own facts, Java's list, M8 | 6 / 7 (0, 1) | 6 / 7 (0, 1) |
+| own facts, plain, M8 | 2 / 7 (0, 5) | 2 / 7 (0, 5) |
+| Java's facts, M500 / M8 | 487 / 499 (3, 9); 7 / 7 | the same |
+| `func` equal / different, Java's list | 42,386 / 2,591 | 42,386 / 2,591 |
+| `label` equal / different, Java's list | 206,593 / 1,107 | 206,602 / 1,098 |
+| `data` equal / different, Java's list | 234,339 / 9,600 | 234,338 / 9,601 |
+| `override` equal / missing / extra, Java's list | 2,730 / 635 / 496 | the same |
+| functions named `__alloca_probe` / `__chkstk` / `__security_check_cookie` (Java: 1 / 9 / 10) | 0 / 10 / 1 | 1 / 9 / 10 |
+
+Gained: 0x40e770, 0x6c71e0, with Java's list and plain. Lost: none in any of the four
+own-facts rows; Java's rows have the same lists. The `func` count does not move: the records
+of the functions renamed still differ from Java's in another part (not read which).
 
 ## MIPS32 and the PSP (MIPS-1, branch `mips-m1`, 2026-11-26)
 
