@@ -27,8 +27,12 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | 4. More processors, project DB | in part | MIPS-1, -2, -5 done; MIPS-3 11,398 / 11,399 of Java's functions (switch tables by pattern); MIPS-4 first step 497 / 500 (99.4%) `print C` identical; AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 2 (2026-12-06): `analyze` finds 258 / 439 of Java 12.3's functions on it, 0 extra (no pattern search, PLT thunks or switch recovery yet: "AArch64, step 2"), decompiler not started (Superseded: "analysis and decompiler not started"); ARM (32-bit) not started; project store in part |
 
 There is no single overall percentage: two of four milestones are done, and the open work
-in 3 and 4 is not sized. Waiting: the `m3-rest` `tools/bars.sh` pass (not rerun after the merge of master; Superseded: "the `m3-rest` full check pass", its tests, lints and facts rows ran on 2026-12-06; rerun
-from the start, merge if equal to the baseline), and the user's confirmation of the MIPS
+in 3 and 4 is not sized. The `m3-rest` `tools/bars.sh` pass is measured (2026-12-07, desktop):
+branch `m3-rest` `6138e2c2fb` against master `f86c2fdf00`, the same scripts, reference and
+ref-cache, 133 / 133 summary lines equal to master `f86c2fdf00` (summaries in the `m3-rest`
+worktree: `rust/target/bars-m3/summary.out`, `rust/target/bars-master/summary.out`).
+Superseded: "Waiting: the `m3-rest` `tools/bars.sh` pass (not rerun after the merge of
+master ...)" (until 2026-12-07). Waiting: the user's confirmation of the MIPS
 calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
 
 ## Layout
