@@ -295,8 +295,8 @@ pub(crate) fn heritage(fd: &mut Funcdata, arch: &Arch) -> Result<()> {
     if fd.heritage.maxdepth == -1 {
         build_adt(fd);
     }
-    // processJoins: no varnode lives in the join space yet; PreferSplitManager: x86 declares
-    // no <prefersplit> ranges
+    process_joins(fd, arch)?;
+    // PreferSplitManager: x86 declares no <prefersplit> ranges
     let pass = fd.heritage.pass;
     for (i, sp) in arch.sleigh.spaces.iter().enumerate() {
         // the space's heritage delay from the .sla (`AddrSpace::getDelay`), none if not heritaged
@@ -321,6 +321,73 @@ pub(crate) fn heritage(fd: &mut Funcdata, arch: &Arch) -> Result<()> {
     super::heritage_guard::handle_new_load_copies(fd)?;
     fd.heritage.pass += 1;
     Ok(())
+}
+
+/// Port of `Heritage::processJoins` (heritage.cc:2272-2305) for float extensions
+/// (`JoinRecord::isFloatExtension`): a varnode of the join space is tied to its piece by
+/// FLOAT2FLOAT ops. A free one with a reader gets its value from the piece at once; each is
+/// written to the piece at the pass that heritages the piece's space. `splitJoinRead` and
+/// `splitJoinWrite` are not ported: a varnode of a join of several pieces is left as it is.
+fn process_joins(fd: &mut Funcdata, arch: &Arch) -> Result<()> {
+    let pass = fd.heritage.pass;
+    // the ops made here have no varnode in the join space, so the list read once is the whole
+    for vn in fd.loc_range(Space::Join, 0, None) {
+        let (offset, size) = (fd.vn(vn).offset, fd.vn(vn).size);
+        let rec = usize::try_from(offset).ok().and_then(|i| fd.joins.get(i));
+        let rec = rec.ok_or_else(|| super::LowlevelError("Join address not covered by a JoinRecord".into()))?;
+        if !rec.is_float_extension() {
+            continue;
+        }
+        let piece = rec.pieces[0];
+        if rec.unified != size {
+            return err("Joined varnode does not match size of record");
+        }
+        if fd.vn(vn).is_free() {
+            if fd.vn(vn).descend.is_empty() {
+                continue; // it is possible the varnode is dead
+            }
+            float_extension_read(fd, vn, piece)?;
+        }
+        if space_delay(arch, Space::Sleigh(piece.0)) != Some(pass) {
+            continue; // too soon, or done already, for the piece's space
+        }
+        float_extension_write(fd, vn, piece)?;
+    }
+    Ok(())
+}
+
+/// Port of `Heritage::floatExtensionRead`: the free `vn`, smaller than its `piece`, becomes
+/// the output of a FLOAT2FLOAT of the piece, placed before the op reading it.
+fn float_extension_read(fd: &mut Funcdata, vn: VarnodeId, piece: (u32, u64, u32)) -> Result<()> {
+    // a free varnode has one reader
+    let op = super::condconst::lone_descend(fd, vn)
+        .ok_or_else(|| super::LowlevelError("floatExtensionRead: a free varnode without a lone reader".into()))?;
+    let trunc = fd.new_op(Opcode::FloatFloat2float, fd.op(op).seq.addr);
+    let bigvn = fd.new_varnode(piece.2, Space::Sleigh(piece.0), piece.1);
+    fd.op_set_output(trunc, vn)?;
+    fd.op_set_input(trunc, bigvn, 0)?;
+    fd.op_insert_before(trunc, op)
+}
+
+/// Port of `Heritage::floatExtensionWrite`: the written (or input) `vn` is extended into its
+/// `piece` by a FLOAT2FLOAT, placed after the op writing it or at the start of the function.
+fn float_extension_write(fd: &mut Funcdata, vn: VarnodeId, piece: (u32, u64, u32)) -> Result<()> {
+    let def = fd.vn(vn).def;
+    let bb = *fd.blocks.list.first().ok_or_else(|| super::LowlevelError("no blocks".into()))?;
+    let addr = match def {
+        Some(op) if !fd.vn(vn).is_input() => fd.op(op).seq.addr,
+        _ => fd.blocks.block(bb).get_start(),
+    };
+    let ext = fd.new_op(Opcode::FloatFloat2float, addr);
+    fd.new_varnode_out(piece.2, Space::Sleigh(piece.0), piece.1, ext);
+    fd.op_set_input(ext, vn, 0)?;
+    match def {
+        Some(op) => fd.op_insert_after(ext, op),
+        None => {
+            fd.op_insert_begin(ext, bb);
+            Ok(())
+        }
+    }
 }
 
 /// The stack space's turn in `Heritage::heritage`: its first pass clears the call placeholders
