@@ -9,6 +9,8 @@ and the PSP (MIPS-1)"). MIPS-2 (2026-11-26): a PSP PRX is decoded as Allegrex, w
 ("Allegrex (MIPS-2)"). MIPS-3 (2026-11-26): `analyze` takes a PSP PRX ("Function discovery on
 MIPS (MIPS-3)"); it uses the PRX's exports and import stubs ("The module tables in `analyze`").
 AArch64 step 1 (2026-12-05): `disasm` also takes a little-endian AArch64 ELF ("AArch64, step 1").
+AArch64 step 2 (2026-12-06): `analyze` takes one too and finds 258 of Java's 439 functions on
+Debian's arm64 `ls`, none extra ("AArch64, step 2").
 See `../DESIGN.md` for the scope and plan.
 
 ## Status (2026-12-06)
@@ -20,9 +22,9 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | Milestone | State | Measured |
 |-----------|-------|----------|
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
-| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-06, branch `m3-rest` with master `a0dd7ff5e3`, desktop): 423 / 499 (84.8%) with Java's function list; with plain discovery 255 / 499 (51.1%). Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, before `m3-rest`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
+| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-06, desktop): 425 / 499 (85.2%) with Java's function list on master `f86c2fdf00` (branch `own-silent`), 423 / 499 (84.8%) on branch `m3-rest` with master `a0dd7ff5e3`; the two together are not measured at this merge. With plain discovery 255 / 499 (51.1%) on both. Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
 | 3. Decompiler | most stages ported | M500 with Java's facts on branch `m3-rest` with master `a0dd7ff5e3` merged (desktop, 2026-12-06, "`m3-rest` brought up to master"): 484 / 499 (97.0%; loud 6, silent 9) against the Java C captured on the Mac; Superseded: 480 / 499 (loud 10, silent 9), master `a0dd7ff5e3` before `m3-rest`; 489 / 499, 0 silent, against an earlier capture not on the desktop now; branch `m3-rest` 493 / 499 (2026-11-25), against that earlier capture too |
-| 4. More processors, project DB | in part | MIPS-1, -2, -5 done; MIPS-3 11,398 / 11,399 of Java's functions (switch tables by pattern); MIPS-4 first step 497 / 500 (99.4%) `print C` identical; AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`, analysis and decompiler not started; ARM (32-bit) not started; project store in part |
+| 4. More processors, project DB | in part | MIPS-1, -2, -5 done; MIPS-3 11,398 / 11,399 of Java's functions (switch tables by pattern); MIPS-4 first step 497 / 500 (99.4%) `print C` identical; AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 2 (2026-12-06): `analyze` finds 258 / 439 of Java 12.3's functions on it, 0 extra (no pattern search, PLT thunks or switch recovery yet: "AArch64, step 2"), decompiler not started (Superseded: "analysis and decompiler not started"); ARM (32-bit) not started; project store in part |
 
 There is no single overall percentage: two of four milestones are done, and the open work
 in 3 and 4 is not sized. Waiting: the `m3-rest` `tools/bars.sh` pass (not rerun after the merge of master; Superseded: "the `m3-rest` full check pass", its tests, lints and facts rows ran on 2026-12-06; rerun
@@ -4787,7 +4789,7 @@ Function ID; mercs2 takes about 55 s with plain discovery and 50 to 130 s with
 | record | where it comes from |
 |---|---|
 | `coretypes` | Ghidra's built-in data-types for x86:LE:32 Windows, a copy of one export (`src/facts_coretypes.xml`); they do not depend on the program |
-| `block` | the PE sections and headers, writable or not; the TEB block of Ghidra's "Windows x86 Thread Environment Block" analyzer (`0xffdff000`) |
+| `block` | the PE sections and headers, writable or not; the TEB block of Ghidra's "Windows x86 Thread Environment Block" analyzer (`0xffdff000`), whose fields are `data` records since branch `own-silent` (2026-12-06) |
 | `wref` | an address of a block that is not writable which an instruction writes |
 | `func`, `body` | the functions and their bodies as address ranges. Names: an export's, Function ID's (`@name@4` is `name` with `__fastcall` locked, `_name` is `name` with `__cdecl` locked, as the demangler leaves them), a thunk's (one `JMP` to a function, through an import slot, or through a pointer that holds a function's entry: `thunk_FUN_...`, or the name and prototype of the import), else `FUN_<address>`. `extrapop`: Ghidra's `FunctionPurgeAnalysisCmd` (`Analysis::ret_purge`: the first RET by address, else the function the last jump out calls). No-return: the analysis's set. Call fixups: the compiler spec's `<callfixup>` targets by name. Stack variables: Ghidra's stack analysis (`Exporter::locals`, below) |
 | `tracked` | the `.pspec`'s tracked registers (`DF = 0`) and `FS_OFFSET = 0xffdff000`, once: they hold for every function |
@@ -9030,6 +9032,89 @@ Checks (desktop, `heavy-run`, the merged tree): `cargo test --release --no-fail-
 checks against `decomp_dbg`); the worktree has no reference build, and `ghidra-diff.sh` was
 given another worktree's `decomp_dbg` as `DECOMP` only to pass its "reference built" check
 (with `FACTS` it runs no `decomp_dbg`).
+### The silent misses of the own facts by cause, and the TEB's fields (branch `own-silent`, 2026-12-06)
+
+Base: master `a0dd7ff5e3`. With Java's function list the own facts give 420 / 499 on M500 (loud
+18, silent 61); Java's facts give 480 / 499 (loud 10, silent 9). Of the 61 silent misses 9 are
+the ones Java's facts miss too, so 52 are silent only with the own facts.
+
+**Causes** of the 52 (desktop, `rust/target/os/before`: `todo.txt` is the list, `cdiffs.txt` the
+first differing lines of each function's C against Java's). Each was read in the C diff and
+looked up in the two facts files (`facts-diff.sh`, `facts-func-why.sh` on the function's own
+`func` record). The first three columns are read from the C and the records; a cause marked
+"not traced" names what the C shows, not the record that produces it.
+
+| cause | functions | examples | Java analyzer or class |
+|---|---|---|---|
+| a `DAT_` label Java has at a constant and the own facts do not: `DAT_9fe1234a` (outside every block, 4), `DAT_00000004`, 0x24d9f42, 0xf7e2f0 | 7 | 0x7709e0, 0x78f700, 0x799060, 0x79ff80, 0x72fcc0, 0x40ffb0, 0x751740 | not traced (Java's record is a `labelsym` or an `undefined` byte) |
+| the size of a `DAT_`: `undefined` in Java and `undefined4` here (5: `DAT_019f804c`, `DAT_016e41f0`, `DAT_00ed29fc`), or the reverse (2: `DAT_0256f9a4`, `DAT_00ed9f80`) | 7 | 0x4296b0, 0x46a4a0, 0x4c0070, 0x4e8580, 0x4ec930; 0x407aa0, 0x5c0a40 | `ConstantPropagationContextEvaluator.createData`; which rule differs is not traced |
+| the function's own stack variables (`<symbollist>` differs: `local_` against `Stack_`) | 7 | 0x4324b0, 0x48b8c0, 0x53dcf0, 0x544cf0, 0x559790, 0x6b21e0, 0x6c3cb0 | Stack analyzer (`FunctionStackAnalysisCmd`, `NewFunctionStackAnalysisCmd`); the gap is not traced |
+| the fields of the TEB block (`ThreadLocalStoragePointer`, here `*piRamffdff02c`) | 5 | 0x406570, 0x40eb30, 0x54ecc0, 0x6c1120, 0x743900 | `TEBAnalyzer`, `ThreadEnvironmentBlock.createBlocksAndSymbols` (fixed below) |
+| RTTI `vftable` symbols (`hkpEntityListener::vftable`, here `PTR_FUN_00b5af90`) | 4 | 0x402820, 0x41c640, 0x43d200, 0x6aef50 | `RttiAnalyzer` (not ported) |
+| a function's name: `__alloca_probe` here `__chkstk` (2), `_CIpow` here `CIpow`, `switchD_02326780::switchdataD_00403060` here `thunk_FUN_02561db0` | 4 | 0x40e770, 0x6c71e0, 0x7649e0, 0x403060 | Function ID's choice among names, the demangler; not traced |
+| a flow override (`CALL_RETURN`) Java has, by the swap table of `facts-gap3` (measured on `1ee3fe1ee7`, not rerun) | 3 | 0x41d5f0, 0x4ec780, 0x4f0370 | `FindNoReturnFunctionsAnalyzer`, `SharedReturnAnalyzer` |
+| a callee's `extrapop`, by the same table | 2 | 0x404960, 0x52f1eb | `FunctionPurgeAnalysisCmd` |
+| a `DAT_` Java has in a code block and the own facts do not (`DAT_0040fb97`, here `uRam0040fb97`) | 1 | 0x40ff50 | not traced |
+| `PTR_DAT_` against `PTR_LAB_` | 1 | 0x42c340 | not traced |
+| an indirect jump Java keeps (`(*_DAT_024dc648)()`) is a thunk call here | 1 | 0x4f15d0 | not traced |
+| not traced: the prototype, a call's arguments or the flow differ in the C, and the function's own `func` record is equal or differs only in an `extrapop` Java has unknown | 10 | 0x410b50, 0x429b80, 0x565180, 0x6b0260, 0x78ecb0, 0x798f50, 0x4b8e50, 0x4ceea0, 0x62e650, 0x5d9cb0 | a callee's record or an override (inferred) |
+
+The three groups of 7 have no single traced gap, so the TEB group was taken: it is the largest
+with one clear, missing piece of a Java analyzer. Superseded: the `ThreadLocalStoragePointer`
+row of the `data` table of `facts-gap3` above (1 function, "inferred"); it is 5 functions.
+
+**Cause.** `analyze --facts` wrote the TEB block (0xffdff000, 0x1000 bytes) and `FS_OFFSET`, but
+not the block's contents. Java's "Windows x86 Thread Environment Block" analyzer
+(`Ghidra/Features/MicrosoftCodeAnalyzer/src/main/java/ghidra/app/plugin/prototype/MicrosoftCodeAnalyzerPlugin/TEBAnalyzer.java:119-121`)
+calls `ThreadEnvironmentBlock.createBlocksAndSymbols`
+(`Ghidra/Features/Base/src/main/java/ghidra/app/util/datatype/microsoft/ThreadEnvironmentBlock.java:793-815`),
+which lays every field of the TEB down as data with a label (`create`, java:226-682, through
+`LayDownFlat.addEntry`, java:162-179) and marks `Self` constant (java:813-814). So Java's facts
+have 86 named `data` records there and the own facts had none: `FS:[0x2c]` printed as
+`*piRamffdff02c` in place of `ThreadLocalStoragePointer`.
+
+**Fix** (`ghidra-rs/src/factsout.rs`: `TEB_FIELDS`, `teb_fields`, `TEB_TYPES`, and two loops in
+`export`). The 86 fields `create` lays down in a 32-bit program for Windows 7 (`winVersion`
+60001, the default of the analyzer's option, `TEBAnalyzer.java:44`) are a table: offset, name,
+data-type, array length. `export` writes a `data` record for each wherever it writes the TEB
+block, a `string` record for the two character arrays (`SpareBytes`, `StaticUnicodeBuffer`: the
+block's bytes are zero, so each is an empty string), `readonly` on `Self`, and the `type`
+records of `wchar16`, `GUID` and `CLIENT_ID`. Every (offset, name) pair of the table was checked
+against the `addEntry` calls of the Java source, and the 86 records are equal to Java's
+(`facts-diff.sh`: no `ffdff…` record in `data.different`).
+Limits: the other Windows versions (an option of the analyzer) and the 64-bit offsets are not
+ported (`lean:` in the code). `CLIENT_ID` is written with an id of its own
+(`0xde00000000000001`): Java's is a database key, which a type of `win32.protos` has too
+(`_TP_WAIT`). Java's `DAT_ffdfffff` (a reference to the block's last byte) is not derived.
+
+**Test.** `teb_fields_as_java_lays_them_down_for_windows_7` (`ghidra-rs/src/factsout.rs`): the
+address, size and data-type of five fields, the Windows 7 choice (`SpareBytes`, no
+`SpareBytes1`), and that no field runs over the next or the block's end. It does not build on
+master, which has no such table.
+
+**Numbers** (desktop, 2026-12-06, `heavy-run`; worktree `agent-a462db93e51997c34`,
+`rust/target/os/{before,after}`: `rows.txt`, the `.miss` lists, the facts files and the
+`facts-diff.sh` outputs; "before" is master `a0dd7ff5e3` built in the same worktree, and equals
+the rows of the section above). The reference is the same `ghidra-ref` copy and prelude.
+
+| row | before `a0dd7ff5e3` | after |
+|---|---|---|
+| own facts, Java's list, M500 | 420 / 499 (18, 61) | 425 / 499 (18, 56) |
+| own facts, plain, M500 | 254 / 499 (106, 139) | 255 / 499 (106, 138) |
+| own facts, Java's list, M8 | 5 / 7 (1, 1) | 5 / 7 (1, 1) |
+| own facts, plain, M8 | 2 / 7 (1, 4) | 2 / 7 (1, 4) |
+| Java's facts, M500 / M8 | 480 / 499 (10, 9); 7 / 7 | the same |
+| `func` equal / different, Java's list | 42,336 / 2,641 | 42,336 / 2,641 |
+| `data` equal / different / missing / extra, Java's list | 233,619 / 10,016 / 27,867 / 8,250 | 233,705 / 10,016 / 27,781 / 8,250 |
+| `string` equal / missing, Java's list | 24,025 / 485 | 24,027 / 483 |
+| `func` / `data` equal, plain | 25,599 / 208,849 | 25,599 / 208,935 |
+
+Gained with Java's list: 0x406570, 0x40eb30, 0x54ecc0, 0x6c1120, 0x743900 (the whole group);
+plain: 0x406570. Lost: none in any of the four own-facts rows (the `.miss` lists compared
+address by address).
+
+Checks (desktop, `heavy-run`): `cargo test --release` 232 passed, 0 failed in 14 result lines;
+`cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` clean.
 
 ## MIPS32 and the PSP (MIPS-1, branch `mips-m1`, 2026-11-26)
 
@@ -9716,6 +9801,8 @@ never fired); the VFPU injection (the user ops print as calls: `axVar1 = vfpuRea
 `disasm` takes a little-endian AArch64 ELF: milestone 1 (load, decode, p-code) for the
 language `AARCH64:LE:64:v8A` of `AARCH64.ldefs`. Nothing else does: `analyze`, the decompiler
 and the facts are not wired for AArch64, and 32-bit ARM (ARM/Thumb) is not started.
+Superseded (2026-12-06, branch `aarch64-s2`): `analyze` takes the file ("AArch64, step 2");
+the decompiler and the facts still do not.
 
 - `build-sla.sh` compiles `Ghidra/Processors/AARCH64/data/languages/AARCH64.slaspec` into
   `AARCH64.sla` next to it (495 KB).
@@ -9776,6 +9863,124 @@ What this run does not show: it is one small binary of 106 distinct mnemonics, s
 the spec (SVE, most of NEON, the system instructions) was not decoded once; no larger arm64
 file was tried. Test: `decode_aarch64` (`tests/decode.rs`) holds one `stp` of it.
 
+## AArch64, step 2 (branch `aarch64-s2`, 2026-12-06)
+
+`ghidra-rs analyze` takes a little-endian AArch64 ELF and finds functions by flow: the
+loader's seeds, then recursive descent over the p-code. `--purges`, `--functions` and `--gaps`
+write; `--facts`, `--decomp-prelude`, `--store` and `--abi-callers` refuse the file. Only
+`--purges` was measured (below); the passes `--functions` adds after the queue (`propagate`)
+run with x86-64's rules and are unchecked on AArch64.
+
+```sh
+ghidra-rs analyze target/corpus-arm64/x/usr/bin/ls --purges purges.txt
+```
+
+How it is wired (`analysis.rs`; the rest is the code the x86-64 ELF images run):
+
+- **The image.** `Image::from_elf_aarch64` is the x86-64 ELF loader (`Image::from_elf`,
+  Java's ElfProgramBuilder for both: sections as blocks, a PIE moved to 0x100000, the symbol
+  tables' functions, the entry point, `DT_INIT`/`DT_FINI` and the init and fini arrays as
+  seeds, the EXTERNAL block) with the flag `aarch64` beside `elf64`, and the relocations of
+  `AARCH64_ElfRelocationHandler.java`: `R_AARCH64_RELATIVE` (:80-86), `ABS64` (:103-113),
+  `GLOB_DAT` (:389-397) and `JUMP_SLOT` (:401-413). `from_elf` still refuses the machine, so
+  the console, the decompiler and the facts do not take an AArch64 file by accident.
+- **Flow types** come from the p-code, as on x86 and MIPS: `bl` a call (its target a
+  function: Java's Subroutine References), `blr` a computed call, `ret` a return, `b` a jump,
+  `b.cond`/`cbz`/`cbnz`/`tbz`/`tbnz` a conditional jump, `br` a computed jump.
+- **Alignment.** Disassembly starts only at a multiple of 4 (the language's instruction
+  alignment).
+- **The fold** is x86-64's with `sp` and the `<killedbycall>` registers of `AARCH64.cspec`'s
+  default prototype (read at build time; extrapop 0, stackshift 0).
+- **From ELF, unchanged:** the `.plt` section is disassembled at load without making functions
+  (ElfDefaultGotPltMarkup), the names of `ElfFunctionsThatDoNotReturn` are no-return, Shared
+  Return Calls, the no-return discovery and Repair Flow Damage run as on x86-64.
+
+Not handled in this step (each named in the run's first warning):
+
+- **Function Start Search** (`AARCH64_LE_patterns.xml`): not run. Its actions carry
+  `validcode`, `contiguous`, `thunk` and two actions per pattern, which `start_patterns` does
+  not read.
+- **AARCH64 ELF PLT Thunks** (`AARCH64PltThunkAnalyzer.java`) and the thunk patterns: a PLT
+  stub is a function only where a `bl` names it, and it is no thunk (the thunk column is `-`).
+- **Switch tables**: the cases of a `br` are not followed (Java: Decompiler Switch Analysis);
+  `switch_table` and `pic_switch_table` are x86 byte patterns and do not run.
+- **The constant analyzer's references**: the address an `adrp`/`add` pair makes, a `blr`
+  whose register is known (no function is made at its target), code pointers in data beyond
+  the runs of 2+ that the x86-64 path already takes.
+- The GCC exception tables (`.eh_frame`), Function ID, DWARF, a big-endian or ILP32 file,
+  every relocation type but the four above (counted in a warning).
+
+To confirm (choices made without the user, none a straight port of Java):
+
+- The Java reference was built for this step (`gradle buildGhidra` on this tree, Ghidra 12.3
+  DEV, build date 2026-Dec-06): the `rust/target/java123` build of "The 12.3 reference" was
+  not on the desktop any more.
+- AArch64 is a flag on the ELF64 image, not a new loader; `from_elf_aarch64` is a second
+  entry so that only `analyze` accepts the machine.
+- Function Start Search is skipped whole, not ported in part: no ghidra-rs-only function,
+  at the cost of the PLT stubs and pattern starts.
+- The fold forgets every `x` register at a call (x86-64's register-offset limit in
+  `decode_ops`), where Java keeps the callee-saved ones. It changes no function here, since
+  the fold's references are not used on AArch64 yet.
+- `R_AARCH64_JUMP_SLOT` adds the addend (Java does not; a linker writes 0), marked `lean:`.
+
+### Against Java (arm64 `ls`, 2026-12-06)
+
+The sample of "AArch64, step 1" (sha256 of `usr/bin/ls`
+`0c062cc32ec13a8b0542c25659bd52faec0659f49b9efdd45eb383b26f1e10f5`). Java is headless Ghidra
+12.3 DEV built from this tree, its plain auto-analysis (default analyzers) on a fresh import
+as `AARCH64:LE:64:v8A`, OpenJDK 25; `tools/aarch64-ref.sh` runs it once with
+`tools/ghidra/DumpPurges.java` (the function lines) and the new
+`tools/ghidra/DumpInstructions.java` (one line per instruction), runs
+`ghidra-rs analyze --purges`, and compares. As in `tools/elf64-ref.sh`, Java's functions in its
+EXTERNAL block are left out (121 of its 560).
+
+```sh
+JAVA_HOME=/usr/lib/jvm/java-25-openjdk gradle --no-daemon buildGhidra    # at the repository root, with dependencies/
+unzip -q build/dist/ghidra_12.3_DEV_20261206.zip -d rust/target/java123
+cd rust
+GHIDRA=$PWD/target/java123/ghidra_12.3_DEV JAVA_HOME=/usr/lib/jvm/java-25-openjdk \
+    PROJ=<a path with no component starting with "."> tools/aarch64-ref.sh target/corpus-arm64/x/usr/bin/ls
+```
+
+Inside, Java's command is `analyzeHeadless $PROJ/proj-ls p -import ls -scriptPath tools/ghidra
+-postScript DumpPurges.java ls.java -postScript DumpInstructions.java ls.java.insns`.
+
+| | functions |
+|---|---|
+| Java | 439 |
+| ghidra-rs | 258 |
+| entry in both | 258 |
+| only Java | 181 |
+| only ghidra-rs | 0 |
+| in both, the whole line identical | 155 |
+
+| | instructions |
+|---|---|
+| Java | 23,666 |
+| ghidra-rs (`analyze`'s count, after Repair Flow Damage cleared 982) | 18,714 |
+
+The 181 only Java has, by where they lie (the cause of each group is read from the list, not
+traced with `TraceCreators.java`):
+
+- **133 in `.plt`**: 132 thunks to EXTERNAL and the section's head at 0x103990. PLT stubs no
+  `bl` names; Java makes them with the PLT thunk analyzer and the thunk patterns.
+- **48 in `.text`**, 46 plain and 2 thunks to a function, every one inside a body ghidra-rs
+  gave another function: code the descent reached by a jump or a fall-through, where Java
+  starts a function. 10 of them are the value of a `RELATIVE` relocation (a function pointer
+  in data). Likely sources, not told apart: Function Start Search, pointers in data, and the
+  functions the switch analysis and the exception tables reach.
+
+Of the 258 in both, 103 lines differ: the 92 PLT stubs ghidra-rs has are no thunks, and the
+rest differ in the body (not examined). The instruction gap follows from the same causes:
+code only the missing functions, the switch cases and the pointers reach.
+
+Provenance: the desktop, through `heavy-run` (the Ghidra build 7 min 37 s; Java's analysis
+8 s; ghidra-rs 0.1 s), the commit that adds this section on master `a0dd7ff5e3`, outputs in
+`rust/target/aarch64-ref/` (`ls.java`, `ls.java.insns`, `ls.rs`, `ls.only-java`,
+`ls.only-rs`, the logs). Test: `discover_functions_aarch64` (`tests/analysis.rs`), a
+hand-made image: the entry and a `bl` target are functions, unreached code is not decoded.
+
 ## Speed
 
 Measured on 2026-11-11 with a release build on a 12-thread machine (one thread used). The
@@ -9793,7 +9998,8 @@ with output sent to `/dev/null`:
 - Two processor families: x86 (`x86-64.sla` and the 32-bit `x86.sla`) and, in `disasm` only,
   little-endian MIPS32 (`mips32le.sla`, stock) and the PSP's Allegrex (`allegrex.sla`, for a
   PRX). A third in `disasm` only (2026-12-05): little-endian AArch64 (`AARCH64.sla`; "AArch64,
-  step 1"). Superseded (2026-11-26, branch `mips-m1`): "One processor family: x86". Superseded
+  step 1"), which `analyze` takes too since 2026-12-06 (functions by flow only: "AArch64,
+  step 2"; superseded: "in `disasm` only" for AArch64). Superseded (2026-11-26, branch `mips-m1`): "One processor family: x86". Superseded
   (2026-11-26, branch `mips-m2`): "stock: no Allegrex instructions". `analyze` takes 32-bit
   PE files and ELF x86-64 files (functions, bodies, gaps; see "ELF64 analysis"); `--decomp-prelude`
   and the decompiler take both (see "The decompiler on x86-64"); `--abi-callers`, `--store`,

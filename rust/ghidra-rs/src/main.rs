@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 const USAGE: &str = "usage: ghidra-rs disasm <binary|psp-prx> [--func <symbol>|--addr <hex>] [--count N] [--pcode] [--sla <file>]
-       ghidra-rs analyze <pe32|elf64|psp-prx> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
+       ghidra-rs analyze <pe32|elf64|aarch64-elf|psp-prx> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
                          [--decomp-prelude <out>] [--facts <out> [--protos <file> | --gdt <archive>]] [--seeds <csv> | --functions-from <csv>]... [--store <file>] [--sla <file>]
        ghidra-rs edit <pe32> --store <file> [--new-store] [--seeds <csv> | --functions-from <csv>]... [--sla <file>] <command>
            commands: add-relocated-entries <securom_functions.csv>
@@ -674,6 +674,17 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
             ));
         }
         analysis::Image::from_prx(&data).map_err(|e| format!("{path}: {e}"))?
+    } else if data.starts_with(b"\x7fELF") && data.get(18..20) == Some(&object::elf::EM_AARCH64.to_le_bytes()[..]) {
+        // AARCH64:LE:64:v8A, as `disasm` takes the file; `--sla` is taken as given
+        if !args.iter().any(|a| a == "--sla") && std::env::var_os("GHIDRA_RS_SLA").is_none() {
+            sla = Sleigh::aarch64_sla_path();
+        }
+        if abi.is_some() || store.is_some() || facts.is_some() || prelude.is_some() {
+            return Err(format!(
+                "{path}: --abi-callers, --store, --facts and --decomp-prelude do not take an AArch64 file (AArch64, step 2)"
+            ));
+        }
+        analysis::Image::from_elf_aarch64(&data).map_err(|e| format!("{path}: {e}"))?
     } else if data.starts_with(b"\x7fELF") {
         let img = analysis::Image::from_elf(&data).map_err(|e| format!("{path}: {e}"))?;
         // x86:LE:64:default, the gcc compiler spec: `x86-64.sla`, next to a `GHIDRA_RS_SLA` that
