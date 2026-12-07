@@ -2422,7 +2422,7 @@ pub(crate) fn likely_trash(fd: &mut Funcdata, arch: &Arch) -> Result<i32> {
 /// a name (the only name-locked symbols).
 fn name_locked(fd: &Funcdata, vn: VarnodeId) -> bool {
     let named = |i: usize| fd.proto.locked.as_ref().is_some_and(|l| !l.inputs[i].name.is_empty());
-    super::locked::param_symbol(fd, vn).is_some_and(named)
+    super::locked::param_symbol(fd, vn).is_some_and(named) || super::locked::local_symbol(fd, vn).is_some()
 }
 
 /// Port of `ActionLikelyTrash::countMarks`: the inputs of `op` that are marked, or that a chain of

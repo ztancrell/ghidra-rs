@@ -1,0 +1,79 @@
+# Fork-only CI for ztancrell/ghidra-rs. It checks the Rust core in rust/ (the fork's own
+# work) and not upstream's Java/Gradle tree; upstream's workflows stay untouched so upstream
+# merges stay conflict-free, and are disabled in the fork.
+name: Fork CI
+
+on:
+  push:
+    branches: [master]
+    # What the Rust tests read: rust/, the .slaspec trees build-sla.sh compiles, and the
+    # decompiler C++ it builds sleigh_opt from (plus its datatests). Docs never run CI.
+    paths:
+      - 'rust/**'
+      - 'Ghidra/Processors/x86/data/languages/**'
+      - 'Ghidra/Processors/MIPS/data/languages/**'
+      - 'Ghidra/Features/Decompiler/src/decompile/**'
+      - '.github/workflows/fork-ci.yml'
+      - '!**/*.md'
+  schedule:
+    - cron: '17 4 * * 1' # weekly full run, Monday 04:17 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  fmt:
+    if: github.repository_owner == 'ztancrell'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: rust
+      - name: cargo fmt --check
+        working-directory: rust
+        run: cargo fmt --check
+
+  test:
+    if: github.repository_owner == 'ztancrell'
+    needs: fmt
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install zlib headers
+        run: |
+          dpkg -s zlib1g-dev >/dev/null 2>&1 ||
+            { sudo apt-get update -q && sudo apt-get install -y --no-install-recommends zlib1g-dev; }
+
+      # The .sla files only change when the specs or the SLEIGH compiler change; a cache hit
+      # skips build-sla.sh.
+      - name: Cache .sla files
+        id: sla
+        uses: actions/cache@v5
+        with:
+          path: |
+            Ghidra/Processors/x86/data/languages/x86-64.sla
+            Ghidra/Processors/x86/data/languages/x86.sla
+            Ghidra/Processors/MIPS/data/languages/mips32le.sla
+            rust/processors/Allegrex/data/languages/allegrex.sla
+          key: sla-${{ hashFiles('rust/build-sla.sh', 'Ghidra/Processors/x86/data/languages/**', 'Ghidra/Processors/MIPS/data/languages/**', 'rust/processors/**', 'Ghidra/Features/Decompiler/src/decompile/cpp/**') }}
+
+      - name: Build .sla files
+        if: steps.sla.outputs.cache-hit != 'true'
+        working-directory: rust
+        run: ./build-sla.sh
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: cargo test --release
+        working-directory: rust
+        run: cargo test --release

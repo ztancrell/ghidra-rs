@@ -493,13 +493,16 @@ fn bump_deadcode_delay(arch: &Arch, space: Space) -> Result<()> {
     ))
 }
 
-/// A stack varnode covering part of a locked parameter of the function would take a piece of
-/// the parameter's type (`SymbolEntry::getSizedType`, `getExactPiece`), which `Funcdata::scoped`
-/// does not give: fail instead.
+/// A stack varnode covering part of a locked parameter or a locked local of the function would
+/// take a piece of its type (`SymbolEntry::getSizedType`, `getExactPiece`), which
+/// `Funcdata::scoped` does not give: fail instead.
 fn check_locked_param_pieces(fd: &Funcdata) -> Result<()> {
-    let Some(l) = &fd.proto.locked else { return Ok(()) };
-    for p in &l.inputs {
-        let Some(super::fspec::Storage::Stack { offset, size }) = p.storage else { continue };
+    let params = fd.proto.locked.iter().flat_map(|l| &l.inputs).filter_map(|p| match p.storage {
+        Some(super::fspec::Storage::Stack { offset, size }) => Some((offset, size)),
+        _ => None,
+    });
+    let locals = fd.locked_locals.iter().map(|l| (l.offset, fd.types.size(l.ty)));
+    for (offset, size) in params.chain(locals) {
         for vn in fd.loc_range(Space::Stack, 0, None) {
             let v = fd.vn(vn);
             if v.offset >= offset + u64::from(size) {
@@ -507,7 +510,7 @@ fn check_locked_param_pieces(fd: &Funcdata) -> Result<()> {
             }
             let exact = v.offset == offset && v.size == size;
             if !exact && v.offset + u64::from(v.size) > offset {
-                return err("a piece of a locked stack parameter: not implemented in ghidra-rs yet");
+                return err("a piece of a locked stack parameter or local: not implemented in ghidra-rs yet");
             }
         }
     }
