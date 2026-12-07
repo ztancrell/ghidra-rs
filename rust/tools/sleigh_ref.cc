@@ -2,7 +2,7 @@
 // `ghidra-rs disasm [--pcode]`, so the two outputs can be diffed line by line.
 // Build and use: see rust/README.md ("Verifying against the C++ engine").
 //
-// usage: sleigh_ref <x86-64.sla|x86.sla|mips32le.sla|allegrex.sla> <raw code file> <base address hex> [pcode]
+// usage: sleigh_ref <x86-64.sla|x86.sla|mips32le.sla|allegrex.sla|AARCH64.sla> <raw code file> <base address hex> [pcode]
 #include "sleigh.hh"
 #include "loadimage.hh"
 #include <cstdio>
@@ -86,8 +86,15 @@ int main(int argc, char **argv) {
   bool x64 = strstr(argv[1], "x86-64") != 0;
   // allegrex.sla (allegrex.pspec) is asked first: it has no RELP
   bool allegrex = strstr(argv[1], "allegrex.sla") != 0;
-  bool mips = allegrex || strstr(argv[1], "mips") != 0;
-  if (mips) {
+  // AARCH64.sla (AARCH64.pspec): its four context defaults are all 0
+  bool aarch64 = strstr(argv[1], "AARCH64.sla") != 0;
+  bool mips = !aarch64 && (allegrex || strstr(argv[1], "mips") != 0);
+  if (aarch64) {
+    context.setVariableDefault("ShowPAC", 0);
+    context.setVariableDefault("PAC_clobber", 0);
+    context.setVariableDefault("ShowBTI", 0);
+    context.setVariableDefault("ShowMemTag", 0);
+  } else if (mips) {
     context.setVariableDefault("PAIR_INSTRUCTION_FLAG", 0);
     if (!allegrex)
       context.setVariableDefault("RELP", 1);
@@ -99,8 +106,8 @@ int main(int argc, char **argv) {
     context.setVariableDefault("rexprefix", 0);
     context.setVariableDefault("longMode", 1);
   }
-  // a word that does not decode is skipped whole on MIPS32 and Allegrex, as `ghidra-rs disasm` does
-  int4 badstep = mips ? 4 : 1;
+  // a word that does not decode is skipped whole on MIPS32, Allegrex and AArch64, as `ghidra-rs disasm` does
+  int4 badstep = mips || aarch64 ? 4 : 1;
   AddrSpace *ram = trans.getDefaultCodeSpace();
   uintb a = base, end = base + data.size();
   Line line;

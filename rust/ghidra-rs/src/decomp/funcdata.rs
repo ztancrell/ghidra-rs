@@ -89,6 +89,9 @@ pub struct Funcdata {
     pub(crate) heritage: Heritage,
     /// the stack ranges of the local scope (`ScopeLocal`, varmap.rs)
     pub(crate) localmap: super::varmap::LocalMap,
+    /// the type-locked stack locals the function starts with (`map address`, the store's
+    /// `local` records); kept over a restart, as the C++ scope keeps its locked symbols
+    pub(crate) locked_locals: Vec<super::locked::LockedLocal>,
     /// the next free offset of the unique space (`VarnodeBank::uniqid`)
     next_unique: u64,
     /// header warnings (`Funcdata::warningHeader`), for `print C`
@@ -197,6 +200,7 @@ impl Funcdata {
             active_output: None,
             heritage: Heritage::default(),
             localmap: super::varmap::LocalMap::empty(),
+            locked_locals: Vec::new(),
             next_unique: UNIQUE_ANALYSIS,
             warnings: Vec::new(),
             call_returns: BTreeSet::new(),
@@ -244,6 +248,7 @@ impl Funcdata {
         fresh.proto = std::mem::take(&mut self.proto);
         fresh.proto.clear_unlocked_output(&mut fresh.types);
         fresh.name_recs = std::mem::take(&mut self.name_recs);
+        fresh.locked_locals = std::mem::take(&mut self.locked_locals);
         fresh.listing_comments = std::mem::take(&mut self.listing_comments);
         fresh.deindirect = std::mem::take(&mut self.deindirect);
         // the join records are global (AddrSpaceManager) and survive a restart
@@ -423,6 +428,15 @@ impl Funcdata {
             }
             None if self.localmap.in_scope(v.offset, v.size) => v.flags.set(VnFlags::ADDRTIED.with(VnFlags::MAPPED)),
             None => {}
+        }
+        // a type-locked local exactly at the varnode types it, as a locked parameter below
+        let local = self.locked_locals.iter().find(|l| l.offset == v.offset && self.types.size(l.ty) == v.size);
+        if let Some(l) = local {
+            v.flags.set(VnFlags::ADDRTIED.with(VnFlags::MAPPED));
+            v.ty = Some(l.ty);
+            if self.types.meta(l.ty) != super::types::Meta::Unknown {
+                v.flags.set(VnFlags::TYPELOCK);
+            }
         }
         let Some(l) = &self.proto.locked else { return };
         let hit = l.inputs.iter().find(|p| {
@@ -1013,6 +1027,7 @@ impl Funcdata {
             .collect();
         self.localmap =
             super::varmap::LocalMap::new(super::heritage_guard::stack_mask(arch), &params, model.localrange.as_deref());
+        super::locked::local_symbols(self)?;
         if self.blocks.list.is_empty() {
             flow::follow_flow(self, arch)?;
         }

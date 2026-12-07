@@ -2,13 +2,23 @@
 
 ## Idea
 
-A fast, headless reverse-engineering core in Rust that lives next to upstream Ghidra.
-It reuses Ghidra's processor specs (SLEIGH) as data and doesn't rewrite Ghidra 1:1.
-It covers load → disassemble → p-code → function/xref analysis, as a CLI and a library,
-so large binaries and batch runs are much faster than Ghidra's Java pipeline.
+A fast, headless reverse-engineering tool in Rust that replaces Java Ghidra for headless
+and AI-agent work: load → disassemble → p-code → analysis → decompile → edit, with no Java
+at run time. It reuses Ghidra's processor specs (SLEIGH) as data. Agents drive it through
+a small MCP server and a CLI with compact output; people and scripts use the same CLI and
+library. The GUI, debugger and version tracking stay in Java Ghidra.
+
+Superseded (2026-12-05): "a core that lives next to upstream Ghidra" and "doesn't rewrite
+Ghidra 1:1", the idea until 2026-12-05.
 
 ## Decided
 
+- 2026-12-05: Goal: replace Java Ghidra for headless and agent reverse engineering (the
+  user's decision, after looking at wrong-nebula/forma, a Rust tool for AI agents). Done
+  means: analysis without Java's facts matches Java's, the decompiler is checked on more
+  than mercs2, an agent can edit (rename, retype, comment) and see the C, and an MCP
+  server exists. Supersedes the 2026-11-11 "core, not a full rewrite" entry for the
+  headless part; no GUI still holds.
 - 2026-11-11: Scope is a headless Rust core, not a full rewrite. No GUI for now.
 - 2026-11-11: Rust code lives in `rust/` (a Cargo workspace). The upstream Java/C++ tree stays as it is.
 - 2026-11-11: Processor support comes from compiled `.sla` files that Ghidra's existing
@@ -297,6 +307,33 @@ so large binaries and batch runs are much faster than Ghidra's Java pipeline.
 - 2026-11-26 (MIPS-4): the reference decompiler loads a PRX as a `<binaryimage>` file that
   `ghidra-rs prx-xml` writes (the system's libbfd reads no MIPS ELF), and ghidra-rs's console
   loads the same file. Claude's call from evidence; the user may override.
+- 2026-12-04: `--seeds` / `--functions-from`: a function only the seeds bring (discovery does not
+  find it) stays a function a script made after auto-analysis: no purge, no stack variables, its
+  instructions size no data. Measured against the other rule (full analysis, branch `seeds-full`,
+  `734bd6be6d`, option `--seeds-analyzed`, not merged): own facts M500 with Java's function list
+  417 / 499 (silent 64) against 399 (silent 82), `func` records equal 41,520 against 26,333; Java's
+  project ran its analyzers on about 106 of the ~17,000 seed-only functions. User's decision.
+  Open: which seed-only functions Java did analyze, and why (3 M500 functions, 0x5b48e0, 0x5c1880,
+  0x6fc7e0, are identical only under the other rule).
+  Superseded in part (2026-12-06): "its instructions size no data" is refined, see the 2026-12-06
+  entry below.
+- 2026-12-05: The project store's four open choices, as proposed (user's decision): one store file per
+  project, passed as `--store` (not a directory); the store keeps the final state, not a log of
+  edits; no function is created where nothing decodes (Java makes a one-byte one); derived flow
+  overrides and thunks are stored only as exceptions. The decompiler's edits (function and
+  variable names, comments) go in the same file
+  (`rust/README.md`, "Project store").
+- 2026-12-05: The MCP server gets three edit tools, `rename`, `retype` and `comment` (not one
+  generic `edit` tool taking a console line). Each writes to the open project's `--store` file
+  and returns the function's new C. With no `--store` open, edits are kept in memory for the
+  session and lost when it ends. User's decision.
+- 2026-12-06: Data sized outside function bodies (branch `facts-gap3`), as Java's
+  ConstantPropagationAnalyzer (`findLocationsRemoveFunctionBodies`, `analyzeSet`). Three choices,
+  user's decision: an instruction of a seed-only function sizes data when the analysis without
+  seeds disassembled it anyway (purge and stack variables unchanged); the old case (an
+  instruction in an auto-analysed function) stays next to Java's rule, a union, until its
+  regressions are measured; an address held in a register outside a function body is not sized
+  yet (`lean:` in `factsout.rs`). Measured in `rust/README.md`, "Own-facts gap by record kind".
 
 ## Milestones
 
@@ -716,6 +753,13 @@ so large binaries and batch runs are much faster than Ghidra's Java pipeline.
    known reference timeout on 0x6b21e0; it does not finish in 1500 s), `pcd-m500` 493 -> 499 and
    `pmd-m500` 496 -> 499 (loud 0). The rest are equal apart from "all outputs identical" on 0x4c48d0.
    Superseded: "Not run: the full pass" for `int8`. See `rust/README.md`, "Full pass of `int8`".
+   Own-facts gap, stack variables (2026-12-04, branch `facts-gap2`): with `--seeds` or
+   `--functions-from` a function's stack variables are walked on the analysis without seeds, as
+   its purge already was (its body there, none where it is a thunk there). Own facts with Java's
+   function list 413 (loud 18, silent 68) -> 417 (18, 64), plain 243 unchanged, M8 bars unchanged.
+   Most of causes 2 and 4 of the 2026-11-25 measurement are mercs2's FoldSlotFragments edits made
+   after auto-analysis, not analyzer differences (612 of 872 purge records, 418 of 452 stack
+   records). See `rust/README.md`, "Stack variables from the analysis without seeds".
    S7 (merging into high variables) in part on branch `m3-s7`: the merge actions `assignhigh`
    .. `copymarker` (`merge.rs`, `variable.rs`, `cover.rs`); `print raw` with high variables at
    `break start inputprototype`: M8 8 / 8, M500 492 / 499 (rules on) and 492 / 499 (types on), also with create indices.
@@ -792,6 +836,8 @@ scripts live", decided 2026-11-15 (plain files, see Decided).
   (`rust/README.md`, "The archive read in Rust").
   Superseded in part: "a rule ... ported with an approximation is written and measured instead" is
   decided (2026-11-17, see Decided): approximations give way to ports; the other choices stay open.
+  Superseded in part (2026-12-04): the `--seeds` choice is decided (see Decided): such a function
+  stays script-made.
 - 2026-11-17: Choices of S10 slice 3 made without the user, to confirm or change (`rust/README.md`,
   "Stage S10, slice 3"): `PseudoDisassembler.checkPseudoBody` is ported whole although, with the
   references of all discovered code at once, it loses 452 labels of SecuROM's code that Java has
@@ -817,6 +863,7 @@ Open (asked 2026-11-17, with the project store):
   as `--store` (not a directory); final state, not a log of edits; a function is not created
   where nothing decodes (Java makes a one-byte function); derived flow overrides and thunks
   with only the exceptions stored.
+  Superseded (2026-12-05): decided, see Decided.
 - Whether ExportBindings `--recover` and AuditRecoveredFunctions `--remove-empty` get ported
   (both fail by name now), and whether mercs2 switches its pipeline to the store.
 
@@ -833,3 +880,11 @@ Open (asked 2026-11-26, with MIPS-1; details in `docs/plans/mips-psp.md`):
   decided (MIPS-5, PSPSDK's import files in `rust/psp-nids`), see Decided; the calling
   convention is still open. Superseded (2026-11-26, MIPS-4): decided, `allegrex.cspec`, see
   Decided.
+- 2026-12-04: Choice of branch `facts-gap2` made without the user, to confirm or change: with
+  `--seeds` / `--functions-from`, the stack variables of a function discovery also finds come
+  from the analysis without seeds (its body there, none where it is a thunk there), as its
+  purge already did. Open with it, not decided: whether an owner that FoldSlotFragments made
+  again after its thunk was deleted counts as script-made (no purge; 612 records). It belongs
+  with the 2026-11-17 `--seeds` question.
+  Superseded (2026-12-04): confirmed by the user, merged; the `--seeds` part is decided (see
+  Decided). Open: the re-made owners (612 records).

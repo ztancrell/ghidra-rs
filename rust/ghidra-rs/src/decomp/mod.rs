@@ -485,3 +485,145 @@ pub fn parse_line(arch: &mut Arch, text: &str, find: &dyn Fn(&str) -> Option<u64
         }
     }
 }
+
+/// A function declaration as `parse line extern` reads it (`[<model>] <type> <name>(<params>)`,
+/// the name not looked up), as a locked prototype.
+fn parse_proto(arch: &mut Arch, text: &str) -> Result<fspec::FuncProto> {
+    let ptr_size = arch.spec.stack_pointer.2;
+    match cparse::parse_line(&mut arch.types, &format!("extern {text};"), ptr_size)? {
+        cparse::Decl::Function { model, output, inputs, dotdotdot, .. } => {
+            locked::lock_prototype(arch, model.as_deref(), (String::new(), output), inputs, dotdotdot)
+        }
+        cparse::Decl::Type(_) => err(format!("{text}: not a function declaration")),
+    }
+}
+
+/// `parse_type`: a variable declaration (`int4 *x`, `char buf[16]`), its name and data-type.
+// lean: read as the one parameter of a function declaration, which has the same grammar
+fn parse_var_decl(arch: &mut Arch, text: &str) -> Result<(String, types::TypeId)> {
+    let ptr_size = arch.spec.stack_pointer.2;
+    match cparse::parse_line(&mut arch.types, &format!("extern void f({text});"), ptr_size)? {
+        cparse::Decl::Function { mut inputs, dotdotdot: false, .. } if inputs.len() == 1 => Ok(inputs.remove(0)),
+        _ => err(format!("{text}: not a variable declaration")),
+    }
+}
+
+/// The store's `proto` record (and what `retype` of a parameter commits): the function at
+/// `entry` has the locked prototype of the declaration.
+pub fn lock_function(arch: &mut Arch, entry: u64, decl: &str) -> Result<()> {
+    let proto = parse_proto(arch, decl)?;
+    match arch.functions.get_mut(&entry) {
+        Some(f) => f.proto = proto,
+        None => return err(format!("no function at 0x{entry:x}")),
+    }
+    Ok(())
+}
+
+/// The store's `local` record and `map address` on a stack address (`IfcMapaddress` with a
+/// current function): a name- and type-locked local at the stack offset, declared `<type> <name>`.
+pub(crate) fn locked_local(arch: &mut Arch, offset: u64, decl: &str) -> Result<locked::LockedLocal> {
+    let (name, ty) = parse_var_decl(arch, decl)?;
+    if name.is_empty() || arch.types.size(ty) == 0 {
+        return err(format!("{decl}: a local needs a name and a data-type with a size"));
+    }
+    Ok(locked::LockedLocal { offset, ty, name })
+}
+
+/// What `retype` commits: the function's locked prototype as a declaration, or a locked local
+/// at a stack offset declared `<type> <name>`.
+#[derive(Debug, PartialEq)]
+pub enum Retype {
+    Proto(String),
+    Local(u32, String),
+}
+
+/// The variable `var` of the decompiled function takes the data-type `ty`, as Ghidra commits
+/// it: a parameter as the recovered signature with that one type changed, locked (the storage
+/// comes from the model again, so a signature the model does not give back fails); a stack
+/// local as a locked symbol. Returns the record and the variable names it carries. A local in a
+/// register or a temporary is not ported.
+pub fn retype(fd: &Funcdata, arch: &mut Arch, fname: &str, var: &str, ty: &str) -> Result<(Retype, Vec<String>)> {
+    use fspec::Storage;
+    use varnode::Space;
+    let Some(sym) = fd.symtab.find_first_by_name(scope::LOCAL, var) else {
+        return err(format!("retype: the function has no variable {var}"));
+    };
+    let decl = format!("{ty} {var}");
+    parse_var_decl(arch, &decl)?;
+    let params = fd.symtab.category(scope::LOCAL, 0);
+    if !params.contains(&sym) {
+        let s = fd.symtab.symbol(sym);
+        let [e] = s.entries.as_slice() else {
+            return err(format!("retype: {var} is not one stack variable: not ported"));
+        };
+        if e.space != Space::Stack || !s.flags.addr_tied {
+            return err(format!("retype: {var} is a local outside the stack (a register or a temporary): not ported"));
+        }
+        let off = u32::try_from(e.offset).map_err(|_| LowlevelError(format!("retype: {var} is beyond 32 bits")))?;
+        return Ok((Retype::Local(off, decl), vec![var.to_string()]));
+    }
+    let (mut decls, mut names) = (Vec::new(), Vec::new());
+    for &p in &params {
+        let s = fd.symtab.symbol(p);
+        let t = s.ty.ok_or_else(|| LowlevelError(format!("retype: parameter {} has no data-type", s.name)))?;
+        decls.push(if p == sym { decl.clone() } else { format!("{} {}", fd.types.print_raw(t), s.name) });
+        names.push(s.name.clone());
+    }
+    if fd.proto.locked.as_ref().is_some_and(|l| l.dotdotdot) {
+        decls.push("...".to_string());
+    }
+    let out = match (&fd.proto.locked, fd.proto.out_param) {
+        (Some(l), _) => fd.types.print_raw(l.output.ty),
+        (None, Some((_, _, t))) => fd.types.print_raw(t),
+        (None, None) => "void".to_string(),
+    };
+    let models = &arch.spec.models;
+    let model = models.get(fd.proto.model.unwrap_or(models.default)).name.clone();
+    let text = format!("{model} {out} {fname}({})", decls.join(","));
+    // the declaration must give the signature back: each parameter where it is, and each one
+    // but the retyped with the data-type it has
+    let proto = parse_proto(arch, &text)?;
+    let inputs = proto.locked.as_ref().map_or(&[][..], |l| &l.inputs[..]);
+    for (i, &p) in params.iter().enumerate() {
+        let s = fd.symtab.symbol(p);
+        let same = match (inputs.get(i), s.entries.first()) {
+            (Some(l), Some(e)) => {
+                let at = match l.storage {
+                    Some(Storage::Stack { offset, size }) => (Space::Stack, offset, size),
+                    Some(Storage::Space { space, offset, size }) => (Space::Sleigh(space), offset, size),
+                    _ => return err(format!("retype: `{text}`: a parameter without plain storage: not ported")),
+                };
+                (e.space, e.offset) == (at.0, at.1)
+                    && (p == sym
+                        || e.size == at.2 && s.ty.map(|t| fd.types.print_raw(t)) == Some(arch.types.print_raw(l.ty)))
+            }
+            _ => false,
+        };
+        if !same {
+            return err(format!(
+                "retype: `{text}` does not give parameter {} the storage and data-type it has: not ported",
+                i + 1
+            ));
+        }
+    }
+    Ok((Retype::Proto(text), names))
+}
+
+/// The edits of the project store (`crate::store`, the console's `rename`, `comment` and
+/// `retype`) as the decompiler takes them.
+///
+/// Renames the variable `from` of the decompiled function's local scope to `to` (`IfcRename`);
+/// false when it has no variable `from`. A name taken in the scope is an error.
+pub fn rename_variable(fd: &mut Funcdata, from: &str, to: &str) -> Result<bool> {
+    let Some(sym) = fd.symtab.find_first_by_name(scope::LOCAL, from) else { return Ok(false) };
+    if fd.symtab.find_first_by_name(scope::LOCAL, to).is_some() {
+        return err(format!("rename: {to} is already a variable of the function"));
+    }
+    fd.symtab.rename_symbol(sym, to);
+    Ok(true)
+}
+
+/// A user's comment at `addr`: a pre comment of the listing (`user2`), which `print C` shows.
+pub fn add_comment(fd: &mut Funcdata, addr: u64, text: &str) {
+    fd.listing_comments.push(facts::ListingComment { kind: "user2".into(), addr, text: text.into() });
+}
