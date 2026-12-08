@@ -9497,6 +9497,73 @@ Gained: 0x40e770, 0x6c71e0, with Java's list and plain. Lost: none in any of the
 own-facts rows; Java's rows have the same lists. The `func` count does not move: the records
 of the functions renamed still differ from Java's in another part (not read which).
 
+### The CALL_RETURN of Shared Return Calls by turn: tried and reverted; the final rows (branch `own-gap`, 2026-12-07)
+
+**What was traced.** Five of the ten "not traced" functions (0x565180, 0x6b0260, 0x78ecb0,
+0x798f50, 0x62e650) have an `override` record the own facts write and Java does not, at the
+jump that ends their body (`rust/target/og/ovr.sh`: the `override.extra` and
+`override.missing` keys of `facts-diff.sh` inside a function's body). `analyze --facts` gives
+CALL_RETURN to every jump to another function (`factsout::call_return`); Java gives it only
+when Shared Return Calls has the target function in its set or meets a jump to it there
+(`SharedReturnAnalysisCmd.processFunctionJumpReferences`,
+`Ghidra/Features/Base/src/main/java/ghidra/app/cmd/function/SharedReturnAnalysisCmd.java:419-468`,
+called at java:64-72 and java:302-305), and not for a jump that is a function's entry or is in
+the target's own body. A jump decoded after the target's turn has no override: 496 records are
+extra with Java's list and 635 missing.
+
+**The port tried.** `Analysis::function_jumps` (`ghidra-rs/src/analysis.rs`) is
+`processFunctionJumpReferences`, called from `shared_returns` at both places, and keeps the
+jumps in `Analysis::shared_jumps`. The facts took the override of a jump from that set, of the
+analysis without seeds where there is one (a function made after auto-analysis is never in
+the analyzer's set).
+
+**Result: reverted** (`rust/target/og/shared` against `label`). With Java's list M500 went
+442 -> 427 / 499: gained 0x429b80, 0x62e650, 0x78ecb0, 0x798f50, lost 19 (0x401890, 0x40ad80,
+0x40eb30, 0x4130d0, 0x41c570, 0x42f070, 0x4919f0, 0x52ff70, 0x5466b0, 0x54ecc0, 0x57c400,
+0x608500, 0x6f43b0, 0x74c9b0, 0x74d520, 0x755e20, 0x775790, 0x776d20, 0x793fc0). The
+`override` records went from 2,730 equal / 635 missing / 496 extra to 2,011 / 1,354 / 1,823.
+The rule is Java's, but the turns are not: plain discovery makes 30,504 functions where Java's
+auto-analysis made 23,323, in another order, so which jump exists at a function's turn differs.
+The four gained say the cause is right for them. `function_jumps`, `shared_jumps` and the
+test `shared_return_jumps_given_the_override` stay in `analysis.rs`; nothing reads the set
+(`factsout::call_return` is the end-state rule again). It is for the step that brings plain
+discovery's function set and order to Java's.
+
+**Stack variables, looked at** (`rust/target/og/vars.sh`: the variables of a `func` record
+only one side has). The eight functions do not share a direction: the own facts have
+variables Java lacks in five (0x48b8c0: 8 more, 0x544cf0: 7, 0x559790: 8 and two sized 1 in
+Java, 0x446c10: 11, 0x6c3cb0: one `undefined` byte at -0xc4), Java has variables the own
+facts lack in two (0x4324b0: `local_c`; 0x53dcf0: 29 of 37), and 0x6b21e0 differs in the size
+at one offset (`undefined2` at -0x15a against three `undefined4`). No `override` record
+differs inside any of the eight bodies, so it is not a CALL_RETURN in the function itself.
+Not reduced to one piece: the walks of `FunctionStackAnalysisCmd` stop at different places,
+and where is not found. The `DAT_` groups were not taken further in this round.
+
+**Final rows** (desktop, 2026-12-07, `heavy-run`, `rust/target/og/final`: the tree of this
+commit before a type alias clippy asked for, no change of behaviour; `__break` not applied).
+
+| row | merge `fa4e2464e6` | final |
+|---|---|---|
+| own facts, Java's list, M500 | 440 / 499 (5, 54) | 442 / 499 (5, 52) |
+| own facts, plain, M500 | 263 / 499 (96, 140) | 265 / 499 (96, 138) |
+| own facts, Java's list, M8 | 6 / 7 (0, 1) | 6 / 7 (0, 1) |
+| own facts, plain, M8 | 2 / 7 (0, 5) | 2 / 7 (0, 5) |
+| Java's facts, M500 / M8 | 487 / 499 (3, 9); 7 / 7 | the same |
+| `func` equal / different, Java's list | 42,386 / 2,591 | 42,387 / 2,590 |
+| `label` equal / different, Java's list | 206,593 / 1,107 | 206,603 / 1,097 |
+| `override` equal / missing / extra, Java's list | 2,730 / 635 / 496 | the same |
+
+Against the `label` run no function moved in any row. Checks (desktop, `heavy-run`, the same
+tree): `cargo test --release -p ghidra-rs` 242 passed, 0 failed in 14 result lines; `cargo fmt
+--check` and `cargo clippy --release --all-targets -- -D warnings` clean with the alias.
+
+**What is left** is 45 functions (`rust/target/og/final/gap.txt`): the 43 of the table of "C
+names the demangler leaves" without its `__alloca_probe` row, and 0x494400 and 0x75ff90,
+which Java's facts gained with `m3-loud5` (0x75ff90 is loud here: "not derived" at the function
+itself; 0x494400 is not read). In that table's "not traced" row, 0x565180, 0x6b0260,
+0x78ecb0, 0x798f50 and 0x62e650 are the extra CALL_RETURN above, and 0x429b80 was gained by
+the reverted port too.
+
 ## MIPS32 and the PSP (MIPS-1, branch `mips-m1`, 2026-11-26)
 
 The first MIPS target is SOCOM U.S. Navy SEALs Fireteam Bravo's `BOOT.BIN` (`../DESIGN.md`,

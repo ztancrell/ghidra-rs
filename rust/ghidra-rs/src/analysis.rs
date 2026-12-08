@@ -743,7 +743,10 @@ pub struct Analysis {
     /// During `run`: the function whose body holds each instruction (Ghidra's bodies do not
     /// overlap); emptied when `run` ends.
     body_owner: HashMap<u32, u32>,
-    /// the jumps Shared Return Calls gave CALL_RETURN at its turns (`function_jumps`)
+    /// the jumps Shared Return Calls gave CALL_RETURN at its turns (`function_jumps`). Nothing
+    /// reads them: the facts derive the override from the end state (`factsout::call_return`),
+    /// as the turns of plain discovery are not Java's yet (README, "The CALL_RETURN of Shared
+    /// Return Calls by turn: tried and reverted")
     pub shared_jumps: BTreeSet<u32>,
     /// What `run` met that is not ported, one line each, for the caller to print.
     pub warnings: Vec<String>,
@@ -885,9 +888,12 @@ pub(crate) fn start_label(img: &Image, a: u32) -> Option<(&'static str, bool)> {
     start_label_at(s.data.get((a - s.addr) as usize..)?)
 }
 
+/// A labelled start pattern: its bytes (value, mask), its label and its `noreturn`.
+type LabelPattern = (Vec<(u8, u8)>, &'static str, bool);
+
 /// `start_label` on the bytes at an address.
 fn start_label_at(bytes: &[u8]) -> Option<(&'static str, bool)> {
-    static PATTERNS: std::sync::OnceLock<Vec<(Vec<(u8, u8)>, &'static str, bool)>> = std::sync::OnceLock::new();
+    static PATTERNS: std::sync::OnceLock<Vec<LabelPattern>> = std::sync::OnceLock::new();
     let patterns = PATTERNS.get_or_init(|| {
         START_LABELS.iter().filter_map(|&(data, label, noreturn)| Some((ditted(data).ok()?, label, noreturn))).collect()
     });
@@ -4621,6 +4627,23 @@ mod tests {
             assert!(!an.call_return(0x60, &an.insns[&0x60]));
             assert_eq!(an.call_return(0x10, &an.insns[&0x10]), nr);
         }
+    }
+
+    /// SharedReturnAnalysisCmd.processFunctionJumpReferences: of the jumps to the function
+    /// 0x40, the one inside another function gets CALL_RETURN; the one that is a function's
+    /// entry and the one in the body of 0x40 itself do not.
+    #[test]
+    fn shared_return_jumps_given_the_override() {
+        let insns = [
+            (0x10, Flow::Fall, None),
+            (0x11, Flow::Jump, Some(0x40)),
+            (0x20, Flow::Jump, Some(0x40)),
+            (0x40, Flow::Fall, None),
+            (0x41, Flow::Jump, Some(0x40)),
+        ];
+        let (mut an, _) = bare(&insns, &[0x40, 0x10, 0x20]);
+        an.shared_returns(&BTreeSet::from([0x40]));
+        assert_eq!(an.shared_jumps, BTreeSet::from([0x11]));
     }
 
     #[test]
