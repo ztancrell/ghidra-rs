@@ -848,6 +848,59 @@ fn matches(bytes: &[u8], pat: &[(u8, u8)]) -> bool {
     bytes.len() >= pat.len() && pat.iter().zip(bytes).all(|(&(v, m), &b)| b & m == v & m)
 }
 
+/// The labelled `<pattern>`s of x86win_patterns.xml (lines 94-156): the `<data>`, the `label`
+/// of its `<funcstart>` and its `noreturn`. The last two have `validcode="function"`.
+const START_LABELS: [(&str, &str, bool); 7] = [
+    (
+        "0x518d4c24042bc81bc0f7d023c88bc42500f0ffff3bc8720a8bc159948b00890424c32d001000008500ebe9",
+        "__alloca_probe",
+        false,
+    ),
+    ("0x518d4c24082bc883e10f03c11bc90bc159e9........", "__alloca_probe_16", false),
+    ("0x518d4c24082bc883e10703c11bc90bc159e9........", "__alloca_probe_8", false),
+    ("0x8b4df4 0x64890d 0x00000000 0x59 0x5f 0x5f 0x5e 0x5b 0x8be5 0x5d 0x51 0xc3", "__EH_epilog3", false),
+    ("0x8b4df0 0x64890d 0x00000000 0x59 0x5f 0x5f 0x5e 0x5b 0x8be5 0x5d 0x51 0xc3", "__SEH_epilog4", false),
+    ("0xcc", "__break", true),
+    ("0x3b 0x0d 0x.. 0x.. 0x.. 0x.. 0x75 0x01 0xc3 0xe9", "__security_check_cookie", false),
+];
+
+/// The label the Function Start analyzer gives the function at `a` and whether it marks it as
+/// not returning (`FunctionStartAction.applyActionToSet` and `setFunctionLabel`,
+/// FunctionStartAnalyzer.java:288-366): the first labelled pattern of x86win_patterns.xml whose
+/// bytes are at `a`. The label is made primary there (java:363-368), so it stays the function's
+/// name when Function ID adds its own as a second label (`ApplyFidEntriesCommand`,
+/// ApplyFidEntriesCommand.java:479-483).
+// lean: for the entry of a function there is at the end of the analysis. Java applies a label
+// where its search comes by, at code in no function too, and the five patterns without
+// `validcode="function"` are function starts as well; `start_hits_x86` does not search them,
+// and the `noreturn` of `__break` does not reach the flow of its callers.
+// Upgrade: the labelled patterns in `start_hits_x86`, their labels and `noreturn` in `Analysis`.
+pub(crate) fn start_label(img: &Image, a: u32) -> Option<(&'static str, bool)> {
+    if img.elf64 || img.mips || img.aarch64 {
+        return None;
+    }
+    let s = img.block_of(a).filter(|s| s.exec)?;
+    start_label_at(s.data.get((a - s.addr) as usize..)?)
+}
+
+/// A labelled start pattern: its bytes (value, mask), its label and its `noreturn`.
+type LabelPattern = (Vec<(u8, u8)>, &'static str, bool);
+
+/// `start_label` on the bytes at an address.
+fn start_label_at(bytes: &[u8]) -> Option<(&'static str, bool)> {
+    static PATTERNS: std::sync::OnceLock<Vec<LabelPattern>> = std::sync::OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| {
+        START_LABELS.iter().filter_map(|&(data, label, noreturn)| Some((ditted(data).ok()?, label, noreturn))).collect()
+    });
+    // lean: `__break` (one `CC`, `validcode="function"`) is not applied. Java labels a function
+    // of one INT3 only where it was a function when the analyzer came by: 2 of the 5 of mercs2
+    // (0x407653, 0x41509e), which this end-state rule cannot tell from the other 3.
+    // Upgrade: with the patterns in `start_hits_x86`, the potential matches Java keeps
+    // (FunctionStartAnalyzer.java:236-242).
+    let hit = patterns.iter().find(|(p, ..)| matches(bytes, p)).map(|&(_, label, noreturn)| (label, noreturn));
+    hit.filter(|h| h.0 != "__break")
+}
+
 /// PatternPairSet.createFinalPatterns: a prepattern/postpattern pair of `<patternpairs
 /// totalbits="32" postbits="16">` is a pattern only when the postpattern has 16 fixed bits and
 /// both together 32 (`getNumFixedBits`); e.g. `CC` + `SUB ESP,small` (8 + 19 bits) is none.
@@ -4363,6 +4416,22 @@ impl RangeSet {
 
 #[cfg(test)]
 mod tests {
+    /// The labelled start patterns of x86win_patterns.xml: every one parses, a `.` nibble is
+    /// not tested, and other bytes have no label.
+    #[test]
+    fn labelled_start_patterns() {
+        use super::{start_label_at, START_LABELS};
+        assert_eq!(START_LABELS.iter().filter(|p| ditted(p.0).is_ok()).count(), 7);
+        let probe16 = [0x51, 0x8d, 0x4c, 0x24, 0x08, 0x2b, 0xc8, 0x83, 0xe1, 0x0f, 0x03, 0xc1, 0x1b, 0xc9, 0x0b, 0xc1];
+        let whole = [&probe16[..], &[0x59, 0xe9, 0x12, 0x34, 0x56, 0x78]].concat();
+        assert_eq!(start_label_at(&whole), Some(("__alloca_probe_16", false)));
+        assert_eq!(start_label_at(&probe16), None); // cut short
+        assert_eq!(start_label_at(&[0xcc, 0x90]), None); // `__break` is not applied
+        let cookie = [0x3b, 0x0d, 0xaa, 0xbb, 0xcc, 0xdd, 0x75, 0x01, 0xc3, 0xe9, 0, 0, 0, 0];
+        assert_eq!(start_label_at(&cookie), Some(("__security_check_cookie", false)));
+        assert_eq!(start_label_at(&[0x55, 0x8b, 0xec]), None);
+    }
+
     use super::{
         ditted, pair_hit, repair, start_patterns, Analysis, Flow, Image, Ins, RangeSet, Section, StartAct,
         GCC64_PATTERNS, POST_FILL, PRE_FILL,

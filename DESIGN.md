@@ -334,6 +334,10 @@ Ghidra 1:1", the idea until 2026-12-05.
   instruction in an auto-analysed function) stays next to Java's rule, a union, until its
   regressions are measured; an address held in a register outside a function body is not sized
   yet (`lean:` in `factsout.rs`). Measured in `rust/README.md`, "Own-facts gap by record kind".
+- 2026-12-08: `analyze --facts --exports <dir>` reads Ghidra's own `.exports` files (the
+  loader's ordinal names and purges, AbstractOrdinalSupportLoader, LibrarySymbolTable) as
+  data, like the `.gdt` archives; the generator that makes them from DLLs is not ported.
+  User's decision.
 
 ## Milestones
 
