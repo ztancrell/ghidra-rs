@@ -743,11 +743,6 @@ pub struct Analysis {
     /// During `run`: the function whose body holds each instruction (Ghidra's bodies do not
     /// overlap); emptied when `run` ends.
     body_owner: HashMap<u32, u32>,
-    /// the jumps Shared Return Calls gave CALL_RETURN at its turns (`function_jumps`). Nothing
-    /// reads them: the facts derive the override from the end state (`factsout::call_return`),
-    /// as the turns of plain discovery are not Java's yet (README, "The CALL_RETURN of Shared
-    /// Return Calls by turn: tried and reverted")
-    pub shared_jumps: BTreeSet<u32>,
     /// What `run` met that is not ported, one line each, for the caller to print.
     pub warnings: Vec<String>,
     /// decodes of a direct flow whose target is past 32 bits (out of the image), for a warning
@@ -1099,7 +1094,6 @@ impl Analysis {
             thunks: HashMap::new(),
             thunk_of: BTreeMap::new(),
             body_owner: HashMap::new(),
-            shared_jumps: BTreeSet::new(),
             warnings: Vec::new(),
             wide_flows: Default::default(),
         };
@@ -3929,21 +3923,12 @@ impl Analysis {
     /// (`processFunctionJumpReferences`): ghidra-rs derives that override (`call_return`).
     fn shared_returns(&mut self, set: &BTreeSet<u32>) {
         let mut cond = HashSet::new();
-        // the unconditional jumps by target: the jump references to a function
-        let mut jumps: HashMap<u32, Vec<u32>> = HashMap::new();
-        for (&a, i) in &self.insns {
-            match (i.flow, i.target) {
-                (Flow::CondJump, t) => cond.extend(t),
-                (Flow::Jump, Some(t)) => jumps.entry(t).or_default().push(a),
-                _ => {}
+        for i in self.insns.values() {
+            if i.flow == Flow::CondJump {
+                cond.extend(i.target);
             }
         }
         let funcs = &self.bodies;
-        // "Check destination functions within set" (SharedReturnAnalysisCmd.java:64-72)
-        let mut given = BTreeSet::new();
-        for &f in set.iter().filter(|f| funcs.contains_key(f)) {
-            self.function_jumps(f, &jumps, &mut given);
-        }
         let mut scan = RangeSet::default();
         for &f in set.iter().filter(|f| funcs.contains_key(f)) {
             // checkAboveFunction
@@ -3987,7 +3972,7 @@ impl Analysis {
                     }
                 }
                 if after.flatten().is_some_and(|a| dest >= a) {
-                    self.shared_target(dest, &mut created, &jumps, &mut given);
+                    self.shared_target(dest, &mut created);
                 }
             } else {
                 if after.is_none() {
@@ -4009,27 +3994,19 @@ impl Analysis {
                     }
                 }
                 if before.flatten().is_some_and(|b| dest < b) {
-                    self.shared_target(dest, &mut created, &jumps, &mut given);
+                    self.shared_target(dest, &mut created);
                 }
             }
         }
         self.funcs.extend(created);
-        self.shared_jumps.extend(given);
     }
 
     /// SharedReturnAnalysisCmd.createFunction: nothing for an existing function (its jump
     /// overrides are derived, see `call_return`), else a function unless something could fall
     /// into the target (`checkIfCouldHaveFallThruTo`): no instruction there, an instruction
     /// whose fallthrough is the target, or a lone terminator (a return).
-    fn shared_target(
-        &self,
-        dest: u32,
-        created: &mut BTreeSet<u32>,
-        jumps: &HashMap<u32, Vec<u32>>,
-        given: &mut BTreeSet<u32>,
-    ) {
+    fn shared_target(&self, dest: u32, created: &mut BTreeSet<u32>) {
         if self.bodies.contains_key(&dest) {
-            self.function_jumps(dest, jumps, given);
             return;
         }
         let Some(i) = self.insns.get(&dest) else { return };
@@ -4043,19 +4020,6 @@ impl Analysis {
         });
         if !falls_in {
             created.insert(dest);
-        }
-    }
-
-    /// SharedReturnAnalysisCmd.processFunctionJumpReferences (SharedReturnAnalysisCmd.java:
-    /// 419-468): the unconditional jumps to the function `entry` (`jumps`: by target) are given
-    /// CALL_RETURN (`given`), but for a jump that is a function's entry itself (java:447-449)
-    /// and one in the body of `entry` (java:454-457). It runs when the analyzer has `entry` in
-    /// its set or meets a jump to it there, so a jump decoded after that has no override.
-    fn function_jumps(&self, entry: u32, jumps: &HashMap<u32, Vec<u32>>, given: &mut BTreeSet<u32>) {
-        for &src in jumps.get(&entry).into_iter().flatten() {
-            if !self.bodies.contains_key(&src) && self.body_owner.get(&src) != Some(&entry) {
-                given.insert(src);
-            }
         }
     }
 
@@ -4587,7 +4551,6 @@ mod tests {
             thunks: HashMap::new(),
             thunk_of: BTreeMap::new(),
             body_owner: HashMap::new(),
-            shared_jumps: BTreeSet::new(),
             warnings: Vec::new(),
             wide_flows: Default::default(),
         };
@@ -4627,23 +4590,6 @@ mod tests {
             assert!(!an.call_return(0x60, &an.insns[&0x60]));
             assert_eq!(an.call_return(0x10, &an.insns[&0x10]), nr);
         }
-    }
-
-    /// SharedReturnAnalysisCmd.processFunctionJumpReferences: of the jumps to the function
-    /// 0x40, the one inside another function gets CALL_RETURN; the one that is a function's
-    /// entry and the one in the body of 0x40 itself do not.
-    #[test]
-    fn shared_return_jumps_given_the_override() {
-        let insns = [
-            (0x10, Flow::Fall, None),
-            (0x11, Flow::Jump, Some(0x40)),
-            (0x20, Flow::Jump, Some(0x40)),
-            (0x40, Flow::Fall, None),
-            (0x41, Flow::Jump, Some(0x40)),
-        ];
-        let (mut an, _) = bare(&insns, &[0x40, 0x10, 0x20]);
-        an.shared_returns(&BTreeSet::from([0x40]));
-        assert_eq!(an.shared_jumps, BTreeSet::from([0x11]));
     }
 
     #[test]
