@@ -9,6 +9,9 @@
 #                  pipeline makes functions after auto-analysis that discovery does not find
 #   PROTOS         the prototypes of Ghidra's data-type archives (tools/ghidra-protos.sh;
 #                  default $GHIDRA_REF/win32.protos when it is there)
+#   EXPORTS        directories of `.exports` files, in Ghidra's order (the user's
+#                  ~/.config/ghidra/<version>/symbols/win32, then the install's
+#                  Ghidra/Features/Base/data/symbols/win32): the purges the loader gives imports
 #   DIFF=0         no comparison
 #   GHIDRA_REF, BIN  as ghidra-diff.sh;  SAMPLES, WIDTH  as facts-diff.sh
 # Writes only under rust/target/.
@@ -25,6 +28,7 @@ if [ "$FUNCS" = java ]; then
     args+=(--functions-from "$out/java-funcs.csv")
 fi
 [ -f "$PROTOS" ] && args+=(--protos "$PROTOS")
+for d in $EXPORTS; do args+=(--exports "$d"); done
 "$rust/target/release/ghidra-rs" analyze "$BIN" "${args[@]}" --facts "$out/mercs2.facts.part"
 mv "$out/mercs2.facts.part" "$out/mercs2.facts"
 [ "$DIFF" = 0 ] || "$rust/tools/facts-diff.sh" "$out/mercs2.facts" "$ref/mercs2.facts"

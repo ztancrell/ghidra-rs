@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 const USAGE: &str = "usage: ghidra-rs disasm <binary|psp-prx> [--func <symbol>|--addr <hex>] [--count N] [--pcode] [--sla <file>]
        ghidra-rs analyze <pe32|elf64|aarch64-elf|psp-prx> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
-                         [--decomp-prelude <out>] [--facts <out> [--protos <file> | --gdt <archive>]] [--seeds <csv> | --functions-from <csv>]... [--store <file>] [--sla <file>]
+                         [--decomp-prelude <out>] [--facts <out> [--protos <file> | --gdt <archive>] [--exports <dir>]...] [--seeds <csv> | --functions-from <csv>]... [--store <file>] [--sla <file>]
        ghidra-rs edit <pe32> --store <file> [--new-store] [--seeds <csv> | --functions-from <csv>]... [--sla <file>] <command>
            commands: add-relocated-entries <securom_functions.csv>
                      define-table-functions <start> <end> [<start> <end>]...
@@ -617,6 +617,7 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
     let mut prelude = None;
     let mut purges = None;
     let (mut facts, mut protos, mut gdt) = (None, None, None);
+    let mut export_dirs: Vec<String> = Vec::new();
     let mut sla = std::env::var_os("GHIDRA_RS_SLA").map(PathBuf::from).unwrap_or_else(|| Sleigh::sla_path("x86"));
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -632,6 +633,7 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
             "--decomp-prelude" => prelude = Some(val),
             "--facts" => facts = Some(val),
             "--protos" => protos = Some(val),
+            "--exports" => export_dirs.push(val),
             "--gdt" => gdt = Some(val),
             "--store" => store = Some(val),
             "--sla" => sla = PathBuf::from(val),
@@ -864,7 +866,25 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
             } else {
                 None
             };
+            // the libraries' `.exports` files, the directories in the order given
+            let mut exports = ghidra_rs::factsout::Exports::default();
+            for dir in &export_dirs {
+                let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+                    .map_err(|e| format!("{dir}: {e}"))?
+                    .filter_map(|f| Some(f.ok()?.path()))
+                    .filter(|f| f.extension().is_some_and(|x| x == "exports"))
+                    .collect();
+                files.sort();
+                for f in files {
+                    let text = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+                    let table =
+                        ghidra_rs::factsout::Exports::parse(&text).map_err(|e| format!("{}: {e}", f.display()))?;
+                    let library = f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    exports.add(&library, table);
+                }
+            }
             let base = ghidra_rs::factsout::Inputs {
+                exports: (!export_dirs.is_empty()).then_some(&exports),
                 fid: &fid,
                 protos: archive.as_ref().map(|a| &a.1).or(protos.as_ref()),
                 analyzed: None,
