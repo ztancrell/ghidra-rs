@@ -9187,7 +9187,7 @@ master, which has no such table.
 the rows of the section above). The reference is the same `ghidra-ref` copy and prelude.
 Superseded: the outputs under `rust/target/os/` were deleted with that worktree on 2026-12-07;
 the rows are measured again on master `9af12022f8` in "The own-facts gap on master
-`9af12022f8`" below (`rust/target/og/` of worktree `agent-acc2ba66e123341be`).
+`9af12022f8`" below (its summary files: `rust/target/own-gap-2026-12-08/` of the main checkout).
 
 | row | before `a0dd7ff5e3` | after |
 |---|---|---|
@@ -9211,8 +9211,10 @@ Checks (desktop, `heavy-run`): `cargo test --release` 232 passed, 0 failed in 14
 ### The own-facts gap on master `9af12022f8`, and the RTTI analyzer's vftables (branch `own-gap`, 2026-12-07)
 
 **Baseline** (desktop, `heavy-run`, master `9af12022f8` built in worktree
-`agent-acc2ba66e123341be`; `rust/target/og/base`: `rows.txt`, the `.miss` lists, the facts files
-and the `facts-diff.sh` outputs; the reference is `rust/target/ghidra-ref` of the main checkout:
+`agent-acc2ba66e123341be`; kept in `rust/target/own-gap-2026-12-08/base` of the main checkout:
+`rows.txt`, the `.miss` lists, `gap.txt`, the analyze logs and the `facts-diff.sh` summaries
+`fd-*.txt`, as for every run below (the facts files, binaries, per-kind key lists and decompile
+outputs went with the worktree on 2026-12-08); the reference is `rust/target/ghidra-ref` of the main checkout:
 `mercs2.facts`, `win32.protos` and `java/m500`, `java/m8`). With Java's function list the own
 facts give 428 / 499 on M500 (loud 15, silent 56); Java's facts give 484 / 499 (loud 6, silent
 9). Against the 425 / 499 (18, 56) of `own-silent`: three loud fewer and the same 56 silent
@@ -9221,7 +9223,7 @@ column, so the three come from the decompiler commits of `m3-rest` (which took J
 from 480 to 484), not from the analysis; which commit is not traced.
 
 **The gap** is 56 functions: identical with Java's facts and not with the own facts
-(`rust/target/og/base/gap.txt`: each with the first differing lines of its C, or its error).
+(`rust/target/own-gap-2026-12-08/base/gap.txt`: each with the first differing lines of its C, or its error).
 47 are silent and 9 loud.
 
 | cause | functions | examples | Java analyzer or class | state |
@@ -9271,7 +9273,7 @@ was a `PTR_FUN_` pointer of 4 bytes.
   Reference analyzer would define over a vftable is not made (the RTTI analyzer runs first).
 
 On mercs2 the 616 records (308 vftables, 308 meta pointers) are equal to Java's 616 in
-address, size, name and full namespace path (`rust/target/og/own.vft` against `java.vft`, made
+address, size, name and full namespace path (`rust/target/own-gap-2026-12-08/own.vft` against `java.vft`, made
 from the two facts files with the `ns` records resolved; `facts-diff.sh` compares a namespace
 only as global or not).
 Limits (`lean:` in the code): the other structures the analyzer lays down
@@ -9288,7 +9290,7 @@ template class, and nothing for an enum or `int`.
 one descriptor in one namespace, a second descriptor of the same name in `_00009100`, a nested
 struct of a template.
 
-**Numbers** (desktop, 2026-12-07, `heavy-run`; `rust/target/og/{base,rtti}`; the measured
+**Numbers** (desktop, 2026-12-07, `heavy-run`; `rust/target/own-gap-2026-12-08/{base,rtti}`; the measured
 binary is the fix before a type alias clippy asked for, no change of behaviour).
 
 | row | before `9af12022f8` | after |
@@ -9347,7 +9349,7 @@ program, as `win32.protos` is: they have to be those Java's import read.
 value past 1024, for a name or a library without a table; an XML entity in a name; an ordinal
 and a file without PURGE are errors.
 
-**Numbers** (desktop, 2026-12-07, `heavy-run`; `rust/target/og/{rtti,purge}`; "before" is the
+**Numbers** (desktop, 2026-12-07, `heavy-run`; `rust/target/own-gap-2026-12-08/{rtti,purge}`; "before" is the
 vftable commit `56bebc9988`; `--exports` with the two directories above).
 
 | row | before `56bebc9988` | after |
@@ -9401,7 +9403,7 @@ with "not a function") is still asked as a function; 4 `extref` records.
 **Test.** `c_names_the_demangler_takes` (`factsout.rs`): `_initterm` and `_purecall` are C
 functions, `_CIpow` and `_CIacos` are not, and `named` keeps or drops the `_` by it.
 
-**Numbers** (desktop, 2026-12-07, `heavy-run`; `rust/target/og/{purge,name}`; "before" is
+**Numbers** (desktop, 2026-12-07, `heavy-run`; `rust/target/own-gap-2026-12-08/{purge,name}`; "before" is
 `c731d128b6`; both with `--exports`). This is the final binary of the branch.
 
 | row | before `c731d128b6` | after |
@@ -9424,7 +9426,7 @@ Checks (desktop, `heavy-run`, on this tree with every `.sla` built by `build-sla
 `cargo test --release -p ghidra-rs` 239 passed, 0 failed in 14 result lines; `cargo fmt
 --check` and `cargo clippy --release --all-targets -- -D warnings` clean.
 
-**What is left** is 45 functions (`rust/target/og/name/gap.txt`).
+**What is left** is 45 functions (`rust/target/own-gap-2026-12-08/name/gap.txt`).
 
 | cause | functions | examples | Java analyzer or class | state |
 |---|---|---|---|---|
@@ -9443,7 +9445,7 @@ Checks (desktop, `heavy-run`, on this tree with every `.sla` built by `build-sla
 ### `own-gap` on master `4c6e25c532`, and the labelled start patterns (branch `own-gap`, 2026-12-07)
 
 **Baseline.** Master `4c6e25c532` (`m3-loud5`) merged into `own-gap` (`fa4e2464e6`) and every
-row measured again (desktop, `heavy-run`, `rust/target/og/m2`). The `.exports` files are now
+row measured again (desktop, `heavy-run`, `rust/target/own-gap-2026-12-08/m2`). The `.exports` files are now
 read from `rust/target/ghidra-ref/exports/` of the main checkout: copies of `d3dx9_36.exports`,
 `dbghelp.exports`, `msvcr80.exports` and `xinput1_3.exports` from
 `~/.config/ghidra/ghidra_12.1.2_DEV/symbols/win32/` (written by Ghidra 12.1.2 from the game's
@@ -9477,7 +9479,7 @@ taken out after, and the rows of the final binary are in the next section.
 **Test.** `labelled_start_patterns` (`analysis.rs`): the seven patterns parse, a `.` nibble is
 not tested, a pattern cut short and other bytes give no label, `__break` is not applied.
 
-**Numbers** (desktop, 2026-12-07, `heavy-run`; `rust/target/og/{m2,label}`; "before" is the
+**Numbers** (desktop, 2026-12-07, `heavy-run`; `rust/target/own-gap-2026-12-08/{m2,label}`; "before" is the
 merge `fa4e2464e6`; both with `--exports`).
 
 | row | before `fa4e2464e6` | after |
@@ -9501,7 +9503,7 @@ of the functions renamed still differ from Java's in another part (not read whic
 
 **What was traced.** Five of the ten "not traced" functions (0x565180, 0x6b0260, 0x78ecb0,
 0x798f50, 0x62e650) have an `override` record the own facts write and Java does not, at the
-jump that ends their body (`rust/target/og/ovr.sh`: the `override.extra` and
+jump that ends their body (`rust/target/own-gap-2026-12-08/ovr.sh`: the `override.extra` and
 `override.missing` keys of `facts-diff.sh` inside a function's body). `analyze --facts` gives
 CALL_RETURN to every jump to another function (`factsout::call_return`); Java gives it only
 when Shared Return Calls has the target function in its set or meets a jump to it there
@@ -9517,19 +9519,20 @@ jumps in `Analysis::shared_jumps`. The facts took the override of a jump from th
 analysis without seeds where there is one (a function made after auto-analysis is never in
 the analyzer's set).
 
-**Result: reverted** (`rust/target/og/shared` against `label`). With Java's list M500 went
+**Result: reverted** (`rust/target/own-gap-2026-12-08/shared` against `label`). With Java's list M500 went
 442 -> 427 / 499: gained 0x429b80, 0x62e650, 0x78ecb0, 0x798f50, lost 19 (0x401890, 0x40ad80,
 0x40eb30, 0x4130d0, 0x41c570, 0x42f070, 0x4919f0, 0x52ff70, 0x5466b0, 0x54ecc0, 0x57c400,
 0x608500, 0x6f43b0, 0x74c9b0, 0x74d520, 0x755e20, 0x775790, 0x776d20, 0x793fc0). The
 `override` records went from 2,730 equal / 635 missing / 496 extra to 2,011 / 1,354 / 1,823.
 The rule is Java's, but the turns are not: plain discovery makes 30,504 functions where Java's
 auto-analysis made 23,323, in another order, so which jump exists at a function's turn differs.
-The four gained say the cause is right for them. `function_jumps`, `shared_jumps` and the
-test `shared_return_jumps_given_the_override` stay in `analysis.rs`; nothing reads the set
-(`factsout::call_return` is the end-state rule again). It is for the step that brings plain
+The four gained say the cause is right for them. `factsout::call_return` is the end-state rule
+again. Superseded: "`function_jumps`, `shared_jumps` and the test
+`shared_return_jumps_given_the_override` stay in `analysis.rs`"; they were removed before the
+merge (2026-12-08). The port stays in commit `94d4ed6ecc` for the step that brings plain
 discovery's function set and order to Java's.
 
-**Stack variables, looked at** (`rust/target/og/vars.sh`: the variables of a `func` record
+**Stack variables, looked at** (`rust/target/own-gap-2026-12-08/vars.sh`: the variables of a `func` record
 only one side has). The eight functions do not share a direction: the own facts have
 variables Java lacks in five (0x48b8c0: 8 more, 0x544cf0: 7, 0x559790: 8 and two sized 1 in
 Java, 0x446c10: 11, 0x6c3cb0: one `undefined` byte at -0xc4), Java has variables the own
@@ -9539,7 +9542,7 @@ differs inside any of the eight bodies, so it is not a CALL_RETURN in the functi
 Not reduced to one piece: the walks of `FunctionStackAnalysisCmd` stop at different places,
 and where is not found. The `DAT_` groups were not taken further in this round.
 
-**Final rows** (desktop, 2026-12-07, `heavy-run`, `rust/target/og/final`: the tree of this
+**Final rows** (desktop, 2026-12-07, `heavy-run`, `rust/target/own-gap-2026-12-08/final`: the tree of this
 commit before a type alias clippy asked for, no change of behaviour; `__break` not applied).
 
 | row | merge `fa4e2464e6` | final |
@@ -9557,7 +9560,7 @@ Against the `label` run no function moved in any row. Checks (desktop, `heavy-ru
 tree): `cargo test --release -p ghidra-rs` 242 passed, 0 failed in 14 result lines; `cargo fmt
 --check` and `cargo clippy --release --all-targets -- -D warnings` clean with the alias.
 
-**What is left** is 45 functions (`rust/target/og/final/gap.txt`): the 43 of the table of "C
+**What is left** is 45 functions (`rust/target/own-gap-2026-12-08/final/gap.txt`): the 43 of the table of "C
 names the demangler leaves" without its `__alloca_probe` row, and 0x494400 and 0x75ff90,
 which Java's facts gained with `m3-loud5` (0x75ff90 is loud here: "not derived" at the function
 itself; 0x494400 is not read). In that table's "not traced" row, 0x565180, 0x6b0260,
