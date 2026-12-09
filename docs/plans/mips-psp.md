@@ -5,6 +5,11 @@ takes MIPS32 little-endian for the PSP ("Allegrex"). First target: SOCOM U.S. Na
 Fireteam Bravo, multiplayer public beta (UCUS-98637), `PSP_GAME/SYSDIR/BOOT.BIN`, toward a PC
 port. The file is not in this repo.
 
+Superseded (2026-12-09): the target is the retail game, UCUS-98615 version 1.01, its
+`PSP_GAME/SYSDIR/BOOT.BIN` (`DESIGN.md`, Decided, 2026-12-09); the beta's copy was lost. The
+numbers of the milestones below are the beta's, kept as history; the checks rerun on the retail
+file are in "The retail target, as read from the file (2026-12-09)".
+
 ## The target, as read from the file (2026-11-26)
 
 - ELF32 little-endian MIPS, type 0xffa0 (`ET_MIPS_PSP_PRX`), not encrypted, 4,708,752 bytes.
@@ -15,6 +20,40 @@ port. The file is not in this repo.
   name `APP_APPLICATION_NAME`), `.rodata.sceNid`.
 - Nine relocation sections, all of type 0x700000a0 (`SHT_MIPS_PSPREL`), 107,760 entries; no
   standard `SHT_REL`/`SHT_RELA` section. `.symtab` holds only the null symbol.
+
+## The retail target, as read from the file (2026-12-09)
+
+SOCOM U.S. Navy SEALs Fireteam Bravo, retail UCUS-98615 version 1.01,
+`PSP_GAME/SYSDIR/BOOT.BIN` (SHA-1 `a13442587ea2f747d9f62b76354a7ea8ed7c7b40`; `EBOOT.BIN` is
+encrypted, `~PSP`). Not in this repo. Read with `readelf` and master `283981e403`'s `disasm`.
+
+- ELF32 little-endian MIPS, type 0xffa0, not encrypted, 5,604,368 bytes; ELF entry 0x4ddc.
+- Two `PT_LOAD` segments, linked at 0: code, read-only data and `.data` at 0 (0x45b5f4 bytes),
+  then `.cplinit`, `.linkonce.d` and `.bss` at 0x45b5f8 (0x1c48 bytes in the file, 0x12146c in
+  memory).
+- `.text`: 0x3ed94c bytes at address 0 (1,029,715 words). Import stubs in 32
+  `.sceStub.text.<library>` sections, `.lib.ent`, `.lib.stub`, `.rodata.sceModuleInfo` (module
+  name `APP_APPLICATION_NAME`), `.rodata.sceResident`, `.rodata.sceNid`; also `.ctors`,
+  `.dtors`, `.cplinit`, `.linkonce.d`.
+- Nine relocation sections, all of type 0x700000a0, 128,086 entries; no standard
+  `SHT_REL`/`SHT_RELA` section and no `.symtab` at all.
+- `sceModuleInfo`: `gp` 0; 0 of the 1,029,715 `.text` instructions read or write `gp`, as on
+  the beta. 32 import libraries, 258 imported functions, 3 exported functions.
+
+The milestones' checks rerun on it (2026-12-09, master `283981e403`; numbers and output paths
+in `rust/README.md`, each MIPS section's "Retail" lines):
+
+- MIPS-1/2: all 1,029,715 words decode; text and p-code identical to the C++ engine (0 of
+  3,712,140 lines differ).
+- MIPS-3: Java 13,593 functions, ghidra-rs 13,595; 13,592 entries in both, 13,559 of them with
+  the same line (body, thunk, no-return). Gap: 1 only in Java, 3 only in ghidra-rs (one is the
+  export `module_stop`, which Java does not read), 33 with another body (32 hold a `jr` of
+  another register than `ra`).
+- MIPS-5: 256 of 258 imports named; 2 by NID only (`SysMemUserForUser` 0xF77D77CB,
+  `ModuleMgrForUser` 0xF0A26395).
+- MIPS-4: `tools/corpus/socom-retail50.txt` 49 / 50 identical, `socom-retail500.txt` 499 / 500;
+  the reference ran all; the two others are ghidra-rs refusing loudly (a multistage jump table;
+  `ActionParamDouble`).
 
 ## Milestones
 
