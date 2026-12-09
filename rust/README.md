@@ -24,7 +24,7 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
 | 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-07, desktop, branch `own-gap` on master `9af12022f8`, "The own-facts gap on master `9af12022f8`"): 442 / 499 (88.6%) with Java's function list and 265 / 499 (53.1%) with plain discovery (after master `4c6e25c532` merged) (with `--exports`, "The loader's purge of an import"). Superseded (2026-12-06): 425 / 499 (85.2%) with Java's function list on master `f86c2fdf00` (branch `own-silent`), 423 / 499 (84.8%) on branch `m3-rest` with master `a0dd7ff5e3`; the two together are not measured at this merge. With plain discovery 255 / 499 (51.1%) on both. Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
 | 3. Decompiler | most stages ported | M500 with Java's facts on branch `m3-loud5` with master `57b9fda692` merged (desktop, 2026-12-07, `d0dc9d1579`, "Java-facts gap, the float-extension join"): 487 / 499 (97.6%; loud 3, silent 9) against the Java C captured on the Mac; Superseded: 484 / 499 (loud 6, silent 9), branch `m3-rest` with master `a0dd7ff5e3` merged (desktop, 2026-12-06, "`m3-rest` brought up to master"), the code of master `57b9fda692`; 480 / 499 (loud 10, silent 9), master `a0dd7ff5e3` before `m3-rest`; 489 / 499, 0 silent, against an earlier capture not on the desktop now; branch `m3-rest` 493 / 499 (2026-11-25), against that earlier capture too; branch `m3-loud6` (from `m3-rest` with master merged in) 494 / 499 and branch `m3-loud5` (from `m3-loud6`) 496 / 499 (MacBook, 2026-12-04), against that earlier capture too |
-| 4. More processors, project DB | in part | MIPS-1, -2, -5 done; on the retail SOCOM `BOOT.BIN` (2026-12-09): MIPS-3 13,592 / 13,593 of Java's functions, 13,559 with Java's body (switch tables by pattern), MIPS-4 first step 499 / 500 (99.8%) `print C` identical (Superseded: the beta's 11,398 / 11,399 and 497 / 500); AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 2 (2026-12-06): `analyze` finds 258 / 439 of Java 12.3's functions on it, 0 extra (no pattern search, PLT thunks or switch recovery yet: "AArch64, step 2"), decompiler not started (Superseded: "analysis and decompiler not started"); ARM (32-bit) not started; project store in part |
+| 4. More processors, project DB | in part | MIPS-1, -2, -5 done; on the retail SOCOM `BOOT.BIN` (2026-12-09): MIPS-3 13,592 / 13,593 of Java's functions, 13,559 with Java's body (switch tables by pattern), MIPS-4 first step 500 / 500 `print C` identical on `socom-retail500`, 49 / 50 on `socom-retail50` (branch `mips-m4-all`; Superseded: 499 / 500 before the join of two call inputs, and the beta's 11,398 / 11,399 and 497 / 500); AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 2 (2026-12-06): `analyze` finds 258 / 439 of Java 12.3's functions on it, 0 extra (no pattern search, PLT thunks or switch recovery yet: "AArch64, step 2"), decompiler not started (Superseded: "analysis and decompiler not started"); ARM (32-bit) not started; project store in part |
 
 There is no single overall percentage: two of four milestones are done, and the open work
 in 3 and 4 is not sized. The `m3-rest` `tools/bars.sh` pass is measured (2026-12-07, desktop):
@@ -2774,7 +2774,8 @@ and `PRECIS_HI` (1 << 28); the readers that test them are in place: `RulePullsub
 every rule). `Funcdata::combine_input_varnodes` is new (`RuleDoubleOut`). Not modelled: symbol
 entries (`getSymbolEntry` is null: `isAddrTiedContiguous` tests storage only), big-endian spaces;
 erroring paths: `ActionParamDouble` joining two call inputs that are the pieces of one whole
-(`checkInputJoin`/`doInputJoin` not ported), and `isPrimitiveWhole` of a type-locked struct or
+(`checkInputJoin`/`doInputJoin` not ported; Superseded, 2026-12-09, branch `mips-m4-all`: ported,
+"The decompiler on MIPS (MIPS-4)", "Joining two call inputs"), and `isPrimitiveWhole` of a type-locked struct or
 array whole. The check (options `rust/tools/corpus/r5d-options.txt`: r1's with `doubleload` and
 `doubleprecis` on; corpus `rust/tools/corpus/r5d-adc.txt`: the 215 mercs2 functions under 600
 bytes with an ADC, SHLD or SHRD), from the worktree root with
@@ -2927,7 +2928,10 @@ in "R5 slice 2", "5 silent differences with one cause, not traced".
   get `precislo` / `precishi`, with `Datatype::isPrimitiveWhole` as `primitive_whole`); the
   join search runs only for a call with neither trials nor a locked prototype; the first branch
   (splitting a stack trial that is a PIECE: `checkInputSplit`, `ParamActive::splitTrial`) is a
-  loud error. Still erroring: the join itself (`checkInputJoin` / `doInputJoin`).
+  loud error. Still erroring: the join itself (`checkInputJoin` / `doInputJoin`). Superseded
+  (2026-12-09, branch `mips-m4-all`): the join is ported (`rules/double/mod.rs`
+  `check_input_join`, `do_input_join`; `rust/README.md`, "Joining two call inputs"); only a
+  join other than two register trials or two contiguous stack trials still stops loudly.
 - Symbol entries in the double rules: `rules/double/split.rs` `same_symbol` is the symbol test of
   `RuleDoubleOut::attemptMarking` and `SplitVarnode::isAddrTiedContiguous`, over the symbols
   there are: functions and external references of the global scope
@@ -10263,6 +10267,7 @@ ghidra-rs decompile -i <script>                  # `load file` takes the PRX or 
 | `socom500` (random) | 500 / 500 | 497 | 1 | 2 | 0 |
 | `socom-retail50` (stratified, retail, 2026-12-09) | 50 / 50 | 49 | 0 | 1 | 0 |
 | `socom-retail500` (random, retail, 2026-12-09) | 500 / 500 | 499 | 0 | 1 | 0 |
+| `socom-retail500` (the same, branch `mips-m4-all`, 2026-12-09) | 500 / 500 | 500 | 0 | 0 | 0 |
 
 Retail `BOOT.BIN` (2026-12-09, master `283981e403`, the reference `decomp_dbg` of the main
 checkout's `rust/target/decomp-build`; output in its `rust/target/socom-retail/mips-decomp50`
@@ -10287,6 +10292,50 @@ failures are ghidra-rs stopping loudly: "switchnorm: a multistage jump table
 Not done: the other 10,664 functions; `gp` (no function of this PRX uses it, so the refusal
 never fired); the VFPU injection (the user ops print as calls: `axVar1 = vfpuReadT(fVar3);`);
 `--decomp-prelude` and `--facts` for a PRX; a comparison with Java Ghidra's C.
+
+### Joining two call inputs (branch `mips-m4-all`, 2026-12-09)
+
+Three changes to the shared decompiler, each read against the C++:
+
+- `ActionParamDouble`'s join (coreaction.cc `ActionParamDouble::apply`, the branch for a call
+  whose input recovery is over and whose prototype is not locked): two adjacent call inputs
+  that are the high and low pieces of one whole become the whole when
+  `FuncCallSpecs::checkInputJoin` accepts them, and `doInputJoin` makes their two trials one.
+  Ported as `check_input_join` and `do_input_join` (`rules/double/mod.rs`), with
+  `ParamListStandard::checkJoin` as `ParamList::check_join` and `ParamActive::joinTrial` as
+  `ParamActive::join_trial` (`fspec.rs`). Superseded: the loud error "joining double-precision
+  call inputs not implemented in ghidra-rs yet".
+  - `check_join` is little endian only (`Address::isContiguous`'s other branch is not
+    written), as `justified_in` beside it.
+  - `do_input_join` joins two register trials (`Funcdata::join_address`) or two contiguous
+    stack trials, which become one stack range at the low one (`JoinRecord::mergeSequence`).
+    Any other pair (stack trials not contiguous, a stack and a register trial, a trial already
+    joined) stops loudly ("joining parameter trials outside the registers not implemented in
+    ghidra-rs yet"). None seen in the checks below.
+- `nonzeromask` runs before `infertypes` in the main loop, the order of coreaction.cc
+  (`ActionSpacebase`, `ActionNonzeroMask`, `ActionInferTypes`). Superseded: `infertypes` first.
+- `LZCOUNT` has the type metatypes of `TypeOpLzcount` (output `TYPE_INT`, input
+  `TYPE_UNKNOWN`), as `POPCOUNT` (`infertypes.rs` `op_meta`).
+
+Checks (desktop, the reference `decomp_dbg` of the main checkout's `rust/target/decomp-build`,
+master `30db070b4e` built beside the branch and run through the same commands):
+
+| check | master `30db070b4e` | branch |
+|---|---|---|
+| `tools/mips-decomp.sh BOOT.BIN tools/corpus/socom-retail50.txt` (retail) | 49 / 50 | 49 / 50 |
+| `tools/mips-decomp.sh BOOT.BIN tools/corpus/socom-retail500.txt` (retail) | 499 / 500 | 500 / 500 |
+| `CORPORA=m8 tools/bars.sh` | 57 lines: 49 at 8 / 8, 8 at 7 / 7 | the same 57 lines |
+| `CHECKS=pc-r CORPORA=m500 tools/bars.sh` | 496 / 496 (the reference finishes 496 / 500) | 496 / 496 |
+| `CORPORA=r5d-adc tools/bars.sh`: `r5d`, `r5dt`, `r5dtlock` | 215 / 215 each | 215 / 215 each |
+| the same, `r5dtlocksv` | 203 / 215 (loud 12) | 204 / 215 (loud 11) |
+
+The functions gained are 0x0882cdd4 (MIPS, two register trials) and mercs2's 0x83e2e0
+(`r5dtlocksv`, two stack trials); master stopped at the join in both. `socom-retail50` keeps
+its one loud stop (0x08869f80, the multistage jump table), `r5dtlocksv` its 11 ("a piece of a
+locked stack parameter or local"). Test: `check_join_and_join_trial` (`fspec.rs`). Not run:
+the other M500 checks, `switch`, `simple`, the beta's corpora (the file is lost), the full
+test suite. Not known: whether the new order of `nonzeromask` or the `LZCOUNT` line changes
+any output; no line of the checks above moved but those two functions'.
 
 ## AArch64, step 1 (branch `worktree-agent-a47228cb75bd7aaf7`, 2026-12-05)
 

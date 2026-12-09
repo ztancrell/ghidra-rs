@@ -1067,7 +1067,10 @@ in "R5 slice 2", "5 silent differences with one cause, not traced".
   get `precislo` / `precishi`, with `Datatype::isPrimitiveWhole` as `primitive_whole`); the
   join search runs only for a call with neither trials nor a locked prototype; the first branch
   (splitting a stack trial that is a PIECE: `checkInputSplit`, `ParamActive::splitTrial`) is a
-  loud error. Still erroring: the join itself (`checkInputJoin` / `doInputJoin`).
+  loud error. Still erroring: the join itself (`checkInputJoin` / `doInputJoin`). Superseded
+  (2026-12-09, branch `mips-m4-all`): the join is ported (`rules/double/mod.rs`
+  `check_input_join`, `do_input_join`; `rust/README.md`, "Joining two call inputs"); only a
+  join other than two register trials or two contiguous stack trials still stops loudly.
 - Symbol entries in the double rules: `rules/double/split.rs` `same_symbol` is the symbol test of
   `RuleDoubleOut::attemptMarking` and `SplitVarnode::isAddrTiedContiguous`, over the symbols
   there are: functions and external references of the global scope
