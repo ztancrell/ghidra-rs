@@ -1,0 +1,66 @@
+# The MIPS-4 sample (rust/README.md, "The decompiler on MIPS (MIPS-4)"): 50 functions of SOCOM FTB
+# retail BOOT.BIN (UCUS-98615 v1.01) as loaded at 0x08804000, drawn once on 2026-12-09 (seed 20261209)
+# from the 13350 rows of `analyze --functions` in .text (its 245 import stub rows left out, as
+# the beta's file had none), by what `disasm` shows in each row's [address, address + size),
+# with the criteria of socom50.txt:
+#   leaf    no jal, no jr but ra, no VFPU instruction, 8 to 96 bytes
+#   import  a jal to a named import stub, no jr but ra, no VFPU, at most 400 bytes
+#   switch  a jr of another register than ra, no VFPU, at most 1200 bytes
+#   vfpu    a VFPU instruction, no jr but ra, at most 600 bytes
+# ("no jal" also excludes jalr and the b...al branches; drawn in this order, each from the
+# candidates the earlier groups did not take: `shuf -n <k> --random-source=<(yes 20261209)`.)
+# The drawing script was not kept: the list is the record.
+# leaf: 14 of 2453 candidates
+0x08806878 leaf
+0x088108dc leaf
+0x0881215c leaf
+0x088185c8 leaf
+0x0881a0a4 leaf
+0x0889fbc8 leaf
+0x088ebb30 leaf
+0x08a79618 leaf
+0x08a79af4 leaf
+0x08a79b8c leaf
+0x08a7ccc4 leaf
+0x08a7ccf4 leaf
+0x08ae1900 leaf
+0x08be7268 leaf
+# import: 12 of 232 candidates
+0x0883815c import
+0x0883ccf8 import
+0x0883d28c import
+0x0883fde8 import
+0x08840668 import
+0x08877a40 import
+0x0887c6a4 import
+0x0887cb00 import
+0x0887cc54 import
+0x0887cce8 import
+0x088bfd88 import
+0x088c0e18 import
+# switch: 12 of 211 candidates
+0x08869f80 switch
+0x0891b49c switch
+0x0891c178 switch
+0x08929140 switch
+0x08934d2c switch
+0x08934e3c switch
+0x089359d8 switch
+0x0893a380 switch
+0x0893f844 switch
+0x0893fa0c switch
+0x08945834 switch
+0x0894fcec switch
+# vfpu: 12 of 255 candidates
+0x0880fbac vfpu
+0x088960f0 vfpu
+0x088a3a4c vfpu
+0x088a3b60 vfpu
+0x088a3c94 vfpu
+0x088a3d4c vfpu
+0x088a3dcc vfpu
+0x088aa770 vfpu
+0x088aa808 vfpu
+0x088ab00c vfpu
+0x088adb50 vfpu
+0x088b5a74 vfpu
