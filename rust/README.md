@@ -24,7 +24,7 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
 | 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-07, desktop, branch `own-gap` on master `9af12022f8`, "The own-facts gap on master `9af12022f8`"): 442 / 499 (88.6%) with Java's function list and 265 / 499 (53.1%) with plain discovery (after master `4c6e25c532` merged) (with `--exports`, "The loader's purge of an import"). Superseded (2026-12-06): 425 / 499 (85.2%) with Java's function list on master `f86c2fdf00` (branch `own-silent`), 423 / 499 (84.8%) on branch `m3-rest` with master `a0dd7ff5e3`; the two together are not measured at this merge. With plain discovery 255 / 499 (51.1%) on both. Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
 | 3. Decompiler | most stages ported | M500 with Java's facts on branch `m3-loud5` with master `57b9fda692` merged (desktop, 2026-12-07, `d0dc9d1579`, "Java-facts gap, the float-extension join"): 487 / 499 (97.6%; loud 3, silent 9) against the Java C captured on the Mac; Superseded: 484 / 499 (loud 6, silent 9), branch `m3-rest` with master `a0dd7ff5e3` merged (desktop, 2026-12-06, "`m3-rest` brought up to master"), the code of master `57b9fda692`; 480 / 499 (loud 10, silent 9), master `a0dd7ff5e3` before `m3-rest`; 489 / 499, 0 silent, against an earlier capture not on the desktop now; branch `m3-rest` 493 / 499 (2026-11-25), against that earlier capture too; branch `m3-loud6` (from `m3-rest` with master merged in) 494 / 499 and branch `m3-loud5` (from `m3-loud6`) 496 / 499 (MacBook, 2026-12-04), against that earlier capture too |
-| 4. More processors, project DB | in part | MIPS-1, -2, -5 done; MIPS-3 11,398 / 11,399 of Java's functions (switch tables by pattern); MIPS-4 first step 497 / 500 (99.4%) `print C` identical; AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 2 (2026-12-06): `analyze` finds 258 / 439 of Java 12.3's functions on it, 0 extra (no pattern search, PLT thunks or switch recovery yet: "AArch64, step 2"), decompiler not started (Superseded: "analysis and decompiler not started"); ARM (32-bit) not started; project store in part |
+| 4. More processors, project DB | in part | MIPS-1, -2, -5 done; on the retail SOCOM `BOOT.BIN` (2026-12-09): MIPS-3 13,592 / 13,593 of Java's functions, 13,559 with Java's body (switch tables by pattern), MIPS-4 first step 499 / 500 (99.8%) `print C` identical (Superseded: the beta's 11,398 / 11,399 and 497 / 500); AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 2 (2026-12-06): `analyze` finds 258 / 439 of Java 12.3's functions on it, 0 extra (no pattern search, PLT thunks or switch recovery yet: "AArch64, step 2"), decompiler not started (Superseded: "analysis and decompiler not started"); ARM (32-bit) not started; project store in part |
 
 There is no single overall percentage: two of four milestones are done, and the open work
 in 3 and 4 is not sized. The `m3-rest` `tools/bars.sh` pass is measured (2026-12-07, desktop):
@@ -9625,6 +9625,11 @@ On `BOOT.BIN` (4,708,752 bytes; 9 relocation sections):
 
 95,099 of `.text`'s 868,720 words change (its 26, HI16 and LO16 entries).
 
+Retail `BOOT.BIN` (UCUS-98615 v1.01, 5,604,368 bytes; 2026-12-09, master `283981e403`; the
+target since then, `../DESIGN.md`): 9 relocation sections, 128,086 entries applied
+(`R_MIPS_32` 13,503, `R_MIPS_26` 55,495, `R_MIPS_HI16` 27,141, `R_MIPS_LO16` 31,947); 0 in each
+of the other rows. The file itself: `../docs/plans/mips-psp.md`, "The retail target".
+
 ### Delay slots (`sleigh.rs`)
 
 A MIPS branch executes the instruction after it first. As in the C++ engine
@@ -9730,6 +9735,11 @@ imports and NID names (MIPS-5)").
 | decoded, no p-code | 0 |
 | not decodable | 0 |
 | differing lines (of 3,170,155) | 0 |
+
+Retail `BOOT.BIN` (2026-12-09, master `283981e403`, the check above with the names filtered
+out; output in the main checkout's `rust/target/socom-retail/mips-check/`): `.text` is
+1,029,715 words, all decoded, text and p-code identical to the C++ engine; 0 without p-code, 0
+not decodable, 0 differing lines of 3,712,140.
 
 No word is left undecodable, so there is nothing to sort into data or spec gaps; whether
 `.text` holds data words that happen to decode is not known (the sweep is linear).
@@ -9887,6 +9897,13 @@ benchmark). `--functions` writes 11,164 rows (the functions in `.text`; the othe
 the `.sceStub.text.*` sections) and reports a coverage of 3,373,992 of 3,474,880 `.text`
 bytes; `--gaps` writes 16 `padding` and 1,575 `unexamined` ranges (120 and 100,768 bytes).
 
+Retail `BOOT.BIN` (2026-12-09, master `283981e403`, one Java run of 64 s;
+`OUT=<main checkout>/rust/target/socom-retail/mips-ref`): Java 13,593 functions, ghidra-rs
+13,595; entry in both 13,592; only Java 1 (0x08b0acd4); only ghidra-rs 3 (0x08809108, the export
+`module_stop`, which Java does not read; 0x08ac8054; 0x08b0b0b8); the whole line identical
+(`EXTERNAL` as `-`) 13,559; the body differs 33, same minimum and maximum, another address
+count. 32 of the 33 hold a `jr` of another register than `ra` (switch tables); one has none.
+
 How the functions came, step by step (each row adds to the one before):
 
 | | ghidra-rs | in both | only Java |
@@ -9966,6 +9983,12 @@ already, 0x0880435c by the one `jal` to it. `--purges` has `EXTERNAL` on 235 lin
 `--functions` writes 11,399 rows: the 11,164 of `.text`, 2 of them now named `module_start`,
 and 235 stubs under their import names. The other 12 of the 247 stubs have no `jal` in `.text`
 and are functions on neither side.
+
+Retail `BOOT.BIN` (2026-12-09, master `283981e403`): "analyzed 853711 instructions, 13595
+functions (258 imports)" in 3.5 s; `--functions` writes 13,595 rows, 13,350 of `.text` and 245
+stubs; `--purges` has `EXTERNAL` on 245 lines (13 stubs have no `jal`). The warning counts 31
+computed jumps the table pattern does not resolve (first at 0x0883c4bc). `gp`, as on the beta:
+0 of the 1,029,715 `.text` instructions read or write it, and `sceModuleInfo`'s field is 0.
 
 Superseded: "the ELF entry point as the only entry. No export, import or `sceModuleInfo` is
 read: that is MIPS-5", "`--functions` writes 11,164 rows" and "Function names, imports and
@@ -10135,6 +10158,14 @@ Superseded (branch `mips-m3-psp`): "539, to 236 of the 247 stubs". The 539 named
 236 targets, of which 235 are stubs (538 `jal`s) and one is the export `module_start` at
 0x0880435c (1 `jal`); 12 stubs have no `jal`.
 
+Retail `BOOT.BIN` (2026-12-09, master `283981e403`): module `APP_APPLICATION_NAME`, attributes
+0x0000, version 0x0101, `gp` 0; 32 import libraries, 258 imported functions, 0 imported
+variables; 256 named by the NID table, 2 by NID only: `SysMemUserForUser_0xF77D77CB` and
+`ModuleMgrForUser_0xF0A26395` (not searched for); 3 exported functions (`module_start` at
+0x08804074 and at 0x08808ddc, the ELF entry; `module_stop` at 0x08809108) and 3 exported
+variables; 0 notes. 635 named `jal`s in `.text`: 634 to 245 of the 258 stubs, 1 to the export
+`module_start`.
+
 Superseded: "by NID only: 1 (`sceMpeg_0x4571CC64`)" (as merged from `mips-m5-uofw`). With
 `SEARCHED_NIDS` (branch `mips-m5-hash`) `disasm`'s stderr line reads "247 named by NID table,
 0 by NID only", and the one `jal` to that stub (at 0x08936044) ends in
@@ -10230,6 +10261,16 @@ ghidra-rs decompile -i <script>                  # `load file` takes the PRX or 
 |---|---|---|---|---|---|
 | `socom50` (stratified) | 50 / 50 | 50 | 0 | 0 | 0 |
 | `socom500` (random) | 500 / 500 | 497 | 1 | 2 | 0 |
+| `socom-retail50` (stratified, retail, 2026-12-09) | 50 / 50 | 49 | 0 | 1 | 0 |
+| `socom-retail500` (random, retail, 2026-12-09) | 500 / 500 | 499 | 0 | 1 | 0 |
+
+Retail `BOOT.BIN` (2026-12-09, master `283981e403`, the reference `decomp_dbg` of the main
+checkout's `rust/target/decomp-build`; output in its `rust/target/socom-retail/mips-decomp50`
+and `mips-decomp500`): both corpora are drawn as the beta's from the 13,350 `.text` rows of
+`analyze --functions` (the 245 stub rows left out; the criteria are in the files). Both
+failures are ghidra-rs stopping loudly: "switchnorm: a multistage jump table
+(insertMultistageJump, restart) is not ported" (0x08869f80, a `switch` pick) and
+"ActionParamDouble: joining double-precision call inputs not implemented" (0x0882cdd4).
 
 - `socom50`: 14 leaf functions of 8 to 96 bytes, 12 with a `jal` to a named import, 12 with a
   `jr` of another register than `ra`, 12 with a VFPU instruction (the criteria are in the
