@@ -2717,7 +2717,13 @@ impl Analysis {
             // an address past 32 bits is in no block: memory there is unknown
             let mem = |x: u64| match fold.mem.iter().find(|m| m.0 == Val::C(x)) {
                 Some(m) => m.1.map(|v| (v, m.2)),
-                None => u32::try_from(x).ok().and_then(|x| img.read_ptr(x)).map(|x| (Val::C(x.into()), true)),
+                // "Don't trust zero values loaded out of memory, even if it is read-only memory"
+                // (VarnodeContext.getValue, VarnodeContext.java:581-584): a zero read from the
+                // image is no value
+                None => {
+                    let v = u32::try_from(x).ok().and_then(|x| img.read_ptr(x)).filter(|&v| v != 0);
+                    v.map(|v| (Val::C(v.into()), true))
+                }
             };
             match v.space {
                 0 => Some((Val::C(mask(v.offset, v.size)), false)),
