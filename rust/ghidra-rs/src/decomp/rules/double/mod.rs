@@ -499,13 +499,24 @@ fn do_input_join(fd: &mut Funcdata, arch: &Arch, c: CallId, slot1: usize, ishisl
     let (t1, t2) = (active.trial_for_input_varnode(slot1)?, active.trial_for_input_varnode(slot1 + 1)?);
     let (hi, lo) = if ishislot { (t1, t2) } else { (t2, t1) };
     let size = t1.size + t2.size;
-    // lean: the join records of ghidra-rs hold register pieces only; a trial on the stack or
-    // already joined stops loudly (none seen). Upgrade: join records of any space.
-    let (Space::Sleigh(hs), Space::Sleigh(ls)) = (hi.space, lo.space) else {
-        return err("doInputJoin: joining parameter trials outside the registers not implemented in ghidra-rs yet");
+    // lean: the join records of ghidra-rs hold register pieces only. Two contiguous stack trials
+    // merge into one range at the low one (`JoinRecord::mergeSequence`, which asks no register
+    // name of a spacebase range; little endian); any other trial off the registers stops loudly.
+    // Upgrade: join records of any space.
+    let (space, off) = match (hi.space, lo.space) {
+        (Space::Sleigh(hs), Space::Sleigh(ls)) => {
+            fd.join_address(arch, vec![(hs, hi.off, hi.size), (ls, lo.off, lo.size)])?
+        }
+        (Space::Stack, Space::Stack)
+            if lo.off.wrapping_add(u64::from(lo.size)) & crate::decomp::heritage::space_mask(arch, Space::Stack)
+                == hi.off =>
+        {
+            (Space::Stack, lo.off)
+        }
+        _ => {
+            return err("doInputJoin: joining parameter trials outside the registers not implemented in ghidra-rs yet");
+        }
     };
-    let pieces = vec![(hs, hi.off, hi.size), (ls, lo.off, lo.size)];
-    let (space, off) = fd.join_address(arch, pieces)?;
     match fd.call_mut(c).kept_input.as_mut() {
         Some(active) => active.join_trial(slot1, space, off, size),
         None => err("doInputJoin: a call without trials"),
