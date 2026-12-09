@@ -347,6 +347,11 @@ Ghidra 1:1", the idea until 2026-12-05.
   (`EBOOT.BIN` is encrypted). The beta's copy was lost; retail is the whole game, campaign
   included. The beta's measurements stay as history. User's decision. Superseded in part:
   the 2026-11-26 entry's first target, the multiplayer public beta (UCUS-98637).
+- 2026-12-09: `analyze --abi-callers` takes Java's order of discovery from ghidra-rs's own
+  discovery: it runs its own discovery through the task queue first, with `address_tables` as
+  its 899 task, and takes the address tables it makes (way (b) of the 2026-12-04 open question,
+  the 18 vtable slots). Costs about twice the analysis; needs no Java. User's decision.
+  Superseded: the open question "where does `--abi-callers` take Java's order of discovery from".
 
 ## Milestones
 
@@ -921,3 +926,4 @@ Open (asked 2026-11-26, with MIPS-1; details in `docs/plans/mips-psp.md`):
   pointers from the facts of its project (`load facts`); (d) `--data-pointers`, which finds
   them but no longer matches Java elsewhere.
   2026-12-07: 18 such slots on master 57b9fda692 (master's commits found 0x672e30 at 0xbcd260).
+  Superseded (2026-12-09): decided, way (b), see Decided.
