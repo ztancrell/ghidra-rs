@@ -783,6 +783,17 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
             .filter_map(|l| u32::from_str_radix(l.split(',').next()?.strip_prefix("0x")?, 16).ok())
             .filter(|a| !an.insns.contains_key(a))
             .collect();
+        // Java's order of discovery (../DESIGN.md, Decided, 2026-12-09): from a function list
+        // every function is decoded before the first address table, so the tables come from
+        // ghidra-rs's own discovery, whose task queue makes them at 899 as Java's does
+        if !seeds.is_empty() {
+            let own = match &plain {
+                Some(p) => p.table_slots.clone(),
+                None => analysis::Analysis::run(&img, &sl, &[], false)?.table_slots,
+            };
+            let n = an.take_tables(&own, img.ptr_size());
+            eprintln!("address tables of own discovery: {n} slots taken of {}", own.len());
+        }
         an.disassemble(&img, &sl, &entries, true);
     } else if facts.is_some() {
         // as above, with Create Address Tables: the pointers in data are facts too
