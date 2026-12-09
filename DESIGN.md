@@ -319,6 +319,8 @@ Ghidra 1:1", the idea until 2026-12-05.
   0x6fc7e0, are identical only under the other rule).
   Superseded in part (2026-12-06): "its instructions size no data" is refined, see the 2026-12-06
   entry below.
+  2026-12-09: `--seeds-analyzed` is not taken; branch `seeds-full` stays unmerged as history.
+  User's decision.
 - 2026-12-05: The project store's four open choices, as proposed (user's decision): one store file per
   project, passed as `--store` (not a directory); the store keeps the final state, not a log of
   edits; no function is created where nothing decodes (Java makes a one-byte one); derived flow
