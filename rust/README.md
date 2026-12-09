@@ -22,7 +22,7 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | Milestone | State | Measured |
 |-----------|-------|----------|
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
-| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-07, desktop, branch `own-gap` on master `9af12022f8`, "The own-facts gap on master `9af12022f8`"): 442 / 499 (88.6%) with Java's function list and 265 / 499 (53.1%) with plain discovery (after master `4c6e25c532` merged) (with `--exports`, "The loader's purge of an import"). Superseded (2026-12-06): 425 / 499 (85.2%) with Java's function list on master `f86c2fdf00` (branch `own-silent`), 423 / 499 (84.8%) on branch `m3-rest` with master `a0dd7ff5e3`; the two together are not measured at this merge. With plain discovery 255 / 499 (51.1%) on both. Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
+| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-07, desktop, branch `own-gap` on master `9af12022f8`, "The own-facts gap on master `9af12022f8`"): 447 / 499 (89.6%) with Java's function list (2026-12-09, branch `own-gap2` on master `30db070b4e`, "The suspect-constant rule"; Superseded: 442 / 499 (88.6%), 2026-12-07) and 265 / 499 (53.1%) with plain discovery (not rerun with the suspect-constant rule) (after master `4c6e25c532` merged) (with `--exports`, "The loader's purge of an import"). Superseded (2026-12-06): 425 / 499 (85.2%) with Java's function list on master `f86c2fdf00` (branch `own-silent`), 423 / 499 (84.8%) on branch `m3-rest` with master `a0dd7ff5e3`; the two together are not measured at this merge. With plain discovery 255 / 499 (51.1%) on both. Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
 | 3. Decompiler | most stages ported | M500 with Java's facts on branch `m3-loud5` with master `57b9fda692` merged (desktop, 2026-12-07, `d0dc9d1579`, "Java-facts gap, the float-extension join"): 487 / 499 (97.6%; loud 3, silent 9) against the Java C captured on the Mac; Superseded: 484 / 499 (loud 6, silent 9), branch `m3-rest` with master `a0dd7ff5e3` merged (desktop, 2026-12-06, "`m3-rest` brought up to master"), the code of master `57b9fda692`; 480 / 499 (loud 10, silent 9), master `a0dd7ff5e3` before `m3-rest`; 489 / 499, 0 silent, against an earlier capture not on the desktop now; branch `m3-rest` 493 / 499 (2026-11-25), against that earlier capture too; branch `m3-loud6` (from `m3-rest` with master merged in) 494 / 499 and branch `m3-loud5` (from `m3-loud6`) 496 / 499 (MacBook, 2026-12-04), against that earlier capture too |
 | 4. More processors, project DB | in part | MIPS-1, -2, -5 done; on the retail SOCOM `BOOT.BIN` (2026-12-09): MIPS-3 13,592 / 13,593 of Java's functions, 13,559 with Java's body (switch tables by pattern), MIPS-4 first step 499 / 500 (99.8%) `print C` identical (Superseded: the beta's 11,398 / 11,399 and 497 / 500); AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 2 (2026-12-06): `analyze` finds 258 / 439 of Java 12.3's functions on it, 0 extra (no pattern search, PLT thunks or switch recovery yet: "AArch64, step 2"), decompiler not started (Superseded: "analysis and decompiler not started"); ARM (32-bit) not started; project store in part |
 
@@ -9432,7 +9432,7 @@ Checks (desktop, `heavy-run`, on this tree with every `.sla` built by `build-sla
 |---|---|---|---|---|
 | not traced: the prototype, a call's arguments or the flow differ in the C | 10 | 0x410b50, 0x429b80, 0x565180, 0x6b0260, 0x78ecb0, 0x798f50, 0x4b8e50, 0x4ceea0, 0x62e650, 0x5d9cb0 | a callee's record or an override (inferred) | open |
 | the function's own stack variables, `local_` against `Stack_` | 8 | 0x4324b0, 0x48b8c0, 0x53dcf0, 0x544cf0, 0x559790, 0x6b21e0, 0x6c3cb0, 0x446c10 (loud before the purge fix) | `FunctionStackAnalysisCmd`, `NewFunctionStackAnalysisCmd`; not traced | open |
-| a `DAT_` label Java has at a constant (`DAT_9fe1234a`, outside every block, 4) | 7 | 0x7709e0, 0x78f700, 0x799060, 0x79ff80, 0x72fcc0, 0x40ffb0, 0x751740 | not traced; `ConstantPropagationContextEvaluator.evaluateConstant` (`ConstantPropagationContextEvaluator.java:158-179`) lets such a constant through, where the reference is made is not found | open |
+| a `DAT_` label Java has at a constant (`DAT_9fe1234a`, outside every block, 4) | 7 | 0x7709e0, 0x78f700, 0x799060, 0x79ff80, 0x72fcc0, 0x40ffb0, 0x751740 | `SymbolicPropogator`'s LOAD and STORE through a constant that is not suspect (`SymbolicPropogator.java:927-962`, `makeReference` java:2696), ported on branch `own-gap2` ("The suspect-constant rule" below). Superseded: "not traced; `ConstantPropagationContextEvaluator.evaluateConstant` (java:158-179) lets such a constant through, where the reference is made is not found" | closed for 0x7709e0, 0x78f700, 0x799060, 0x79ff80 and 0x72fcc0 (2026-12-09); open for 0x40ffb0 and 0x751740 |
 | the size of a `DAT_`, `undefined` against `undefined4`, both ways | 7 | 0x4296b0, 0x46a4a0, 0x4c0070, 0x4e8580, 0x4ec930; 0x407aa0, 0x5c0a40 | `ConstantPropagationContextEvaluator.createData`; the own size is read from one instruction (`Exporter::accesses`), Java's from the propagator across instructions; the rule is not traced | open |
 | a `CALL_RETURN` flow override Java has | 3 | 0x41d5f0, 0x4ec780, 0x4f0370 | `FindNoReturnFunctionsAnalyzer`, `SharedReturnAnalyzer` | open |
 | `DAT_0040fb97` in a code block; `PTR_DAT_` against `PTR_LAB_`; an indirect jump Java keeps | 3 | 0x40ff50, 0x42c340, 0x4f15d0 | not traced | open |
@@ -9441,6 +9441,35 @@ Checks (desktop, `heavy-run`, on this tree with every `.sla` built by `build-sla
 | `switchD_02326780::switchdataD_00403060`, here `thunk_FUN_02561db0` | 1 | 0x403060 | not traced | open |
 | loud: a callee Function ID names with a C++ name (`GMatrix2D::TransformByInverse` at 0x75fcb0) | 1 | 0x7a54b0 | `FidAnalyzer`, then `DemangledFunction.applyTo`: the namespace and the prototype of the mangling are not derived | open |
 | a `DAT_` the own facts have and Java does not (`&DAT_01286c50 + iVar12`, Java `iVar12 + 0x1286c50`) | 1 | 0x4891e0 (loud before the purge fix) | not traced | open |
+
+**The suspect-constant rule (branch `own-gap2` on master `30db070b4e`, 2026-12-09).** Java
+labels an address outside every memory block where a LOAD or STORE goes through a constant
+that is not suspect: `SymbolicPropogator` hands `makeReference` `knownReference =
+!isSuspectConstant` (`SymbolicPropogator.java:927-962`), and `makeReference` checks that
+memory holds the target only where the reference is not known (java:2696). A constant is
+suspect where it is a 0 or -1 read from a register (`VarnodeContext.java:466-471`);
+`VarnodeContext`'s `add`, `subtract`, `and`, `or` and `left` carry the mark (java:1446, 1680,
+1541, 1597, 1630), every other operation makes a plain constant, and an AND whose second
+operand is suspect has no value. Address 0 gets no reference (java:2670), nor does one within
+4 of either end of the space unless the instruction is one p-code op
+(`ConstantPropagationContextEvaluator.java:206-215`). The walk of `analysis.rs` keeps the mark
+with each value (`Mark`), and `factsout.rs` writes the `DAT_` label record of one byte.
+
+| row (desktop, `heavy-run`, `rust/target/og2/m.sh`) | master `30db070b4e` | `own-gap2` |
+|---|---|---|
+| own facts, Java's function list, M500 | 442 / 499 (loud 5, silent 52) | 447 / 499 (loud 5, silent 47) |
+| `data` equal / different / missing / extra, Java's list | 234,339 / 9,600 / 27,563 / 6,028 | 234,751 / 9,600 / 27,151 / 6,057 |
+| `data` records outside every block: Java's 1,538 | 0 | 441: 412 equal, 29 extra; 1,126 of Java's missing |
+
+Gained: 0x7709e0, 0x78f700, 0x799060, 0x79ff80, 0x72fcc0. Lost: none; the `func`, `body`,
+`label` and `extref` rows are unchanged. Of Java's 1,126 missing records, 798 are at
+0x10000000-0x10ffffff, 291 from 0x11000000 up to the TEB, 15 between the image's end and
+0x10000000 and 22 below the image; which reference makes them is not traced (a direct memory
+operand makes a known reference too, `SymbolicPropogator.java:904-912`, and is not ported). The
+29 extra (9, 8 and 12 below the image) are not traced. lean: a 4-byte value is kept masked, so
+only 0 reads as suspect at that size, where Java's `long` may hold -1. Plain discovery, M8 and
+the store row are not rerun. Superseded by this: "**What is left** is 45 functions" above and
+below counts these five.
 
 ### `own-gap` on master `4c6e25c532`, and the labelled start patterns (branch `own-gap`, 2026-12-07)
 
