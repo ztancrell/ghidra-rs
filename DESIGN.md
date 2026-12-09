@@ -227,6 +227,8 @@ Ghidra 1:1", the idea until 2026-12-05.
   SOCOM. This starts (b) of the 2026-11-14 order ("more processors and file formats, when a
   second game asks for them") ahead of the paused work. The milestones are in
   `docs/plans/mips-psp.md`; MIPS-1 (load, relocate, disassemble, p-code) is on branch `mips-m1`.
+  Superseded (2026-12-09): the target is now the retail game (UCUS-98615 v1.01), see the
+  2026-12-09 entry below; the beta's measurements stay as history.
 - 2026-11-26: The Allegrex instructions (VFPU and the extra integer opcodes) come from the
   SLEIGH spec of the community project ghidra-allegrex (kotcrab/ghidra-allegrex, Apache-2.0),
   used as data and compiled by Ghidra's SLEIGH compiler like the other `.sla` files; the spec is
@@ -338,6 +340,11 @@ Ghidra 1:1", the idea until 2026-12-05.
   loader's ordinal names and purges, AbstractOrdinalSupportLoader, LibrarySymbolTable) as
   data, like the `.gdt` archives; the generator that makes them from DLLs is not ported.
   User's decision.
+- 2026-12-09: The MIPS target is the retail SOCOM U.S. Navy SEALs Fireteam Bravo (UCUS-98615,
+  version 1.01), its `PSP_GAME/SYSDIR/BOOT.BIN`: an unencrypted PRX of 5,604,368 bytes
+  (`EBOOT.BIN` is encrypted). The beta's copy was lost; retail is the whole game, campaign
+  included. The beta's measurements stay as history. User's decision. Superseded in part:
+  the 2026-11-26 entry's first target, the multiplayer public beta (UCUS-98637).
 
 ## Milestones
 
