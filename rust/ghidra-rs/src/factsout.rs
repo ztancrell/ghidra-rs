@@ -32,6 +32,166 @@ const UNDEFINED: (&str, &str) =
 /// program (a block of its own) and the value it gives `FS_OFFSET` everywhere.
 const TEB: (u32, u32) = (0xffdf_f000, 0x1000);
 
+/// A TEB field's data-type, or the element of its array (`ThreadEnvironmentBlock.setupDataTypes`,
+/// java:193-218).
+#[derive(Clone, Copy)]
+enum E {
+    /// `PVOID`, `HANDLE`, `ULONG_PTR`: a 32-bit pointer to void
+    Ptr,
+    /// `DWORD`, `ULONG`, `LONG`, `DWORDsize`
+    Dword,
+    Ushort,
+    Uchar,
+    Wchar16,
+    ClientId,
+    Guid,
+}
+
+/// The id `CLIENT_ID` is written with: Java's is a database key (`tools/facts-diff.sh` leaves
+/// it out), which an archive's type can have too, so it gets a range of its own.
+const CLIENT_ID_ID: &str = "de00000000000001";
+
+/// The `type` records the TEB's fields refer to: the built-in `wchar16` and `GUID` with Java's
+/// ids, and `CLIENT_ID` (java:215-217).
+const TEB_TYPES: [(&str, &str); 3] = [
+    ("c0000000000000d5", "<type name=\"wchar16\" id=\"0xc0000000000000d5\" metatype=\"int\" size=\"2\" utf=\"true\"/>"),
+    ("c00000000000006a", "<type name=\"GUID\" id=\"0xc00000000000006a\" metatype=\"struct\" size=\"16\"/>"),
+    (
+        CLIENT_ID_ID,
+        "<type name=\"CLIENT_ID\" id=\"0xde00000000000001\" metatype=\"struct\" size=\"8\" alignment=\"1\">\
+         <field name=\"UniqueProcess\" offset=\"0\"><type name=\"\" metatype=\"ptr\" size=\"4\"><void/></type></field>\
+         <field name=\"UniqueThread\" offset=\"4\"><type name=\"\" metatype=\"ptr\" size=\"4\"><void/></type></field></type>",
+    ),
+];
+
+/// The fields `ThreadEnvironmentBlock.create` (java:226-682) lays down in a 32-bit program for
+/// Windows 7 (`winVersion` 60001), the default of the analyzer's version option
+/// (`TEBAnalyzer.java:44`): offset, name, data-type and array length (0: no array).
+/// lean: the other Windows versions (an analysis option) and the 64-bit offsets are not ported;
+/// porting them means the `winVersion` conditions of `create` in place of this table.
+const TEB_FIELDS: [(u32, &str, E, u32); 86] = [
+    (0x0, "ExceptionList", E::Ptr, 0),
+    (0x4, "StackBase", E::Ptr, 0),
+    (0x8, "StackLimit", E::Ptr, 0),
+    (0xc, "SubSystemTib", E::Ptr, 0),
+    (0x10, "FiberData", E::Ptr, 0),
+    (0x14, "ArbitraryUserPointer", E::Ptr, 0),
+    (0x18, "Self", E::Ptr, 0),
+    (0x1c, "EnvironmentPointer", E::Ptr, 0),
+    (0x20, "ClientId", E::ClientId, 0),
+    (0x28, "ActiveRpcHandle", E::Ptr, 0),
+    (0x2c, "ThreadLocalStoragePointer", E::Ptr, 0),
+    (0x30, "ProcessEnvironmentBlock", E::Ptr, 0),
+    (0x34, "LastErrorValue", E::Dword, 0),
+    (0x38, "CountOfOwnedCriticalSections", E::Dword, 0),
+    (0x3c, "CsrClientThread", E::Ptr, 0),
+    (0x40, "Win32ThreadInfo", E::Ptr, 0),
+    (0x44, "User32Reserved", E::Dword, 26),
+    (0xac, "UserReserved", E::Dword, 5),
+    (0xc0, "WOW32Reserved", E::Ptr, 0),
+    (0xc4, "CurrentLocale", E::Dword, 0),
+    (0xc8, "FpSoftwareStatusRegister", E::Dword, 0),
+    (0xcc, "SystemReserved1", E::Ptr, 54),
+    (0x1a4, "ExceptionCode", E::Dword, 0),
+    (0x1a8, "ActivationContextStackPointer", E::Ptr, 0),
+    (0x1ac, "SpareBytes", E::Uchar, 36),
+    (0x1d0, "TxFsContext", E::Dword, 0),
+    (0x1d4, "GdiTebBatch", E::Dword, 0),
+    (0x6b4, "RealClientId", E::ClientId, 0),
+    (0x6bc, "GdiCachedProcessHandle", E::Ptr, 0),
+    (0x6c0, "GdiClientPID", E::Dword, 0),
+    (0x6c4, "GdiCLientTID", E::Dword, 0),
+    (0x6c8, "GdiThreadLocalInfo", E::Ptr, 0),
+    (0x6cc, "Win32ClientInfo", E::Ptr, 62),
+    (0x7c4, "glDispatchTable", E::Ptr, 233),
+    (0xb68, "glReserved1", E::Ptr, 29),
+    (0xbdc, "glReserved2", E::Ptr, 0),
+    (0xbe0, "glSectionInfo", E::Ptr, 0),
+    (0xbe4, "glSection", E::Ptr, 0),
+    (0xbe8, "glTable", E::Ptr, 0),
+    (0xbec, "glCurrentRC", E::Ptr, 0),
+    (0xbf0, "glContext", E::Ptr, 0),
+    (0xbf4, "LastStatusValue", E::Dword, 0),
+    (0xc00, "StaticUnicodeBuffer", E::Wchar16, 261),
+    (0xe0c, "DeallocationStack", E::Ptr, 0),
+    (0xe10, "TlsSlots", E::Ptr, 64),
+    (0xf10, "TlsLinks.Flink", E::Ptr, 0),
+    (0xf14, "TlsLinks.Blink", E::Ptr, 0),
+    (0xf18, "Vdm", E::Ptr, 0),
+    (0xf1c, "ReservedForNtRpc", E::Ptr, 0),
+    (0xf20, "DbgSsReserved", E::Ptr, 2),
+    (0xf28, "HardErrorMode", E::Dword, 0),
+    (0xf2c, "Instrumentation", E::Ptr, 9),
+    (0xf50, "ActivityId", E::Guid, 0),
+    (0xf60, "SubProcessTag", E::Ptr, 0),
+    (0xf64, "EtwLocalData", E::Ptr, 0),
+    (0xf68, "EtwTraceData", E::Ptr, 0),
+    (0xf6c, "WinSockData", E::Ptr, 0),
+    (0xf70, "GdiBatchCount", E::Dword, 0),
+    (0xf74, "IdealProcessorValue", E::Dword, 0),
+    (0xf78, "GuaranteedStackBytes", E::Dword, 0),
+    (0xf7c, "ReservedForPerf", E::Ptr, 0),
+    (0xf80, "ReservedForOle", E::Ptr, 0),
+    (0xf84, "WaitingOnLoaderLock", E::Dword, 0),
+    (0xf88, "SavedPriorityState", E::Ptr, 0),
+    (0xf8c, "SoftPatchPtr1", E::Ptr, 0),
+    (0xf90, "ThreadPoolData", E::Ptr, 0),
+    (0xf94, "TlsExpansionSlots", E::Ptr, 0),
+    (0xf98, "MuiGeneration", E::Dword, 0),
+    (0xf9c, "IsImpersonating", E::Dword, 0),
+    (0xfa0, "NlsCache", E::Ptr, 0),
+    (0xfa4, "pShimData", E::Ptr, 0),
+    (0xfa8, "HeapVirtualAffinity", E::Dword, 0),
+    (0xfac, "CurrentTransactionHandle", E::Ptr, 0),
+    (0xfb0, "ActiveFrame", E::Ptr, 0),
+    (0xfb4, "FlsData", E::Ptr, 0),
+    (0xfb8, "PreferredLanguages", E::Ptr, 0),
+    (0xfbc, "UserPrefLanguages", E::Ptr, 0),
+    (0xfc0, "MergedPrefLanguages", E::Ptr, 0),
+    (0xfc4, "MuiImpersonation", E::Dword, 0),
+    (0xfc8, "CrossTebFlags", E::Ushort, 0),
+    (0xfca, "SameTebFlags", E::Ushort, 0),
+    (0xfcc, "TxnScopeEnterCallback", E::Ptr, 0),
+    (0xfd0, "TxnScopeExitCallback", E::Ptr, 0),
+    (0xfd4, "TxnScopeContext", E::Ptr, 0),
+    (0xfd8, "LockCount", E::Dword, 0),
+    (0xfe0, "ResourceRetValue", E::Ptr, 0),
+];
+
+/// The TEB's data as `LayDownFlat.addEntry` creates it (java:162-179): address, size, name and
+/// data-type of each field.
+fn teb_fields() -> impl Iterator<Item = (u32, u32, &'static str, String)> {
+    TEB_FIELDS.iter().map(|&(off, name, elem, n)| {
+        let (size, ty) = match elem {
+            E::Ptr => (4, "<type name=\"\" metatype=\"ptr\" size=\"4\"><void/></type>".to_string()),
+            E::Dword => {
+                (4, "<type name=\"dword\" id=\"0xc00000000000007f\" metatype=\"uint\" size=\"4\"/>".to_string())
+            }
+            E::Ushort => {
+                (2, "<type name=\"ushort\" id=\"0xc0000000000000d2\" metatype=\"uint\" size=\"2\"/>".to_string())
+            }
+            E::Uchar => (
+                1,
+                "<type name=\"uchar\" id=\"0xc0000000000000c7\" metatype=\"uint\" size=\"1\" char=\"true\"/>"
+                    .to_string(),
+            ),
+            E::Wchar16 => (2, format!("<typeref name=\"wchar16\" id=\"0x{}\"/>", TEB_TYPES[0].0)),
+            E::Guid => (16, format!("<typeref name=\"GUID\" id=\"0x{}\"/>", TEB_TYPES[1].0)),
+            E::ClientId => (8, format!("<typeref name=\"CLIENT_ID\" id=\"0x{CLIENT_ID_ID}\"/>")),
+        };
+        if n == 0 {
+            return (TEB.0 + off, size, name, ty);
+        }
+        let all = size * n;
+        (
+            TEB.0 + off,
+            all,
+            name,
+            format!("<type name=\"\" metatype=\"array\" size=\"{all}\" arraysize=\"{n}\">{ty}</type>"),
+        )
+    })
+}
+
 /// `DecompileCallback.MAX_FUNCTION_OFFCUT`
 const MAX_FUNCTION_OFFCUT: u32 = 8;
 
@@ -145,11 +305,25 @@ impl Func {
         } else if let Some(n) = raw.strip_prefix('@').filter(|n| sized(n)) {
             (self.name, self.model) = (n.rsplit_once('@').map_or(n, |x| x.0).to_string(), Some("__fastcall"));
         } else if let Some(n) = raw.strip_prefix('_').filter(|n| !n.starts_with('_') && !n.contains('@')) {
-            (self.name, self.model) = (n.to_string(), Some("__cdecl"));
+            match cdecl_c_name(raw) {
+                true => (self.name, self.model) = (n.to_string(), Some("__cdecl")),
+                false => self.name = raw.to_string(),
+            }
         } else {
             self.name = raw.to_string();
         }
     }
+}
+
+/// Whether `MicrosoftDemangler.demangle` at a function makes `_name` a `__cdecl` C function
+/// (`MDObjectC`, `MicrosoftDemanglerUtil.processItem`). It does not where MDMang reads the name
+/// as something else: `_CIpow` starts as the reserved `_C…` names do and stays as it is.
+fn cdecl_c_name(raw: &str) -> bool {
+    let ctx = crate::mdmang::Context { arch: 32, is_function: true };
+    matches!(
+        crate::mdmang::microsoft_demangle(raw, ctx),
+        Ok(Some(d)) if d.kind == crate::mdmang::Kind::Function && d.calling_convention.as_deref() == Some("__cdecl")
+    )
 }
 
 /// The namespaces Java's demangler puts a symbol in, the outermost first
@@ -166,6 +340,75 @@ fn ensure_name_length(name: &str) -> String {
         true => name.to_string(),
         false => format!("{}...", String::from_utf16_lossy(&units[..1000])),
     }
+}
+
+/// `TypeDescriptorModel.getDescriptorAsNamespace` (TypeDescriptorModel.java:605-641) for the type
+/// descriptor of each vftable of `types` (vftable -> descriptor address and name,
+/// `scripts::vftable_types`): the namespaces of the demangled class or struct
+/// (`DemangledObject.createNamespace`, DemangledObject.java:621-667, each name through
+/// `ensureNameLength`), the descriptor's own name where it does not demangle to one
+/// (java:617-621), and `<name>_<descriptor address>` where another descriptor already has the
+/// namespace (java:627-638). `None`: a name the demangler port does not convert.
+// lean: "already has" goes by the order of the vftables' addresses, where Java has the order
+// its RTTI analyzer reaches the descriptors in. Upgrade: the analyzer's own order (RttiAnalyzer).
+fn vftable_namespaces(types: &BTreeMap<u32, (u32, String)>) -> BTreeMap<u32, Option<Vec<String>>> {
+    let ctx = crate::mdmang::Context { arch: 32, is_function: false };
+    let mut owner: HashMap<Vec<String>, u32> = HashMap::new();
+    let mut out = BTreeMap::new();
+    for (&table, (td, name)) in types {
+        let path = match crate::mdmang::microsoft_demangle_type(name, ctx) {
+            Ok(Some(p)) => Some(p.iter().map(|n| ensure_name_length(n)).collect()),
+            Ok(None) => Some(vec![name.clone()]),
+            Err(_) => None,
+        };
+        let path = path.map(|mut path: Vec<String>| {
+            if *owner.entry(path.clone()).or_insert(*td) != *td {
+                if let Some(last) = path.last_mut() {
+                    let _ = write!(last, "_{td:08x}");
+                }
+            }
+            path
+        });
+        out.insert(table, path);
+    }
+    out
+}
+
+/// A record of `vftable_data`: the symbol, the pointers of its array (0: a lone pointer) and the
+/// namespace of the class.
+type VfData = (&'static str, u32, Vec<String>);
+
+/// The data the RTTI analyzer lays down at the vftables (`CreateVfTableBackgroundCmd`,
+/// CreateVfTableBackgroundCmd.java:139-240): at each vftable with pointers (`Analysis::vf_slots`,
+/// `VfTableModel`'s element count) an array of them named `vftable` (`createVfTableMarkup`,
+/// `VfTableModel.getDataType`, VfTableModel.java:138-142), and before it a pointer named
+/// `vftable_meta_ptr` (`createMetaPointer`, `createMetaMarkup`), both in the namespace of the
+/// class (`RttiUtil.createSymbolFromDemangledType`, RttiUtil.java:70-76). Address -> name,
+/// element count (0: the lone pointer) and namespace; `Err`: a vftable whose class name is not
+/// derived.
+// lean: the vftables only. The other RTTI structures the analyzer lays down
+// (RTTI_Type_Descriptor, RTTI_Complete_Object_Locator, RTTI_Class_Hierarchy_Descriptor,
+// RTTI_Base_Class_Array, RTTI_Base_Class_Descriptor: CreateRtti0-4BackgroundCmd), the pointer at
+// a table's terminator (createTableTerminator) and the plate comments are not made, and a
+// symbol already at the address is not looked at (there is none without a PDB).
+// Upgrade: the RttiAnalyzer's models, one record kind each.
+fn vftable_data(img: &Image, an: &Analysis) -> BTreeMap<u32, Result<VfData, ()>> {
+    let types = crate::scripts::vftable_types(img);
+    let mut out = BTreeMap::new();
+    for (table, ns) in vftable_namespaces(&types) {
+        let count = (0u32..).take_while(|i| an.vf_slots.contains_key(&(table + 4 * i))).count() as u32;
+        match ns {
+            _ if count == 0 => {}
+            Some(ns) => {
+                out.insert(table - 4, Ok(("vftable_meta_ptr", 0, ns.clone())));
+                out.insert(table, Ok(("vftable", count, ns)));
+            }
+            None => {
+                out.insert(table, Err(()));
+            }
+        }
+    }
+    out
 }
 
 /// One address something refers to.
@@ -771,8 +1014,9 @@ impl Exporter<'_> {
     // functions, before the purge of functions made after that
     /// The stack variables of `f` as `<mapsym>`s, and whether a walk of an instruction past code
     /// already walked made a stack reference its first walk did not, or an operand indexes a stack
-    /// address with a register the walk does not know (not derived then).
-    fn locals(&self, p: &mut Parse, f: u32) -> (String, bool) {
+    /// address with a register the walk does not know (not derived then). `an` is the analysis
+    /// the Stack analyzer ran on (`Inputs::analyzed`, else this one).
+    fn locals(&self, p: &mut Parse, an: &Analysis, f: u32) -> (String, bool) {
         const PREFIXES: [u8; 10] = [0x66, 0x67, 0xf2, 0xf3, 0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65];
         let (rs, list) = self.sl.registers();
         // x86-64: RSP and 8-byte registers (RAX 0, RCX 8, ..., RDI 0x38; R8-R15 from 0x80)
@@ -828,7 +1072,7 @@ impl Exporter<'_> {
                 }
             }
         };
-        self.an.flow_walk(self.img, self.sl, p, f, true, &mut |a, fold| {
+        an.flow_walk(self.img, self.sl, p, f, true, &mut |a, fold| {
             let Some(sec) = self.img.block_of(a) else { return };
             let bytes = &sec.data[(a - sec.addr) as usize..];
             let op = &bytes[bytes.iter().take_while(|b| PREFIXES.contains(b)).count()..];
@@ -881,7 +1125,7 @@ impl Exporter<'_> {
             // gets none. Constant Propagation's walks put a memory reference on the memory
             // operand (one per instruction here) where one of them knew its address (Hatred's
             // 0x1d461d0 `MOVUPS XMM0,[RCX]`, RCX 0x51ce518 on the path past a CMOVNZ)
-            if self.an.insns.get(&a).is_some_and(|i| !i.rw.is_empty()) {
+            if an.insns.get(&a).is_some_and(|i| !i.rw.is_empty()) {
                 refs.clear();
             }
             // ELF: an operand of a stack address plus a register the fold does not know (`[RSP +
@@ -1001,6 +1245,14 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u32, Applied>, prot
                 _ => {}
             }
         }
+        // the label of a labelled start pattern is the primary symbol, ahead of Function ID's
+        // name (`analysis::start_label`); a symbol that has the label in its name keeps it
+        // (`setFunctionLabel`, FunctionStartAnalyzer.java:356-361)
+        if let Some((label, _)) = crate::analysis::start_label(img, f) {
+            if func.name != label && !exports.get(&f).is_some_and(|e| e.contains(label)) {
+                func.name = label.to_string();
+            }
+        }
         funcs.insert(f, func);
     }
     // a thunk takes the name of the function at the end of its chain, `thunk_` before a
@@ -1113,15 +1365,87 @@ fn archive_applied<'a>(
     out
 }
 
+/// The stack purges of the functions the imported libraries export: the `.exports` files of
+/// Ghidra's `symbols/win32` directories (`LibraryLookupTable`), which Ghidra writes from a
+/// library it finds on disk at import, by library name (lower case, no extension:
+/// `LibraryLookupTable.stripPossibleExtensionFromFilename`, LibraryLookupTable.java:300-306).
+// lean: the `.ord` files, the ordinals, the forwards and NO_RETURN are not read. Upgrade: the
+// rest of `LibrarySymbolTable.read`.
+#[derive(Default)]
+pub struct Exports {
+    libs: HashMap<String, HashMap<String, i32>>,
+}
+
+impl Exports {
+    /// `LibrarySymbolTable.read` (LibrarySymbolTable.java:415-455) of one `.exports` file: the
+    /// PURGE of each EXPORT by its NAME.
+    pub fn parse(text: &str) -> Result<HashMap<String, i32>, String> {
+        let attr = |line: &str, key: &str| {
+            let at = line.find(&format!(" {key}=\""))? + key.len() + 3;
+            let v = &line[at..line[at..].find('"')? + at];
+            Some(
+                v.replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&quot;", "\"")
+                    .replace("&apos;", "'")
+                    .replace("&amp;", "&"),
+            )
+        };
+        let mut table = HashMap::new();
+        for line in text.lines().filter(|l| l.trim_start().starts_with("<EXPORT ")) {
+            let bad = || format!("bad EXPORT element: {}", line.trim().chars().take(80).collect::<String>());
+            let name = attr(line, "NAME").ok_or_else(bad)?;
+            let purge = attr(line, "PURGE").and_then(|p| p.parse::<i32>().ok()).ok_or_else(bad)?;
+            table.insert(name, purge);
+        }
+        Ok(table)
+    }
+
+    /// The table of `<library>.exports`. The first one given for a library stays, as the user's
+    /// directory comes before the install's (`LibraryLookupTable.getExistingExtensionedFile`).
+    pub fn add(&mut self, library: &str, table: HashMap<String, i32>) {
+        self.libs.entry(library.to_lowercase()).or_insert(table);
+    }
+
+    /// The purge `AbstractOrdinalSupportLoader` gives the external function `name` of `library`
+    /// (AbstractOrdinalSupportLoader.java:262-319): the PURGE of the library's table, and none
+    /// without a table, without the name in it, or for a PURGE that is -1 or outside
+    /// -1024..=1024. `Err`: not ported, a name the table does not have that is an ordinal
+    /// (`Ordinal_<n>`, java:285-302) and a negative purge.
+    fn purge(&self, library: &str, name: &str) -> Result<Option<u32>, ()> {
+        let stem = library.rfind('.').map_or(library, |dot| &library[..dot]).to_lowercase();
+        let Some(table) = self.libs.get(&stem) else { return Ok(None) };
+        match table.get(name) {
+            None if name.starts_with("Ordinal_") => Err(()),
+            None | Some(-1) => Ok(None),
+            Some(&p) if !(-1024..=1024).contains(&p) => Ok(None),
+            Some(&p) => u32::try_from(p).map(Some).map_err(|_| ()),
+        }
+    }
+}
+
+/// The purge the loader gave the external function of an import slot (`Exports::purge`).
+/// `Err`: not derived, without the libraries' tables (`--exports`) or where `purge` is not
+/// ported.
+fn loader_purge(img: &Image, exports: Option<&Exports>, slot: u32) -> Result<Option<u32>, ()> {
+    let (Some(exports), Some((library, name))) = (exports, img.imports.get(&slot)) else { return Err(()) };
+    exports.purge(library, name)
+}
+
 /// What `export` takes besides the analysis.
 pub struct Inputs<'a> {
+    /// the libraries' exported functions (`--exports`), for the purge of an import without a
+    /// prototype
+    pub exports: Option<&'a Exports>,
     /// Function ID's names
     pub fid: &'a BTreeMap<u32, Applied>,
     /// the prototypes of Ghidra's data-type archives, for the imports
     pub protos: Option<&'a Protos>,
-    /// the functions discovery finds without seeds, where seeds were given: Ghidra's
-    /// auto-analysis worked on these, a seeded one stands for a function a script made later
-    pub analyzed: Option<&'a BTreeSet<u32>>,
+    /// the analysis without seeds, where seeds were given: Ghidra's auto-analysis worked on its
+    /// functions, a seeded one stands for a function a script made later. The Stack analyzer
+    /// ran in auto-analysis too: the stack variables are walked on this analysis (its bodies,
+    /// its thunks), which has its own call purges and call fixups swapped in
+    pub analyzed: Option<&'a Analysis>,
     /// the purges X86 Function Callee Purge set in auto-analysis (`Analysis::callee_purges` of
     /// the run without seeds, where seeds were given): Ghidra's purge of each function
     pub purges: &'a HashMap<u32, u32>,
@@ -1259,7 +1583,9 @@ pub fn call_purges(img: &Image, an: &Analysis, inputs: &Inputs) -> HashMap<u32, 
     };
     let mut out = HashMap::new();
     for (&slot, (_, name)) in &img.imports {
-        if let Some(n) = proto_purge(name) {
+        // without a prototype, the purge the loader gave the external function
+        let loader = || loader_purge(img, inputs.exports, slot).ok().flatten().filter(|_| !img.elf64);
+        if let Some(n) = proto_purge(name).or_else(loader) {
             out.insert(slot, n);
         }
     }
@@ -1279,8 +1605,10 @@ pub fn call_purges(img: &Image, an: &Analysis, inputs: &Inputs) -> HashMap<u32, 
 
 /// Write the facts of `an` to `out`.
 pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mut dyn Write) -> io::Result<()> {
-    let Inputs { fid, protos, analyzed, purges, cspec, strings, dwarf, dwarf_types, archive, eh_sites, dwarf_pre } =
-        *inputs;
+    let Inputs {
+        fid, protos, analyzed, purges, cspec, strings, dwarf, dwarf_types, archive, eh_sites, dwarf_pre, ..
+    } = *inputs;
+    let lib_exports = inputs.exports;
     let none = Protos::default();
     let mut ex = Exporter {
         img,
@@ -1386,14 +1714,25 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     let mut code_refs: BTreeSet<u32> = BTreeSet::new();
     let mut p = sl.new_parse();
     // the functions Ghidra's analyzers worked on: every one, or the ones found without the seeds
-    let auto = |f: u32| analyzed.is_none_or(|s| s.contains(&f));
+    let auto = |f: u32| analyzed.is_none_or(|s| s.funcs.contains(&f));
+    // the analysis the Stack analyzer ran on, and its thunks (NewFunctionStackAnalysisCmd skips
+    // a thunk): a script that set a body or removed a thunk's target afterwards changed no
+    // stack variable and made none
+    let stack_an = analyzed.unwrap_or(an);
+    let stack_funcs = analyzed.map(|a| name_functions(img, a, fid, ex.protos));
     let owner = owners(an);
     for (&a, i) in &an.insns {
-        // constant propagation sizes the data only in the functions it ran on
-        let sized = match owner.get(&a) {
-            Some(&f) if !i.refs.is_empty() && auto(f) => ex.accesses(&mut p, a),
-            _ => Vec::new(),
+        // constant propagation sizes the data in the functions it ran on, and at the instructions
+        // auto-analysis disassembled outside every function body: ConstantPropagationAnalyzer.added
+        // starts at the call targets and range starts left after the bodies
+        // (findLocationsRemoveFunctionBodies), then at every instruction not reached (analyzeSet)
+        // lean: outside a body only the direct accesses of an instruction are sized; a LOAD or
+        // STORE through a register (the flow walk below) needs Java's flow starts there
+        let ran = match owner.get(&a) {
+            Some(&f) if auto(f) => true,
+            _ => analyzed.is_none_or(|s| s.insns.contains_key(&a)),
         };
+        let sized = if ran && !i.refs.is_empty() { ex.accesses(&mut p, a) } else { Vec::new() };
         for &r in &i.refs {
             let t = targets.entry(r).or_default();
             t.refs += 1;
@@ -1502,15 +1841,33 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     for (n, &f) in entries.iter().enumerate() {
         let func = ex.funcs[&f].clone();
         let end = func.thunked.unwrap_or(f);
-        let noreturn = an.noreturn.contains(&f) || func.import.is_some_and(|s| an.noreturn.contains(&s));
+        // a labelled start pattern with `noreturn` (`__break`) marks the function as well
+        let noreturn = an.noreturn.contains(&f)
+            || func.import.is_some_and(|s| an.noreturn.contains(&s))
+            || crate::analysis::start_label(img, f).is_some_and(|l| l.1);
         let size = ex.func_size(f);
+        // an import without a prototype of the archives has the purge the loader gave it
+        let loader = match func.import {
+            Some(slot) if func.model != Some("__cdecl") && !ex.protos.by_name.contains_key(&func.name) => {
+                loader_purge(img, lib_exports, slot)
+            }
+            _ => Ok(None),
+        };
         let purge = match func.import {
             // an import: `__cdecl` pops nothing, any other is the prototype's business
-            Some(_) => (func.model == Some("__cdecl")).then_some(0),
+            Some(_) => (func.model == Some("__cdecl")).then_some(0).or(loader.ok().flatten()),
             None => purges.get(&end).copied(),
         };
         let thunk = func.thunked.is_some() || func.import.is_some();
-        let (locals, locals_revisit) = if auto(f) && !thunk { ex.locals(&mut p, f) } else { (String::new(), false) };
+        let stack_thunk = match &stack_funcs {
+            Some(funcs) => funcs.get(&f).is_none_or(|x| x.thunked.is_some() || x.import.is_some()),
+            None => thunk,
+        };
+        let (locals, locals_revisit) = if auto(f) && !stack_thunk && stack_an.bodies.contains_key(&f) {
+            ex.locals(&mut p, stack_an, f)
+        } else {
+            (String::new(), false)
+        };
         // a PIC switch jump of the body whose table the pattern did not find: Java recovers it with
         // the decompiler (DecompilerSwitchAnalyzer), so the body, its stack variables and the
         // blocks its comments fall in are not known
@@ -1601,7 +1958,6 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
             }
             writeln!(out, "tracked\t{f:x}\t{x}</tracked_pointset>")?;
         }
-        let cdecl = func.model == Some("__cdecl");
         // a function the DWARF importer gives a signature has it written (`dwarf_signature`),
         // or is not derived; a GNU name without one has the signature of its mangling in Java
         // what only the function's own decompile reads: a caller still has its prototype
@@ -1633,7 +1989,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         if (dw.is_some() && !dwarf_ok)
             || (dw.is_none() && func.underived)
             || def.is_err()
-            || (!img.elf64 && func.import.is_some() && !cdecl && !ex.protos.by_name.contains_key(&func.name))
+            || (!img.elf64 && loader.is_err())
         {
             ex.underived.insert((f, Underived::Function));
             // GHIDRA_RS_UNDERIVED_DEBUG: why, one stderr line per function
@@ -1742,9 +2098,15 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         writeln!(out, "data\t{slot:x}\t{}\t{sym}", ex.ptr)?;
         // a `__cdecl` function pops nothing: its extrapop is known without a prototype
         let cdecl = func.model == Some("__cdecl");
-        let xml = ex.function_xml(&func, slot, 2, cdecl.then_some(0), an.noreturn.contains(&slot), "", None, None);
+        // without a prototype of the archives: the purge the loader gave it
+        let loader = match cdecl || ex.protos.by_name.contains_key(name) {
+            true => Ok(None),
+            false => loader_purge(img, lib_exports, slot),
+        };
+        let purge = cdecl.then_some(0).or(loader.ok().flatten());
+        let xml = ex.function_xml(&func, slot, 2, purge, an.noreturn.contains(&slot), "", None, None);
         writeln!(out, "extref\t{slot:x}\t{xml}")?;
-        if func.underived || !(cdecl || ex.protos.by_name.contains_key(name)) {
+        if func.underived || loader.is_err() {
             ex.underived.insert((slot, Underived::Function));
         }
         targets.remove(&slot);
@@ -1824,8 +2186,36 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     let pointer = format!("<type name=\"\" metatype=\"ptr\" size=\"{}\">{undefined}</type>", ex.ptr);
     let mut covered = 0u32; // the end of the data symbol before
     let mut defined: Vec<(u32, u32)> = Vec::new(); // instructions and data with a data-type
-    let addrs: BTreeSet<u32> = targets.keys().chain(defs.keys()).copied().collect();
+                                                   // the RTTI analyzer's vftables: it runs before the Reference analyzer (priority 599), so
+                                                   // what that one would define over a vftable is not made
+    let rtti = if img.elf64 || img.mips { BTreeMap::new() } else { vftable_data(img, an) };
+    let addrs: BTreeSet<u32> = targets.keys().chain(defs.keys()).chain(rtti.keys()).copied().collect();
     for &a in &addrs {
+        match rtti.get(&a) {
+            Some(Ok((name, count, ns))) => {
+                let (size, ty) = match *count {
+                    0 => (4, pointer.clone()),
+                    n => (
+                        4 * n,
+                        format!(
+                            "<type name=\"\" metatype=\"array\" size=\"{}\" arraysize=\"{n}\">{pointer}</type>",
+                            4 * n
+                        ),
+                    ),
+                };
+                let doc = format!("<doc id=\"0x{:x}\">", ex.ns_id(ns));
+                let sym = ex.symbol_xml(name, a, size, &ty).replacen("<doc id=\"0x0\">", &doc, 1);
+                writeln!(out, "data\t{a:x}\t{size}\t{sym}")?;
+                covered = a + size;
+                defined.push((a, a + size));
+                continue;
+            }
+            Some(Err(())) => {
+                ex.underived.insert((a, Underived::Label));
+                continue;
+            }
+            None => {}
+        }
         let skip = a < covered || img.block_of(a).is_none() || (!img.elf64 && img.imports.contains_key(&a));
         if skip || ex.range_at(a).is_some() || ex.insn_at(a).is_some() {
             continue; // code: its label is written above
@@ -1833,7 +2223,8 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         // room up to the next reference or defined data
         let next = addrs.range(a + 1..).next().copied().unwrap_or(u32::MAX);
         let sized = targets.get(&a).map_or(0, |t| t.size);
-        let (name, size, ty) = match defs.get(&a) {
+        let def = defs.get(&a).filter(|d| rtti.range(a + 1..a.saturating_add(d.len(ex.ptr))).next().is_none());
+        let (name, size, ty) = match def {
             Some(Def::Ptr(to)) if img.elf64 => {
                 // SymbolUtilities.getDynamicName: `PTR_<pointee>_<address>`; `PTR_<address>` where the
                 // value is no memory address, as the GOT markup removes its reference
@@ -1877,6 +2268,22 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         covered = a + size;
         if ty != undefined {
             defined.push((a, a + size));
+        }
+    }
+
+    // the fields of the TEB block (`ThreadEnvironmentBlock.createBlocksAndSymbols`,
+    // java:793-815): the block's bytes are zero, so a character array is an empty string, and
+    // `Self` is marked constant (`markDataAsConstant`)
+    if !img.elf64 {
+        for (a, size, name, ty) in teb_fields() {
+            if ty.contains("char") {
+                writeln!(out, "string\t{a:x}\t{size}\t0")?;
+            }
+            let mut sym = ex.symbol_xml(name, a, size, &ty);
+            if name == "Self" {
+                sym = sym.replacen(" merge=", " readonly=\"true\" merge=", 1);
+            }
+            writeln!(out, "data\t{a:x}\t{size}\t{sym}")?;
         }
     }
 
@@ -1926,6 +2333,11 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     if !ex.types.contains(UNDEFINED.0) {
         writeln!(out, "type\t{}\t{}", UNDEFINED.0, UNDEFINED.1)?;
     }
+    if !img.elf64 {
+        for (id, rec) in TEB_TYPES.iter().filter(|t| !ex.types.contains(t.0)) {
+            writeln!(out, "type\t{id}\t{rec}")?;
+        }
+    }
     Ok(())
 }
 
@@ -1950,6 +2362,80 @@ fn pointee_name(ex: &Exporter, defs: &BTreeMap<u32, Def>, to: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The demangler at a function: `_initterm` is the C function `initterm`, `_CIpow` stays.
+    #[test]
+    fn c_names_the_demangler_takes() {
+        assert!(cdecl_c_name("_initterm"));
+        assert!(cdecl_c_name("_purecall"));
+        assert!(!cdecl_c_name("_CIpow"));
+        assert!(!cdecl_c_name("_CIacos"));
+        let mut f = Func::default();
+        f.named("_CIpow");
+        assert_eq!((f.name.as_str(), f.model), ("_CIpow", None));
+        f.named("_initterm");
+        assert_eq!((f.name.as_str(), f.model), ("initterm", Some("__cdecl")));
+    }
+
+    /// `AbstractOrdinalSupportLoader`: the purge of a library's `.exports` file, none for -1, a
+    /// value past 1024, a name or a library without one; an ordinal is not ported.
+    #[test]
+    fn loader_purges_from_an_exports_file() {
+        let text = "<?xml version=\"1.0\"?>\n<LIBRARY NAME=\"d3dx9_36.dll\" PATH=\"x\">\n\
+                    \x20   <EXPORT ORDINAL=\"1\" NAME=\"D3DXAssembleShader\" PURGE=\"28\" COMMENT=\"\" />\n\
+                    \x20   <EXPORT ORDINAL=\"2\" NAME=\"D3DXVec3TransformCoord\" PURGE=\"-1\" COMMENT=\"\" />\n\
+                    \x20   <EXPORT ORDINAL=\"3\" NAME=\"Far\" PURGE=\"2048\" COMMENT=\"\" />\n\
+                    \x20   <EXPORT ORDINAL=\"4\" NAME=\"operator&lt;\" PURGE=\"0\" COMMENT=\"\" />\n</LIBRARY>\n";
+        let mut ex = Exports::default();
+        ex.add("d3dx9_36", Exports::parse(text).unwrap_or_default());
+        assert_eq!(ex.purge("D3DX9_36.dll", "D3DXAssembleShader"), Ok(Some(28)));
+        assert_eq!(ex.purge("d3dx9_36.dll", "D3DXVec3TransformCoord"), Ok(None));
+        assert_eq!(ex.purge("d3dx9_36.dll", "Far"), Ok(None));
+        assert_eq!(ex.purge("d3dx9_36.dll", "operator<"), Ok(Some(0)));
+        assert_eq!(ex.purge("d3dx9_36.dll", "NotThere"), Ok(None));
+        assert_eq!(ex.purge("d3dx9_36.dll", "Ordinal_7"), Err(()));
+        assert_eq!(ex.purge("binkw32.dll", "_BinkPause@8"), Ok(None));
+        assert!(Exports::parse("<EXPORT ORDINAL=\"1\" NAME=\"x\" />").is_err());
+    }
+
+    /// `TypeDescriptorModel.getDescriptorAsNamespace`: the demangled class with its namespaces,
+    /// one namespace for the vftables of one descriptor, `_<address>` for a second descriptor
+    /// of the same name, and the name itself where it is no class or struct.
+    #[test]
+    fn vftable_namespaces_as_the_type_descriptor_model_makes_them() {
+        let td = |a: u32, n: &str| (a, n.to_string());
+        let types = BTreeMap::from([
+            (0x1000, td(0x9000, ".?AVhkpEntityListener@@")),
+            (0x1020, td(0x9000, ".?AVhkpEntityListener@@")),
+            (0x1040, td(0x9100, ".?AVhkpEntityListener@@")),
+            (0x1060, td(0x9200, ".?AUNode@?$list@H@std@@")),
+        ]);
+        let ns = vftable_namespaces(&types);
+        let path = |t: u32| ns[&t].clone().unwrap_or_default().join("::");
+        assert_eq!(path(0x1000), "hkpEntityListener");
+        assert_eq!(path(0x1020), "hkpEntityListener");
+        assert_eq!(path(0x1040), "hkpEntityListener_00009100");
+        assert_eq!(path(0x1060), "std::list<int>::Node");
+    }
+
+    #[test]
+    fn teb_fields_as_java_lays_them_down_for_windows_7() {
+        let fields: Vec<_> = teb_fields().collect();
+        let at = |name: &str| fields.iter().find(|f| f.2 == name).map(|f| (f.0, f.1, f.3.as_str()));
+        let ptr = "<type name=\"\" metatype=\"ptr\" size=\"4\"><void/></type>";
+        assert_eq!(at("ThreadLocalStoragePointer"), Some((0xffdf_f02c, 4, ptr)));
+        assert_eq!(at("Self"), Some((0xffdf_f018, 4, ptr)));
+        assert_eq!(at("ClientId").map(|f| (f.0, f.1)), Some((0xffdf_f020, 8)));
+        let buffer = "<type name=\"\" metatype=\"array\" size=\"522\" arraysize=\"261\">\
+                      <typeref name=\"wchar16\" id=\"0xc0000000000000d5\"/></type>";
+        assert_eq!(at("StaticUnicodeBuffer"), Some((0xffdf_fc00, 522, buffer)));
+        // Windows 7 has `SpareBytes` (0x24 bytes at 0x1ac), not the `SpareBytes1` of the others
+        assert_eq!(at("SpareBytes").map(|f| (f.0, f.1)), Some((0xffdf_f1ac, 0x24)));
+        assert_eq!(at("SpareBytes1"), None);
+        // in the order of the addresses, none over the one after it or the block's end
+        assert!(fields.windows(2).all(|w| w[0].0 + w[0].1 <= w[1].0));
+        assert!(fields.last().is_some_and(|f| u64::from(f.0) + u64::from(f.1) <= u64::from(TEB.0) + u64::from(TEB.1)));
+    }
 
     #[test]
     fn stack_op_index_adds_up_registers_and_scalars() {
