@@ -149,7 +149,7 @@ pub(super) fn build_subpiece(fd: &mut Funcdata, base: VarnodeId, outsize: u32, s
     };
     let mut small = None;
     if b.space == Space::Join {
-        let Some(pieces) = fd.joins.get(b.offset as usize).cloned() else {
+        let Some(pieces) = fd.joins.get(b.offset as usize).map(|j| j.pieces.clone()) else {
             return err("pullsub: join varnode without a join record");
         };
         if pieces.len() > 1 {

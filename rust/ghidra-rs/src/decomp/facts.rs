@@ -285,6 +285,11 @@ fn storage(arch: &Arch, el: &Element) -> std::result::Result<Option<Storage>, St
             .ok_or_else(|| format!("Unknown space name: {name}"))
     };
     if space == "join" {
+        // a single piece with a smaller logical size is a float extension
+        // (`JoinRecord::isFloatExtension`: a `double` in ST0), whose varnode has the logical
+        // size and which `Heritage::processJoins` turns into FLOAT2FLOAT ops; a join of the
+        // piece's own size would be another storage
+        let logical = el.attr("logicalsize").map_or(Ok(0), |_| el.int("logicalsize"))? as u32;
         // JoinRecord: `piece<n>="space:offset:size"`, the most significant first (AddressXML.encode)
         let mut pieces = Vec::new();
         for p in (1..).map_while(|i| el.attr(&format!("piece{i}"))) {
@@ -296,10 +301,14 @@ fn storage(arch: &Arch, el: &Element) -> std::result::Result<Option<Storage>, St
             let off = u64::from_str_radix(off.trim_start_matches("0x"), 16).map_err(|_| bad())?;
             pieces.push((space_index(sp)?, off, sz.parse::<u32>().map_err(|_| bad())?));
         }
-        if pieces.is_empty() {
-            return Err("join address without pieces".into());
-        }
-        return Ok(Some(Storage::Join(pieces)));
+        // AddrSpaceManager::findAddJoin
+        return match (pieces.len(), logical) {
+            (0, _) => Err("join address without pieces".into()),
+            (1, 0) => Err("Cannot create a single piece join without a logical size".into()),
+            (1, _) => Ok(Some(Storage::FloatExt { piece: pieces[0], logical })),
+            (_, 0) => Ok(Some(Storage::Join(pieces))),
+            _ => Err("Cannot specify logical size for multiple piece join".into()),
+        };
     }
     let (offset, size) = (el.int("offset")? as u64, el.attr("size").map_or(Ok(0), |_| el.int("size"))? as u32);
     Ok(Some(match space {

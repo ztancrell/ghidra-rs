@@ -2422,7 +2422,7 @@ pub(crate) fn likely_trash(fd: &mut Funcdata, arch: &Arch) -> Result<i32> {
 /// a name (the only name-locked symbols).
 fn name_locked(fd: &Funcdata, vn: VarnodeId) -> bool {
     let named = |i: usize| fd.proto.locked.as_ref().is_some_and(|l| !l.inputs[i].name.is_empty());
-    super::locked::param_symbol(fd, vn).is_some_and(named)
+    super::locked::param_symbol(fd, vn).is_some_and(named) || super::locked::local_symbol(fd, vn).is_some()
 }
 
 /// Port of `ActionLikelyTrash::countMarks`: the inputs of `op` that are marked, or that a chain of
@@ -2640,7 +2640,9 @@ pub(crate) fn output_prototype(fd: &mut Funcdata, _: &Arch) -> Result<i32> {
                 (v.space, v.offset, v.size) == (Space::Sleigh(space), offset, size)
             }
             Some(Storage::Stack { offset, size }) => (v.space, v.offset, v.size) == (Space::Stack, offset, size),
-            Some(Storage::Join(_)) => return err("ActionOutputPrototype: a size-locked join output is not ported"),
+            Some(Storage::Join(_) | Storage::FloatExt { .. }) => {
+                return err("ActionOutputPrototype: a size-locked join output is not ported")
+            }
             None => false,
         };
         if same {

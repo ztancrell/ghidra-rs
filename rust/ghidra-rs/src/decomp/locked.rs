@@ -37,6 +37,49 @@ pub(crate) struct Locked {
     pub(crate) output_size_locked: bool,
 }
 
+/// A type-locked local variable on the stack: what `IfcMapaddress` makes in the scope of the
+/// current function (`addSymbol`, then name- and type-locked), and what Ghidra commits for a
+/// retyped local. The store's `local` record.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LockedLocal {
+    pub(crate) offset: u64,
+    pub(crate) ty: TypeId,
+    pub(crate) name: String,
+}
+
+/// The symbols of `fd.locked_locals` in the local scope, valid everywhere, and their entries
+/// in the stack map. The scope keeps them over a restart in the C++; here `clear_analysis`
+/// clears the scope and the function start makes them again.
+pub(crate) fn local_symbols(fd: &mut Funcdata) -> Result<()> {
+    use super::scope::{SymbolEntry, LOCAL};
+    for l in fd.locked_locals.clone() {
+        let size = fd.types.size(l.ty);
+        let sym = match fd.symtab.find_first_by_name(LOCAL, &l.name) {
+            Some(sym) => sym,
+            None => {
+                let uselimit = Default::default();
+                let entry =
+                    SymbolEntry { space: Space::Stack, offset: l.offset, size, uselimit, conflict: false, piece: None };
+                let sym = fd.symtab.add_symbol(LOCAL, &l.name, Some(l.ty), None, Some(entry))?;
+                fd.symtab.lock_symbol(&fd.types, sym, true, true);
+                sym
+            }
+        };
+        fd.localmap.add_locked_sym(l.offset, u64::from(size), false, sym);
+    }
+    Ok(())
+}
+
+/// The locked local of the function that `vn` maps to (a stack varnode exactly at it), as its
+/// index in `fd.locked_locals`.
+pub(crate) fn local_symbol(fd: &Funcdata, vn: VarnodeId) -> Option<usize> {
+    let v = fd.vn(vn);
+    if v.space != Space::Stack {
+        return None;
+    }
+    fd.locked_locals.iter().position(|l| l.offset == v.offset && fd.types.size(l.ty) == v.size)
+}
+
 fn type_class(types: &TypeFactory, ty: TypeId) -> TypeClass {
     match types.meta(ty) {
         Meta::Float => TypeClass::Float,
@@ -59,6 +102,7 @@ fn addr_by_slot(list: &ParamList, i: usize, slot: &mut i32, sz: i32, talign: i32
             Storage::Space { space, offset, .. } => Storage::Space { space: *space, offset: *offset, size: sz as u32 },
             Storage::Stack { offset, .. } => Storage::Stack { offset: *offset, size: sz as u32 },
             Storage::Join(p) => Storage::Join(p.clone()),
+            Storage::FloatExt { .. } => return None,
         });
     }
     if talign > e.align {
@@ -76,7 +120,7 @@ fn addr_by_slot(list: &ParamList, i: usize, slot: &mut i32, sz: i32, talign: i32
     Some(match &e.storage {
         Storage::Space { space, offset, .. } => Storage::Space { space: *space, offset: offset + off, size: sz as u32 },
         Storage::Stack { offset, .. } => Storage::Stack { offset: offset + off, size: sz as u32 },
-        Storage::Join(_) => return None,
+        Storage::Join(_) | Storage::FloatExt { .. } => return None,
     })
 }
 
@@ -158,6 +202,8 @@ pub(crate) fn location(fd: &mut Funcdata, st: &Storage) -> Result<(Space, u64, u
             let size = p.iter().map(|x| x.2).sum();
             (Space::Join, fd.join_pieces(p.clone())?, size)
         }
+        // the varnode has the logical size (`JoinRecord::getUnified`)
+        Storage::FloatExt { piece, logical } => (Space::Join, fd.find_add_join(vec![*piece], *logical)?, *logical),
     })
 }
 
@@ -167,7 +213,7 @@ pub(crate) fn containment(st: &Storage, space: Space, off: u64, size: u32) -> Co
     let (s, base, sz) = match st {
         Storage::Space { space, offset, size } => (Space::Sleigh(*space), *offset, *size),
         Storage::Stack { offset, size } => (Space::Stack, *offset, *size),
-        Storage::Join(_) => return Containment::None,
+        Storage::Join(_) | Storage::FloatExt { .. } => return Containment::None,
     };
     if s != space {
         return Containment::None;
@@ -277,6 +323,10 @@ fn param_symbols(fd: &mut Funcdata, arch: &Arch, locked: &Locked) -> Result<()> 
         let sym = fd.symtab.add_symbol(LOCAL, &p.name, Some(p.ty), None, Some(entry))?;
         fd.symtab.set_category(sym, 0, i as u32);
         fd.symtab.lock_symbol(&fd.types, sym, true, p.name_locked);
+        if space == Space::Stack {
+            // an entry of the stack map (`maptable`), whatever its use point
+            fd.localmap.add_locked_sym(offset, u64::from(size), true, sym);
+        }
     }
     if arch.spec.models.get(fd.proto.model.unwrap_or(arch.spec.models.default)).name == "__thiscall" {
         if let Some(&first) = fd.symtab.category(LOCAL, 0).first() {
@@ -370,7 +420,13 @@ pub(crate) fn func_link(fd: &mut Funcdata, arch: &Arch, c: CallId) -> Result<boo
         if matches!(st, Storage::Stack { .. }) {
             return err("a locked stack return value: not implemented in ghidra-rs yet");
         }
-        if type_class(&fd.types, locked.output.ty) == TypeClass::Float && fd.types.size(locked.output.ty) != 10 {
+        // a storage the model assigned (`ParamEntry::getAddrBySlot`) makes no float extension
+        // (`smallsize_floatext`, `constructFloatExtensionAddress`) yet; one of the facts is a
+        // join the heritage extends (`Heritage::processJoins`)
+        if matches!(st, Storage::Space { .. })
+            && type_class(&fd.types, locked.output.ty) == TypeClass::Float
+            && fd.types.size(locked.output.ty) != 10
+        {
             return err("a locked float return value needing an extension: not implemented in ghidra-rs yet");
         }
         if fd.types.meta(locked.output.ty) == Meta::Bool {

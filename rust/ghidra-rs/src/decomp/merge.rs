@@ -219,8 +219,13 @@ fn test_required(fd: &mut Funcdata, hout: HighId, hin: HighId) -> Result<bool> {
 /// parameter of the function ([`super::locked::param_symbol`]), and whether it is name-locked
 /// (`ParameterSymbol::setTypeLock`: a parameter declared with a name).
 fn high_symbol(fd: &Funcdata, h: HighId) -> Option<(usize, bool)> {
-    let i = fd.highs.get(h).inst.iter().find_map(|&vn| super::locked::param_symbol(fd, vn))?;
-    Some((i, !fd.proto.locked.as_ref()?.inputs[i].name.is_empty()))
+    let inst = &fd.highs.get(h).inst;
+    if let Some(i) = inst.iter().find_map(|&vn| super::locked::param_symbol(fd, vn)) {
+        return Some((i, !fd.proto.locked.as_ref()?.inputs[i].name.is_empty()));
+    }
+    // a locked local ([`super::locked::local_symbol`]): counted down from the top, always named
+    let i = inst.iter().find_map(|&vn| super::locked::local_symbol(fd, vn))?;
+    Some((usize::MAX - i, true))
 }
 
 /// `Varnode::isIllegalInput() && !isIndirectOnly()` of the high's input.

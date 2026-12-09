@@ -3593,6 +3593,45 @@ fn convert_cpp(o: &Out, obj: &ObjectCpp, original: &str) -> R<Option<GhidraDeman
     Ok(Some(r))
 }
 
+/// `MicrosoftDemangler.demangleType` (MicrosoftDemangler.java:106-137) of the name of a type
+/// descriptor (`.?AVname@@`), and `MicrosoftDemanglerUtil.convertToDemangledDataType` for an
+/// `MDComplexType` (MicrosoftDemanglerUtil.java:886-909) that is a class or a struct, the types
+/// `TypeDescriptorModel.isPermittedType` takes: the names `DemangledObject.getNamespaceList`
+/// reads from it, outermost first and the type's own name last, each a `DemangledType.setName`
+/// safe name. `Ok(None)` for any other type and where Java returns `null` or throws a
+/// `DemangledException`; `Err` for a case this port does not convert.
+pub fn microsoft_demangle_type(mangled: &str, ctx: Context) -> Result<Option<Vec<String>>, Error> {
+    let cfg =
+        Config { arch: ctx.arch, is_function: ctx.is_function, error_on_remaining: true, only_known_patterns: true };
+    let d = match demangle(mangled, cfg) {
+        Ok(Some(d)) => d,
+        Err(e) if e.is_not_ported() => return Err(e),
+        _ => return Ok(None),
+    };
+    let Item::DataType(dt) = &d.item else { return Ok(None) };
+    // the `?A` of a descriptor's name is an `MDQuestionModifierType`: processDataType's last
+    // branch (java:851-884) converts the type it refers to
+    let dt = match &dt.kind {
+        DtKind::Modifier(m) => match (&m.kind, &m.r) {
+            (ModKind::Question, TypeRef::Data(r)) => &**r,
+            _ => return err("not ported: MicrosoftDemanglerUtil.processDataType of a pointer, reference or array"),
+        },
+        _ => &**dt,
+    };
+    let DtKind::Complex { tag: "class" | "struct", qn } = &dt.kind else { return Ok(None) };
+    let o = Out { opts: GHIDRA_OUTPUT, arch: d.arch, fault: &d.fault };
+    let mut name = String::new();
+    render_reusable(&o, &mut name, &qn.name);
+    clean(&mut name);
+    let mut path: Vec<String> = convert_namespace(&o, &qn.qual).into_iter().rev().map(|n| n.name).collect();
+    path.push(strip_superfluous_spaces(&name).replace(' ', "_"));
+    let fault = d.fault.borrow().clone();
+    match fault {
+        Some(f) => Err(Error(f)),
+        None => Ok(Some(path)),
+    }
+}
+
 /// `getSpecialHandlingCode() == 'F'`.
 fn ti_special_code_f(ti: &TypeInfo) -> bool {
     ti.special == Some('F')
@@ -3624,6 +3663,19 @@ mod tests {
         assert_eq!(md("??_7name0@name1@@6B@"), "const name1::name0::`vftable'");
         assert_eq!(md("?var@@YMXXZ"), "void __clrcall var(void)");
         assert_eq!(hex_to_dec(&[0xf; 20]), "1208925819614629174706175");
+    }
+
+    /// `MicrosoftDemangler.demangleType` of a type descriptor's name: a class or a struct gives
+    /// its namespaces and its own name, any other type nothing.
+    #[test]
+    fn type_descriptor_names() {
+        let ctx = Context { arch: 32, is_function: false };
+        let ty = |s: &str| microsoft_demangle_type(s, ctx).ok().flatten();
+        assert_eq!(ty(".?AVhkpEntityListener@@"), Some(vec!["hkpEntityListener".to_string()]));
+        assert_eq!(ty(".?AUfoo@inner@outer@@"), Some(vec!["outer".to_string(), "inner".into(), "foo".into()]));
+        assert_eq!(ty(".?AV?$allocator@D@std@@"), Some(vec!["std".to_string(), "allocator<char>".into()]));
+        assert_eq!(ty(".?AW4Colour@@"), None); // an enum
+        assert_eq!(ty(".H"), None); // int
     }
 
     /// Java overflows its stack on this (a caught `StackOverflowError`); the port fails the demangle.

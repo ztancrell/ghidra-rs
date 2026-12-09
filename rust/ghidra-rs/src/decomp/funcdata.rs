@@ -89,6 +89,9 @@ pub struct Funcdata {
     pub(crate) heritage: Heritage,
     /// the stack ranges of the local scope (`ScopeLocal`, varmap.rs)
     pub(crate) localmap: super::varmap::LocalMap,
+    /// the type-locked stack locals the function starts with (`map address`, the store's
+    /// `local` records); kept over a restart, as the C++ scope keeps its locked symbols
+    pub(crate) locked_locals: Vec<super::locked::LockedLocal>,
     /// the next free offset of the unique space (`VarnodeBank::uniqid`)
     next_unique: u64,
     /// header warnings (`Funcdata::warningHeader`), for `print C`
@@ -121,7 +124,7 @@ pub struct Funcdata {
     /// the unique space (`IPTR_INTERNAL`)
     pub(crate) uniq: Option<u32>,
     /// the join records (pieces, most significant first) of `Space::Join` varnodes
-    pub(crate) joins: Vec<Vec<(u32, u64, u32)>>,
+    pub(crate) joins: Vec<super::fspec::JoinRecord>,
     /// the `<incidentalcopy>` ranges (`Arch::incidental`)
     incidental: Vec<(u32, u64, u32)>,
     /// the laned register records (`Arch::laned`)
@@ -197,6 +200,7 @@ impl Funcdata {
             active_output: None,
             heritage: Heritage::default(),
             localmap: super::varmap::LocalMap::empty(),
+            locked_locals: Vec::new(),
             next_unique: UNIQUE_ANALYSIS,
             warnings: Vec::new(),
             call_returns: BTreeSet::new(),
@@ -244,6 +248,7 @@ impl Funcdata {
         fresh.proto = std::mem::take(&mut self.proto);
         fresh.proto.clear_unlocked_output(&mut fresh.types);
         fresh.name_recs = std::mem::take(&mut self.name_recs);
+        fresh.locked_locals = std::mem::take(&mut self.locked_locals);
         fresh.listing_comments = std::mem::take(&mut self.listing_comments);
         fresh.deindirect = std::mem::take(&mut self.deindirect);
         // the join records are global (AddrSpaceManager) and survive a restart
@@ -423,6 +428,15 @@ impl Funcdata {
             }
             None if self.localmap.in_scope(v.offset, v.size) => v.flags.set(VnFlags::ADDRTIED.with(VnFlags::MAPPED)),
             None => {}
+        }
+        // a type-locked local exactly at the varnode types it, as a locked parameter below
+        let local = self.locked_locals.iter().find(|l| l.offset == v.offset && self.types.size(l.ty) == v.size);
+        if let Some(l) = local {
+            v.flags.set(VnFlags::ADDRTIED.with(VnFlags::MAPPED));
+            v.ty = Some(l.ty);
+            if self.types.meta(l.ty) != super::types::Meta::Unknown {
+                v.flags.set(VnFlags::TYPELOCK);
+            }
         }
         let Some(l) = &self.proto.locked else { return };
         let hit = l.inputs.iter().find(|p| {
@@ -1013,6 +1027,7 @@ impl Funcdata {
             .collect();
         self.localmap =
             super::varmap::LocalMap::new(super::heritage_guard::stack_mask(arch), &params, model.localrange.as_deref());
+        super::locked::local_symbols(self)?;
         if self.blocks.list.is_empty() {
             flow::follow_flow(self, arch)?;
         }
@@ -1198,10 +1213,35 @@ impl Funcdata {
     /// Port of `AddrSpaceManager::findAddJoin` for register pieces (most significant first):
     /// the join record's offset.
     pub(crate) fn join_pieces(&mut self, pieces: Vec<(u32, u64, u32)>) -> Result<u64> {
-        let at = match self.joins.iter().position(|j| *j == pieces) {
+        self.find_add_join(pieces, 0)
+    }
+
+    /// Port of `AddrSpaceManager::findAddJoin` (translate.cc:684-713): the offset of the record
+    /// of `pieces` whose whole has the size `logicalsize` (0: the sum of the pieces), made when
+    /// missing. One piece with a logical size is a float extension.
+    pub(crate) fn find_add_join(&mut self, pieces: Vec<(u32, u64, u32)>, logicalsize: u32) -> Result<u64> {
+        if pieces.is_empty() {
+            return err("Cannot create a join without pieces");
+        }
+        if pieces.len() == 1 && logicalsize == 0 && Space::Sleigh(pieces[0].0) != CONST_SPACE {
+            return err("Cannot create a single piece join without a logical size");
+        }
+        let unified = if logicalsize != 0 {
+            if pieces.len() != 1 {
+                return err("Cannot specify logical size for multiple piece join");
+            }
+            logicalsize
+        } else {
+            pieces.iter().map(|p| p.2).sum()
+        };
+        if unified == 0 {
+            return err("Cannot create a zero size join");
+        }
+        let rec = super::fspec::JoinRecord { pieces, unified };
+        let at = match self.joins.iter().position(|j| *j == rec) {
             Some(i) => i,
             None => {
-                self.joins.push(pieces);
+                self.joins.push(rec);
                 self.joins.len() - 1
             }
         };
@@ -1213,12 +1253,15 @@ impl Funcdata {
     /// the `size` bytes at `off` of the join record `rec` are: the record itself (`None`), or
     /// the pieces they cover, most significant first, cut to the range.
     fn join_range(&self, rec: u64, off: i64, size: u32) -> Result<Option<Vec<(u32, u64, u32)>>> {
-        let pieces = usize::try_from(rec).ok().and_then(|i| self.joins.get(i));
-        let pieces = pieces.ok_or_else(|| LowlevelError("Join address not covered by a JoinRecord".into()))?;
-        let total: i64 = pieces.iter().map(|p| i64::from(p.2)).sum();
-        if off == 0 && i64::from(size) == total {
+        let record = usize::try_from(rec).ok().and_then(|i| self.joins.get(i));
+        let record = record.ok_or_else(|| LowlevelError("Join address not covered by a JoinRecord".into()))?;
+        if off == 0 && size == record.unified {
             return Ok(None);
         }
+        if record.is_float_extension() {
+            return err("renormalizeJoinAddress: a part of a float extension is not ported");
+        }
+        let pieces = &record.pieces;
         // the piece holding a byte, counted from the least significant (the last), and the
         // bytes before it in that piece
         let equivalent = |mut small: i64| {
@@ -1270,7 +1313,7 @@ impl Funcdata {
         Ok(match self.join_range(rec, off, size)? {
             None => Some((Space::Join, rec)),
             Some(p) if p.len() == 1 => Some((Space::Sleigh(p[0].0), p[0].1)),
-            Some(p) => self.joins.iter().position(|j| *j == p).map(|i| (Space::Join, i as u64)),
+            Some(p) => self.joins.iter().position(|j| j.pieces == p).map(|i| (Space::Join, i as u64)),
         })
     }
 
@@ -1694,8 +1737,27 @@ mod tests {
         assert_eq!(fd.renormalize_join(rec, 12, 4).unwrap(), (Space::Sleigh(4), 0x14));
         assert_eq!(fd.find_join_range(rec, 4, 8).unwrap(), None);
         let mid = fd.renormalize_join(rec, 4, 8).unwrap();
-        assert_eq!(fd.joins[mid.1 as usize], vec![(4, 0x10, 4), (4, 4, 4)]);
+        assert_eq!(fd.joins[mid.1 as usize].pieces, vec![(4, 0x10, 4), (4, 4, 4)]);
         assert_eq!(fd.find_join_range(rec, 4, 8).unwrap(), Some(mid));
         assert!(fd.renormalize_join(rec, 12, 8).is_err());
+    }
+
+    /// findAddJoin: one piece with a logical size is a float extension, a record of its own per
+    /// logical size; one piece without a logical size and several pieces with one are refused.
+    #[test]
+    fn float_extension_records() {
+        let mut fd = Funcdata::new(0);
+        let double = fd.find_add_join(vec![(4, 0x1100, 10)], 8).unwrap();
+        let float = fd.find_add_join(vec![(4, 0x1100, 10)], 4).unwrap();
+        assert_ne!(double, float);
+        assert_eq!(fd.find_add_join(vec![(4, 0x1100, 10)], 8).unwrap(), double);
+        assert!(fd.joins[double as usize].is_float_extension());
+        assert_eq!(fd.joins[double as usize].unified, 8);
+        assert_eq!(fd.renormalize_join(double, 0, 8).unwrap(), (Space::Join, double));
+        assert!(fd.renormalize_join(double, 0, 4).is_err());
+        assert!(fd.find_add_join(vec![(4, 0x1100, 10)], 0).is_err());
+        assert!(fd.find_add_join(vec![(4, 8, 4), (4, 0, 4)], 8).is_err());
+        let pair = fd.join_pieces(vec![(4, 8, 4), (4, 0, 4)]).unwrap();
+        assert!(!fd.joins[pair as usize].is_float_extension());
     }
 }
