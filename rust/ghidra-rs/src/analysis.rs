@@ -552,6 +552,12 @@ impl Image {
         ptr_value(s.data.get(o..o + 8)?)
     }
 
+    /// The value the walk loads from the image at `a`: a pointer, and None for a zero, as
+    /// VarnodeContext.getValue trusts no zero loaded out of memory (VarnodeContext.java:581-584).
+    fn loaded_value(&self, a: u64) -> Option<u32> {
+        u32::try_from(a).ok().and_then(|a| self.read_ptr(a)).filter(|&v| v != 0)
+    }
+
     /// The pointer size in bytes.
     pub fn ptr_size(&self) -> u32 {
         if self.elf64 {
@@ -2759,7 +2765,10 @@ impl Analysis {
             // an address past 32 bits is in no block: memory there is unknown
             let mem = |x: u64| match fold.mem.iter().find(|m| m.0 == Val::C(x)) {
                 Some(m) => m.1.map(|v| (v, m.2)),
-                None => u32::try_from(x).ok().and_then(|x| img.read_ptr(x)).map(|x| (Val::C(x.into()), COMPUTED)),
+                // "Don't trust zero values loaded out of memory, even if it is read-only memory"
+                // (VarnodeContext.getValue, VarnodeContext.java:581-584): a zero read from the
+                // image is no value
+                None => img.loaded_value(x).map(|v| (Val::C(v.into()), COMPUTED)),
             };
             match v.space {
                 0 => Some((Val::C(mask(v.offset, v.size)), Mark::default())),
@@ -2987,6 +2996,15 @@ impl Analysis {
                 } else {
                     let end = o.offset + o.size as u64;
                     fold.regs.retain(|f| f.0 != o.space || f.1 >= end || f.1 + f.2 as u64 <= o.offset);
+                    // a register set to no value gets a symbol of its own, named for the register
+                    // and the instruction, as VarnodeContext.putValue makes a `REG-<address>`
+                    // space for a bad value (VarnodeContext.java:927-929, 961-972), the symbol a
+                    // call's clobber gets. lean: 4-byte registers only (Java: every register
+                    // wider than 8 bits, shouldTrackRegister); smaller ones stay without value.
+                    let r = r.or_else(|| {
+                        (o.space == rs && o.size == w)
+                            .then(|| (Val::S(1 << 40 | (a as u64) << 8 | o.offset, 0), Mark::default()))
+                    });
                     fold.regs.push((o.space, o.offset, o.size, r.map(|r| r.0), r.map(|r| r.1).unwrap_or_default()));
                 }
             }
@@ -4507,6 +4525,20 @@ mod tests {
         ] {
             assert_eq!(Mark::of(opc, x, y), want, "{opc} {x:?} {y:?}");
         }
+    }
+
+    /// VarnodeContext.getValue's zero rule: a zero loaded from the image is no value, a
+    /// non-zero one is, and an address past 32 bits or outside every block is no value.
+    #[test]
+    fn zero_loaded_from_memory_is_no_value() {
+        use super::{Image, Section};
+        let data = vec![0, 0, 0, 0, 0x10, 0x20, 0, 0];
+        let text = Section { name: ".data".into(), exec: false, readonly: true, zero_tail: 0, addr: 0x100, data };
+        let img = Image { sections: vec![text], ..Image::default() };
+        assert_eq!(img.loaded_value(0x100), None);
+        assert_eq!(img.loaded_value(0x104), Some(0x2010));
+        assert_eq!(img.loaded_value(0x200), None);
+        assert_eq!(img.loaded_value(0x1_0000_0104), None);
     }
 
     /// The labelled start patterns of x86win_patterns.xml: every one parses, a `.` nibble is
