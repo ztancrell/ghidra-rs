@@ -218,8 +218,8 @@ address,site,java,ghidra_rs,truth,evidence,cause
 0x008731a0,0084ed5f,unknown,violation,unverified,group:rs-walks-further-violation; checked none,rs-walks-further-violation
 0x0056b0c0,0055ed37,ok,unknown,unverified,group:rs-walk-stops-unknown; checked none,rs-walk-stops-unknown
 0x0056b0c0,0055f2c8,ok,unknown,unverified,group:rs-walk-stops-unknown; checked none,rs-walk-stops-unknown
-0x00665a60,00667aea,ok,ok,unverified,group:rs-walk-stops-unknown; checked none; stale (2026-12-09): this row is not in the shadow diff of branch abi-order: ghidra-rs has it as Java with the address tables of its own discovery,rs-walk-stops-unknown
-0x00665a60,00667b9a,ok,ok,unverified,group:rs-walk-stops-unknown; checked none; stale (2026-12-09): this row is not in the shadow diff of branch abi-order: ghidra-rs has it as Java with the address tables of its own discovery,rs-walk-stops-unknown
+0x00665a60,00667aea,ok,ok,ok,straight line from 0x667aef (no branch) to CALL 0x4bdd50(ecx) 0x667b37: XMM0 MOVSS 0x667aef; EAX MOV 0x667af4; ECX MOV 0x667af8; EDX MOV 0x667afc; flags XOR 0x667b0f; XMM1-4/ST unused; then POPs/RET 0x667b42 of 0x667a60 (no output),rs-walk-stops-unknown
+0x00665a60,00667b9a,ok,ok,ok,straight line from 0x667b9f (no branch) to CALL 0x4bdd50(ecx) 0x667be3: XMM0 MOVSS 0x667b9f; EAX MOV 0x667ba4; ECX LEA 0x667bc5; flags XOR 0x667bb7; EDX/XMM1-4/ST unused; then POPs/RET 0x667bee of 0x667b60 (no output),rs-walk-stops-unknown
 0x00406570,006aa920,unknown,ok,ok,no FNSTSW/FSTSW/SAHF reader of C0-C3 in 0x6aa920-0x6aab40 (switch cases incl.); x87 status is volatile at return,switch-resolved
 0x00406570,006aa961,unknown,ok,ok,same function as 006aa920: no reader of C0-C3,switch-resolved
 0x0041f3d0,008e690b,unknown,ok,unverified,group:switch-resolved; checked 006aa920,switch-resolved
