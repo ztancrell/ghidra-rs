@@ -40,6 +40,10 @@ From `Ghidra/Processors/MIPS/src/main/java/ghidra/app/util/bin/format/elf/`:
   - Java's `processMipsStubsSection` is not ported. By its source, `processLinkageTable` does
     not disassemble where the language has `LowBitCodeMode` (mips.sinc:417), and no symbol
     is left in `.MIPS.stubs` to convert; the functions of the loader agree without it.
+- **`MIPS.opinion`** (the rows of the ELF loader) with the filter of
+  `ElfLoader.findSupportedLoadSpecs`: the language Java picks by the `e_flags` of the file. A
+  file whose flags pick another language than the three above is refused
+  (`lang::mips::elf_flags`, which reads the rows from the file itself).
 
 ## How it is wired
 
@@ -47,7 +51,8 @@ From `Ghidra/Processors/MIPS/src/main/java/ghidra/app/util/bin/format/elf/`:
   (what they share is the constant `STOCK`), the ELF machine `MipsElf`, and the hook
   `stub_thunks` (the registry's `plt_thunks`). The analysis columns are the PSP's (`ALLEGREX`)
   with the stock pattern files `MIPS_LE_patterns.xml` and `MIPS_BE_patterns.xml`.
-- `rust/ghidra-rs/src/lang.rs`: two lines in `LANGUAGES`.
+- `rust/ghidra-rs/src/lang.rs`: two lines in `LANGUAGES`, and the column `elf_check` with its call
+  in `for_elf` (`lang::mips::elf_flags` is the MIPS check).
 - `rust/ghidra-rs/src/analysis/elf.rs`, three helpers and no change to the loader:
   `Reloc::symbol`, `Reloc::with` and `RelocCx::symbol_address`.
 - `rust/build-sla.sh`: `mips32be` and `mips64le` in the list.
@@ -170,7 +175,7 @@ Closing these gaps is not part of step 1. What is known of them:
 
 ## Tests
 
-`rust/ghidra-rs/tests/mips.rs` (4 tests): the loader on the two clang objects with Java's
+`rust/ghidra-rs/tests/mips.rs` (5 tests): the refusal of `e_flags` that pick another language; the loader on the two clang objects with Java's
 values (the relocated words, every GOT entry, the imports, `_mips_gp0_value`); one relocation
 of the big-endian object rewritten as each type the handler takes (`R_MIPS_REL32` with and
 without a symbol, `R_MIPS_32`, `R_MIPS_JUMP_SLOT`, `R_MIPS_COPY`, `R_MIPS_NONE`); and the first
@@ -195,6 +200,7 @@ prints. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` are 
   DWARF. The decompiler and `--facts` are off for these languages.
 - Languages: the ids Java picks by `e_flags` (`micro`, `R6`, `64-32addr` for an n32 or o32
   file of a 64-bit processor, which needs `<truncate_space>`) and `MIPS:BE:64:default`.
+  `analyze` refuses a file whose `e_flags` pick one of the first three ("Noticed").
 
 ## What was not run
 
@@ -213,8 +219,12 @@ prints. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` are 
 ## Noticed
 
 - The registry finds the language of an ELF by machine, class and byte order. Java's
-  `MIPS.opinion` reads `e_flags` too, so an n32 file (ELF32, 64-bit registers) would be taken
-  as `MIPS:LE:32:default` here.
+  `MIPS.opinion` reads `e_flags` too, and `lang::mips::elf_flags` reads its rows the same way:
+  flags that pick another language (an n32 file and the other `64-32addr` cases, micromips,
+  R6) are refused by `analyze`, where the file would be decoded as `default`. Flags no row
+  matches load as before (Java has no pick there and asks for a language), and so does the
+  mips16 flag, which the opinion does not read. `disasm` goes by the `object` crate's
+  architecture and still decodes such a file with the 32-bit or the 64-bit spec.
 - An n64 executable that is not a PIE is linked at 0x120000000 by default: past the 32 bits
   the loader keeps, so it is refused ("is past 32 bits").
 - Java adds the image base adjustment to the second GOT entry too, the 0x80000000 marker of
