@@ -2400,3 +2400,26 @@ impl Builder<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod default_symbol_tests {
+    use super::pspec_default_symbols;
+
+    // The attributes `SleighArchitecture::buildSymbols` reads: the name, the address as written
+    // (`next` among them), the size and whether `volatile` is given; `entry` is read over.
+    #[test]
+    fn default_symbols_of_a_processor_spec() {
+        let spec = r#"<processor_spec><default_symbols>
+            <symbol name="Reset" address="ram:0x0" entry="true"/>
+            <symbol name="Port" address="next" size="4" volatile="true"/>
+        </default_symbols></processor_spec>"#;
+        let root = crate::xml::parse(spec).expect("the spec");
+        let reset = ("Reset".to_string(), "ram:0x0".to_string(), 0, false);
+        let port = ("Port".to_string(), "next".to_string(), 4, true);
+        assert_eq!(pspec_default_symbols(&root), Ok(vec![reset, port]));
+        let none = crate::xml::parse("<processor_spec/>").expect("the spec");
+        assert_eq!(pspec_default_symbols(&none), Ok(Vec::new()));
+        let unnamed = crate::xml::parse(r#"<s><default_symbols><symbol address="ram:0"/></default_symbols></s>"#);
+        assert!(pspec_default_symbols(&unnamed.expect("the spec")).is_err());
+    }
+}
