@@ -547,3 +547,41 @@ fn discover_functions_aarch64() {
     assert_eq!(an.insns.len(), 8);
     assert!(!an.insns.contains_key(&0x10_1020));
 }
+
+// ARM (step 1): a Thumb entry (the loader's TMode mark), a `bl` to Thumb code and a `blx` to ARM
+// code: three functions, each decoded in its mode (TMode goes with the flow, and the `blx`
+// commits 0 at its target); no pattern search makes a function of unreached code.
+#[test]
+fn discover_functions_arm() {
+    let path = Sleigh::arm_sla_path();
+    assert!(path.exists(), "{} is missing: run rust/build-sla.sh first", path.display());
+    let mut sl = Sleigh::arm_load(&path).unwrap();
+    let data: Vec<u8> = [
+        &[0x10, 0xb5][..],         // 10000 push {r4,lr}
+        &[0x00, 0xf0, 0x05, 0xf8], // 10002 bl 0x10010
+        &[0x00, 0xf0, 0x0c, 0xe8], // 10006 blx 0x10020
+        &[0x10, 0xbd],             // 1000a pop {r4,pc}
+        &[0, 0, 0, 0],
+        &[0x01, 0x20, 0x70, 0x47], // 10010 movs r0,#1; bx lr
+        &[0; 12],
+        &[0x02, 0x00, 0xa0, 0xe3], // 10020 mov r0,#2 (ARM)
+        &[0x1e, 0xff, 0x2f, 0xe1], // 10024 bx lr (ARM)
+        &[0x03, 0x20, 0x70, 0x47], // 10028 movs r0,#3; bx lr: reached by nothing
+    ]
+    .concat();
+    let text = Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x1_0000, data };
+    let img = Image {
+        sections: vec![text],
+        entry: Some(0x1_0000),
+        elf64: true,
+        arm: true,
+        arm_tmode: vec![(0x1_0000, true)],
+        ..Image::default()
+    };
+    img.arm_context(&mut sl).unwrap();
+    let an = Analysis::run(&img, &sl, &[], false).unwrap();
+    assert_eq!(an.funcs.iter().copied().collect::<Vec<_>>(), [0x1_0000, 0x1_0010, 0x1_0020]);
+    assert_eq!([an.body_size(0x1_0000), an.body_size(0x1_0010), an.body_size(0x1_0020)], [12, 4, 8]);
+    assert_eq!(an.insns.len(), 8);
+    assert!(!an.insns.contains_key(&0x1_0028));
+}
