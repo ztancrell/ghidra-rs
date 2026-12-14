@@ -16,8 +16,8 @@ The sample is the one of step 1: `usr/bin/ls` of Debian ports' `coreutils` 9.12-
 | only ghidra-rs | 7 | 10 |
 | identical lines (entry, thunk, body, no-return) | 152 | 159 |
 | instructions (Java 31,630) | 26,771 | 31,613 |
-| `print C` identical to `decomp_dbg`, 100-function sample | refused (big endian) | 94 of the 99 the reference finishes, 0 loud, 5 silent |
-| `print C` identical, every function `analyze` finds (422) | refused | 412 of the 420 the reference finishes, 0 loud, 8 silent |
+| `print C` identical to `decomp_dbg`, 100-function sample | refused (big endian) | 94 of the 99 the reference finishes, 5 loud, 0 silent |
+| `print C` identical, every function `analyze` finds (422) | refused | 412 of the 420 the reference finishes, 8 loud, 0 silent |
 
 ## What was ported
 
@@ -63,6 +63,9 @@ that names it:
   (double.cc:3466-3475: the pointer moves past them);
 - `RuleAndStructure` (ruleaction.cc:7633, 7645);
 - `SplitDatatype::generateConstants` and `buildOutConcats` (subflow.cc:2430-2452, 2565);
+- a SUBPIECE that copies a piece of a stack variable onto itself and would print
+  (`stack_piece_self_copy`, `merge.rs`): 8 functions of the sample's program, "A piece copied
+  onto itself" below;
 - `<join_dual_class>` in a big-endian list, refused when the spec is read (`MultiSlotDualAssign`);
 - a locked prototype of a model with `<rule>`s, as before (`ModelRule::assignAddress`).
 
@@ -176,8 +179,8 @@ function `analyze` finds, without names.
 |---|---|---|
 | the reference finishes | 99 | 420 of 422 |
 | identical `print C` | 94 | 412 |
-| ghidra-rs stops loudly | 0 | 0 |
-| silent difference | 5 | 8 |
+| ghidra-rs stops loudly | 5 | 8 |
+| silent difference | 0 | 0 |
 
 The functions the reference does not finish: 0x33760 (in the sample) and 0x33320, both with
 `Low-level ERROR: Divide by 0`.
@@ -185,12 +188,22 @@ The functions the reference does not finish: 0x33760 (in the sample) and 0x33320
 The way there, on the sample: 79 identical at the first run (7 loud, 13 silent); 94 with
 `RuleExpandLoad`'s big-endian branch (9 of the 13 silent ones printed `(char)p[1]` for the
 reference's `*(char *)(p + 1)`: the first byte of a word is its most significant one), the
-PIECE inputs set in slot order, the trial split of `ActionParamDouble` and `RuleDoubleStore`.
+PIECE inputs set in slot order, the trial split of `ActionParamDouble` and `RuleDoubleStore`. The 5
+that were left differ in one way, and stop loudly now (below).
 
-The silent ones are 8 in the whole program: 0x1ea60, 0x24e00, 0x2c180, 0x2c260, 0x2eed0,
-0x2f080, 0x2f3c0 and 0x2f530 (the sample holds 0x1ea60, 0x24e00, 0x2c180, 0x2eed0 and
-0x2f3c0). With the numbering of the variables taken out, what differs is of one kind
-(0x2f530):
+#### A piece copied onto itself: 8 functions stop loudly
+
+0x1ea60, 0x24e00, 0x2c180, 0x2c260, 0x2eed0, 0x2f080, 0x2f3c0 and 0x2f530 (the sample holds
+0x1ea60, 0x24e00, 0x2c180, 0x2eed0 and 0x2f3c0) end with
+
+    Low-level ERROR: big endian: a SUBPIECE copies a piece of a stack variable onto itself and
+    would print (Merge::markInternalCopies, merge.cc:1517: no VariablePiece group joins the
+    two). The reference has no such copy: it writes the CONCAT of the adjacent pieces at their
+    address. Open: which step decides where that whole is written (docs/ports/ppc.md)
+
+Superseded (2026-12-14, the commit after `43b56b4f85`): until then these 8 printed C that
+differed from the reference's, without an error. What they printed, with the numbering of the
+variables taken out (0x2f530):
 
     reference:  xStack_18c = CONCAT44(xStack_18c._0_4_,xStack_18c._4_4_);
     ghidra-rs:  xVar1 = CONCAT44(xStack_18c._0_4_,xStack_18c._4_4_);
@@ -202,24 +215,33 @@ The silent ones are 8 in the whole program: 0x1ea60, 0x24e00, 0x2c180, 0x2c260, 
 The reference writes the whole of adjacent pieces of a stack variable at their address.
 ghidra-rs gives the CONCAT a temporary, copies it to the variable and splits it back onto the
 pieces: one more variable, and copies of the pieces onto themselves
-(`uStack_408._0_1_ = (char)(uStack_408 >> 0x18);` in 0x1ea60). Lines of that last form among
-the lines that differ, per function:
-0x1ea60 (2 of 8 differing lines) 0x24e00 (1 of 5 differing lines) 0x2c180 (3 of 177
-differing lines) 0x2c260 (3 of 177 differing lines) 0x2eed0 (184 of 368 differing lines)
-0x2f080 (184 of 368 differing lines) 0x2f3c0 (184 of 368 differing lines) 0x2f530 (114 of 230
-differing lines).
-The output grows with them: 0x2eed0 is 828 lines for the reference's 470. The reference
-prints such a copy too where it is one (3 in 0x2c180, where ghidra-rs prints 6).
+(`uStack_408._0_1_ = (char)(uStack_408 >> 0x18);` in 0x1ea60). 0x2eed0 was 828 lines for the
+reference's 470.
 
-Traced so far: `Merge::markInternalCopies` and `Varnode::partialCopyShadow` agree with the C++
-in both byte orders (read side by side), and `tools/decomp-bisect.sh` on 0x24e00 finds the raw
-p-code identical at the start of each of the 19 actions it stops at, through the first pass of
-the main loop. Not found: the place that decides where the whole is written.
+The guard is `stack_piece_self_copy` (`src/decomp/merge.rs`), called from
+`mark_internal_copies` in a big-endian space only. It tests for exactly that last statement: a
+SUBPIECE (seen through the right shift that `RuleSubRight` puts under it) that takes bytes of
+a variable of the stack and writes them onto those same bytes, and which
+`Merge::markInternalCopies` leaves printing because no `VariablePiece`
+group joins the two (merge.cc:1517, the SUBPIECE case). That this is the family and nothing
+else was counted on the printed C of every function: the reference has no statement of the
+form `X._a_b_ = (type)(X >> n)`, with the same `X` on both sides, in any of them, and
+ghidra-rs had them in exactly these 8 (1 to 92 per function). Superseded: "the reference
+prints such a copy too (3 in 0x2c180)": those 3 lines give a piece another value.
+
+Open, and not chased further: which step of the C++ decides that the whole of the adjacent
+pieces is written at their address, so that nothing is copied back onto the pieces. Read side
+by side and equal in both byte orders: `Merge::markInternalCopies` and
+`Varnode::partialCopyShadow`. `tools/decomp-bisect.sh` on 0x24e00 found the raw p-code
+identical at the start of each of the 19 actions it stops at, through the first pass of the
+main loop.
 
 ### No regression on little endian
 
 - `CORPORA=m8 tools/bars.sh` with this branch's binary and with the binary of master
-  `6c1caf1317` (built from `git archive` under `rust/target/master-src`): the same 57 summary lines (49 of them `identical 8 / 8` with nothing loud or silent).
+  `6c1caf1317` (built from `git archive`): the same 57 summary lines (49 of them
+  `identical 8 / 8` with nothing loud or silent). Run again after the stop for a piece copied
+  onto itself, against the 57 lines kept from master's binary: the same.
 - `cargo test --release`: 255 passed, 0 failed. `cargo fmt --check` and
   `cargo clippy --release --all-targets -- -D warnings`: clean.
 
@@ -228,6 +250,8 @@ the main loop. Not found: the place that decides where the whole is written.
 - `ppc_big_endian_print_c` (`tests/console.rs`): two hand-made functions from
   `tests/data/ppc-be.xml` with `decomp_dbg`'s C. One returns 8 bytes loaded as two words, one
   returns the low byte of a word it stored on the stack.
+- The stop for a piece copied onto itself has no test of its own: the run over every function
+  above is its check (8 loud, the 412 others identical).
 
 ## What was not run
 

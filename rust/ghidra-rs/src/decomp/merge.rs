@@ -1191,12 +1191,66 @@ fn mark_internal_piece(fd: &mut Funcdata, op: OpId, big_endian: bool) -> Result<
     Ok(())
 }
 
+/// A loud stop in a big-endian space, where ghidra-rs differs from the reference and the cause
+/// is not found (docs/ports/ppc.md, "A piece copied onto itself"): a SUBPIECE that copies a
+/// piece of a stack variable onto its own bytes and prints, because no `VariablePiece` group
+/// joins the two (`Merge::markInternalCopies`, the SUBPIECE case, merge.cc:1517). The reference
+/// has no such copy: it writes the CONCAT of the adjacent pieces at their address, where
+/// ghidra-rs keeps a temporary and splits it back. Which step decides where that whole is
+/// written is the open question.
+// lean: a guard on the symptom, not a port. Upgrade: the step that writes the whole
+fn stack_piece_self_copy(fd: &Funcdata, op: OpId) -> Result<()> {
+    let o = fd.op(op);
+    if o.opc != Opcode::Subpiece || o.flags.has(OpFlags::NONPRINTING) {
+        return Ok(());
+    }
+    let (Some(out), Some(&first), Some(&amount)) = (o.out, o.ins.first(), o.ins.get(1)) else { return Ok(()) };
+    let piece = fd.vn(out);
+    if piece.space != Space::Stack {
+        return Ok(());
+    }
+    // the bytes taken, counted from the least significant end: the SUBPIECE's own and those of
+    // a right shift under it (RuleSubRight makes `SUB(V, k)` a `SUB(V >> 8k, 0)`)
+    let (mut whole, mut low) = (first, fd.vn(amount).offset);
+    let shift = fd.vn(whole).def.filter(|&d| matches!(fd.op(d).opc, Opcode::IntRight | Opcode::IntSright));
+    if let Some(s) = shift.map(|d| fd.op(d)) {
+        let (Some(&src), Some(&sa)) = (s.ins.first(), s.ins.get(1)) else { return Ok(()) };
+        if !fd.vn(sa).is_constant() || !fd.vn(sa).offset.is_multiple_of(8) {
+            return Ok(());
+        }
+        (whole, low) = (src, low + fd.vn(sa).offset / 8);
+    }
+    // where the whole lies on the stack: its own bytes, or those of the member of its variable
+    // that the symbol is linked to
+    let w = fd.vn(whole);
+    let member = || {
+        let (_, _, m) = super::namevars::high_symbol(fd, fd.highs.of(whole)?)?;
+        Some(fd.vn(m)).filter(|m| m.space == Space::Stack && m.size == w.size).map(|m| m.offset)
+    };
+    let Some(base) = (if w.space == Space::Stack { Some(w.offset) } else { member() }) else { return Ok(()) };
+    if w.size <= piece.size || low > u64::from(w.size - piece.size) {
+        return Ok(());
+    }
+    // the bytes taken lie that far from the start of a big-endian whole
+    let cut = u64::from(w.size - piece.size) - low;
+    if base.wrapping_add(cut) & fd.localmap.highest() != piece.offset {
+        return Ok(());
+    }
+    err("big endian: a SUBPIECE copies a piece of a stack variable onto itself and would print \
+         (Merge::markInternalCopies, merge.cc:1517: no VariablePiece group joins the two). The \
+         reference has no such copy: it writes the CONCAT of the adjacent pieces at their \
+         address. Open: which step decides where that whole is written (docs/ports/ppc.md)")
+}
+
 /// Port of `Merge::markInternalCopies` (`ActionCopyMarker`).
 fn mark_internal_copies(fd: &mut Funcdata, big_endian: bool) -> Result<()> {
     let mut multi = Vec::new();
     for op in alive_ops(fd) {
         if matches!(fd.op(op).opc, Opcode::Piece | Opcode::Subpiece) {
             mark_internal_piece(fd, op, big_endian)?;
+            if big_endian {
+                stack_piece_self_copy(fd, op)?;
+            }
         }
         if fd.op(op).opc != Opcode::Copy {
             continue;
