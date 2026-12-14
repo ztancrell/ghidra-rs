@@ -53,6 +53,14 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
   slghpatexpress.cc, context.cc, semantics.cc).
 - `ghidra-rs/src/analysis.rs`: PE32 loading and Ghidra-style analysis: disassembly by recursive
   descent, function discovery, switch tables, function bodies, flows and data references.
+- `ghidra-rs/src/lang.rs`, `ghidra-rs/src/lang/`: the processor registry: one `Language` entry
+  per Ghidra language, each in its own file (`x86.rs`, `aarch64.rs`, `arm.rs`, `ppc.rs`,
+  `mips.rs`) with the ELF relocation handler of its machine. What depends on the processor is
+  read from the entry ("Adding a processor").
+- `ghidra-rs/src/analysis/elf.rs`: the ELF loader of every registered machine (32- and 64-bit,
+  either byte order) and the `ElfMachine` trait the per-machine handlers implement.
+- `ghidra-rs/src/analysis/hooks.rs`: the analysis hooks the registry names (the switch idioms,
+  the AArch64 PLT thunks), for what `analysis.rs` has ported.
 - `ghidra-rs/src/scripts.rs`: writers for the ExportFunctions and ExportGaps CSV files, plus
   RTTI vftables and (since 2026-11-20) Ghidra's Microsoft demangler, `ghidra-rs/src/mdmang.rs`.
 - `ghidra-rs/src/store.rs`: the project store: a text file of edits (functions, bodies, no-return
@@ -113,7 +121,8 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
 - `ghidra-rs/tests/abi.rs`: register reads and writes (sub-registers as base-register bytes)
   of a few fixed instructions.
 - `build-sla.sh`: builds Ghidra's SLEIGH compiler and compiles `x86-64.sla`, `x86.sla`,
-  MIPS's `mips32le.sla`, `AARCH64.sla`, ARM's `ARM8_le.sla` and the PSP's `allegrex.sla`.
+  MIPS's `mips32le.sla`, `AARCH64.sla`, ARM's `ARM8_le.sla`, PowerPC's `ppc_32_be.sla` and the
+  PSP's `allegrex.sla`.
 - `processors/Allegrex/`: the Allegrex (PSP) SLEIGH spec of ghidra-allegrex, copied unmodified
   (`data/languages`), with its `LICENSE` (Apache 2.0) and a `NOTICE` naming the source commit
   ("Allegrex (MIPS-2)").
@@ -260,6 +269,82 @@ $ ghidra-rs disasm /usr/bin/ls --count 2 --pcode
 
 Varnodes print as a register name when one matches exactly, `0x5:4` for constants and
 `space[offset]:size` otherwise.
+
+## Adding a processor
+
+Processor support is table-driven (branch `breadth-p0`, 2026-12-14): what depends on the
+processor is read from its entry in the processor registry (`ghidra-rs/src/lang.rs`), so a
+new processor is its own files plus one line in each shared list named below. The bar per
+processor is in `../DESIGN.md` (Decided, 2026-12-14): decoding and p-code identical to the
+C++ SLEIGH engine, analysis measured against Java 12.3, and the decompiler checked against
+the C++ reference (`decomp_dbg`).
+
+The steps, in order. `<p>` is a short name of the processor (`ppc`), `<P>` its directory in
+`Ghidra/Processors`.
+
+1. **The `.sla`.** Add the `.slaspec` (without the extension) to the list of `build-sla.sh`,
+   one line, and run `./build-sla.sh`. A spec that is not Ghidra's goes in `processors/<P>/`
+   with its licence and a `NOTICE`, as `processors/Allegrex/`.
+2. **The registry entry.** A new file `ghidra-rs/src/lang/<p>.rs` with
+   `pub static <NAME>: Language = Language { .., ..Language::BASE }`, and two lines in
+   `ghidra-rs/src/lang.rs`: `pub mod <p>;` and the entry in `LANGUAGES` (by the alphabet). The
+   entry names what differs from `Language::BASE`; each column is documented on the struct.
+   Step 1 of a processor (decode, load, functions by flow) fills in:
+   - the language: `id` (as its `.ldefs` has it), `sla` (the path from `rust/ghidra-rs`),
+     `pspec` (`Pspec::Named` or `Pspec::Fallback` where it is not `<name of the .sla>.pspec`),
+     `cspec`;
+   - its files: `arch` (the `object` crate's architecture, for `disasm`), `elf` (`e_machine`
+     and whether the class is 64-bit) with `big_endian`, `pe_machine`;
+   - decoding: `ptr_size`, `reg_size`, `insn_align`, `bad_step`, and `short_step`,
+     `delay_slot`, `context_by_address` where the processor has them;
+   - the analysis: `sp`, `call_rules` (`CallRules::Cspec(include_str!(..))` of its `.cspec`),
+     `not_ported` (the warning that names what is missing), `stage` (how `analyze` names the
+     file where it refuses `--facts`).
+
+   Later steps turn on other columns and add hooks: `start_search` with the processor's
+   pattern file, `plt_code`, `plt_thunks`, `plt_slot`, `switch_table`. A hook is a function in
+   the processor's file, or in `ghidra-rs/src/analysis/hooks.rs` where it needs what is
+   private to `Analysis`.
+3. **The ELF machine.** In the same file, a unit struct with `impl ElfMachine`
+   (`ghidra-rs/src/analysis/elf.rs`), which the entry's `elf_machine` names: `tables` (which of
+   `SHT_RELA`, `SHT_REL` and `SHT_RELR` the port reads) and `relocate`, a port of Java's
+   `<P>_ElfRelocationHandler` on the helpers of `RelocCx` (`bind`, `put`, `add_in_place`,
+   `dynamic`, `defined`, `moved`); `evaluate_symbol`, `creating_function` and `process_got_plt`
+   where Java's `<P>_ElfExtension` has them (`Ppc32Elf` and `ArmElf` are the models). The loader
+   (`Image::from_elf`) is shared and is not edited. An
+   entry without `elf_machine` is decoded only (`MIPS32LE`). Another file format is a loader of
+   its own that sets `Image::lang` and `Image::format`.
+4. **The reference disassembler.** `tools/sleigh_ref.cc` picks the context defaults by the
+   name of the `.sla`: add the processor's (the `<context_set>` of its `.pspec`) and rebuild
+   `target/sleigh_ref` ("Verifying against the C++ engine").
+5. **The Java reference.** `tools/aarch64-ref.sh <elf>` with `PROCESSOR=<language id>` runs
+   Java's auto-analysis and compares it with `analyze --purges`, as "PowerPC, step 1" does. A
+   script of the processor's own (`tools/<p>-ref.sh`) only where that one does not fit.
+6. **Tests**, in a new file `ghidra-rs/tests/<p>.rs`: the first instructions of the sample
+   with the text and p-code `sleigh_ref` prints, the loader on the smallest header it takes,
+   and function discovery on a few hand-built instructions. `decode_ppc32be`
+   (`tests/decode.rs`), `load_elf_ppc32be_header` and `discover_functions_ppc32be`
+   (`tests/analysis.rs`) are the model.
+7. **The measurements.** The whole `.text` of a sample against `sleigh_ref`, text and p-code
+   (0 differing lines); `analyze --purges` against Java 12.3; and, once the console takes the
+   language (the column `decompiler`), `print C` against the C++ reference `decomp_dbg`, as
+   `tools/mips-decomp.sh` and `tools/elf64-decomp.sh` check it. Each with its commands and
+   counts, as the processor sections below have them.
+8. **The docs, in the same commit.** The notes of the item in one file, `docs/ports/<item>.md`
+   (`../docs/ports/README.md` names what it holds): what was ported, how it is wired, the
+   measurements, what is not ported. This file gets the Status table's row with a link to it,
+   the usage line of `analyze` (`USAGE` in `main.rs`, and "Usage" here) and the `.sla` in the
+   `build-sla.sh` line of "Layout"; no new section here. The sections of the processors ported
+   before this layout stay where they are.
+
+Files a new processor does not edit: `analysis.rs`, `analysis/elf.rs`, `console.rs`, `mcp.rs`,
+and `main.rs` but for `USAGE`. A rule the registry has no column for is a new column on
+`Language` with its default in `Language::BASE` (no other processor's file changes), read at
+the one place that needs it.
+
+Shared lines a new processor still touches, one each: `pub mod` and `LANGUAGES` in `lang.rs`,
+the list of `build-sla.sh`, the `.sla` test of `tools/sleigh_ref.cc`, `USAGE`, the Status
+table. The notes are not shared: one file per item.
 
 ## MCP server
 
@@ -10625,6 +10710,12 @@ ghidra-rs analyze target/corpus-arm64/x/usr/bin/ls --purges purges.txt
 
 How it is wired (`analysis.rs`; the rest is the code the x86-64 ELF images run):
 
+Superseded (2026-12-14, branch `breadth-p0`): `Image::from_elf_aarch64` and the flags `aarch64`
+and `elf64` are gone. The loader is `Image::from_elf` (`src/analysis/elf.rs`) with `Aarch64Elf`,
+and the entry `AARCH64` of the processor registry (`src/lang/aarch64.rs`) holds what the flags
+decided ("Adding a processor"). The behaviour is the same; the point on the flag under "To
+confirm" is settled by it.
+
 - **The image.** `Image::from_elf_aarch64` is the x86-64 ELF loader (`Image::from_elf`,
   Java's ElfProgramBuilder for both: sections as blocks, a PIE moved to 0x100000, the symbol
   tables' functions, the entry point, `DT_INIT`/`DT_FINI` and the init and fini arrays as
@@ -10902,6 +10993,14 @@ ghidra-rs analyze target/corpus-armhf/x/usr/bin/ls --purges purges.txt
 
 How it is wired (`analysis.rs`; the rest is the code the ELF images run):
 
+Superseded (2026-12-14, branch `breadth-p0`): `Image::from_elf_arm`, `Image::arm_tmode`,
+`Image::arm_context` and the flags `arm` and `elf64` are gone. The loader is `Image::from_elf`
+(`src/analysis/elf.rs`) with `ArmElf` (`src/lang/arm.rs`: the `SHT_REL` relocations and
+ARM_ElfExtension's Thumb marks). The marks are `Image::context_marks`, which
+`Image::program_context` gives the decoder, and the entry `ARM` of the processor registry
+holds what the flags decided ("Adding a processor"). The behaviour is the same; the points on
+the second loader and on `elf64` under "To confirm" are settled by it.
+
 - **The image.** `Image::from_elf_arm`, ElfProgramBuilder's steps on the 32-bit structures:
   sections as blocks, a PIE moved to 0x10000 (ElfLoadAdapter.getDefaultImageBase), the symbol
   tables' functions, the entry point, `DT_INIT`/`DT_FINI`, the init and fini arrays, the
@@ -11059,6 +11158,10 @@ PowerPC files are refused.
   `GLOB_DAT`, and `JMP_SLOT` in a file with `DT_PPC_GOT`; a `JMP_SLOT` without it (Java writes
   a branch instruction) and every other type are counted and named in a warning. It is a
   second loader next to `Image::elf` (ELF64), marked `lean:`; one generic loader is the upgrade.
+  Superseded (2026-12-14, branch `breadth-p0`): `Image::from_elf_ppc32` and
+  `src/analysis/ppc.rs` are gone. The loader is `Image::from_elf` (`src/analysis/elf.rs`) with
+  `Ppc32Elf`, and the entry `PPC32BE` of the processor registry (`src/lang/ppc.rs`) holds what
+  the flag `ppc` decided ("Adding a processor"). The behaviour is the same.
 - Big endian in the analysis: `Image::read_u32`, the address-table scan and Repair Flow
   Damage's data pointers read a PowerPC image's words big endian (`Image::ppc`). Not examined:
   `utf16_strings` (UTF-16 strings are still read little endian) and the paths `analyze` does not
@@ -11199,6 +11302,12 @@ loader's relocations and EXTERNAL block have no test of their own; the sample ab
 check. No other PowerPC file was tried.
 
 ## PowerPC, step 2 (branch `ppc-s2`, 2026-12-14)
+
+Where it lives since `breadth-p0` (2026-12-14, merged with this step): what the step turns on
+for PowerPC only is in the entry `PPC32BE` of the processor registry (`src/lang/ppc.rs`): the
+columns `eh_frame_refs` (GCC Exception Handlers' references and its task) and `pairs_in_code`
+(possible starts at instructions), and `Ppc32Elf::process_got_plt` (the GOT entry DT_PPC_GOT
+names and the `.got*` pointers). The outputs are the same.
 
 Repair Flow Damage runs on PowerPC, and `analyze` finds 406 of Java's 433 functions on Debian
 ports' powerpc `ls`, 7 extra (step 1: 330, 11 extra, the repair off). What step 1 took for the

@@ -98,6 +98,8 @@ Ghidra 1:1", the idea until 2026-12-05.
     decompiler, each checked against Ghidra's own output. Java Ghidra and the C++ decompiler stay
     the oracle; parity first, improvements behind options (the 2026-11-12 decision).
   - Breadth is picked by real work: what a real project needs next is built next.
+    Superseded (2026-12-14): breadth is all of Java Ghidra's processors, loaders and analyzers,
+    in waves of parallel agents; see the 2026-12-14 entry.
   - Files are exchanged with Ghidra both ways where possible, so Ghidra covers the rare case and
     ghidra-rs the fast bulk work; full parity with everything Ghidra does is not the bar.
   - Speed claims still need a measurement on the same input (the 2026-11-11 decision); the
@@ -109,6 +111,8 @@ Ghidra 1:1", the idea until 2026-12-05.
   then (b) more processors and file formats, when a second game asks for them. The 8 export
   scripts need nothing else and come first. Superseded: the open question "which breadth
   comes first" (asked 2026-11-13).
+  Superseded (2026-12-14): "(b) more processors and file formats, when a second game asks for
+  them": (b) no longer waits for a second game; see the 2026-12-14 entry.
 - 2026-11-15: The edits of mercs2's five project-editing scripts (renames, types, comments) live
   as plain text files in the mercs2 repo. Each ghidra-rs run starts from scratch (load, about
   10 s of analysis), then applies those files; nothing is reloaded while running. Edits stay
@@ -352,6 +356,15 @@ Ghidra 1:1", the idea until 2026-12-05.
   its 899 task, and takes the address tables it makes (way (b) of the 2026-12-04 open question,
   the 18 vtable slots). Costs about twice the analysis; needs no Java. User's decision.
   Superseded: the open question "where does `--abi-callers` take Java's order of discovery from".
+- 2026-12-14: The goal widens to all of Java Ghidra's processors, loaders and analyzers for
+  headless use, done in waves of parallel agents. The bar per processor: decoding and p-code
+  identical to the C++ SLEIGH engine, analysis measured against Java 12.3, and the decompiler
+  checked against the C++ reference (`decomp_dbg`). Loaders and analyzers are ported faithfully
+  and measured against Java. The notes of each item go in one file, `docs/ports/<item>.md`;
+  `rust/README.md` keeps the status table and links. User's decision. Superseded:
+  "Breadth is picked by real work" (2026-11-13) and "(b) more processors and file formats, when
+  a second game asks for them" (2026-11-14). Superseded (same day): the bar as first written
+  here, decoding and analysis without the decompiler.
 
 ## Milestones
 

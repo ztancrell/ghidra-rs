@@ -5,8 +5,10 @@
 
 use crate::queue::{priority, Analyzer, Kind, Manager};
 
-mod ppc;
+pub mod elf;
+pub(crate) mod hooks;
 mod repair;
+use crate::lang::{CallRules, Language, StartSearch, SwitchTable};
 use crate::sleigh::Sleigh;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -23,6 +25,18 @@ pub struct Section {
     pub data: Vec<u8>, // virtual size, zero filled past the raw data
 }
 
+/// The file format an image was loaded from.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Format {
+    /// a 32-bit PE (`Image::from_pe`)
+    #[default]
+    Pe,
+    /// an ELF (`Image::from_elf`, analysis/elf.rs)
+    Elf,
+    /// a PSP PRX (`Image::from_prx`), or the `<binaryimage>` file of one
+    Prx,
+}
+
 #[derive(Default)]
 pub struct Image {
     pub sections: Vec<Section>, // first entry: the "Headers" block, as Ghidra names it
@@ -31,24 +45,16 @@ pub struct Image {
     pub imports: HashMap<u32, (String, String)>, // IAT slot -> (library, function)
     pub export_dir: (u32, u32), // export directory (address, size): its tables hold RVAs, not addresses
     pub eat: Vec<(u32, u32)>,   // export address table: (slot, function it names)
-    /// An ELF x86-64 image (`from_elf`): pointers are 8 bytes, the language x86:LE:64:default
-    pub elf64: bool,
-    /// A little-endian MIPS32 image (`from_prx`: a PSP PRX, Allegrex): 4-byte instructions,
-    /// branches with a delay slot
-    pub mips: bool,
-    /// A little-endian AArch64 ELF image (`from_elf_aarch64`, with `elf64`): 4-byte
-    /// instructions at 4-byte alignment, the language AARCH64:LE:64:v8A
-    pub aarch64: bool,
-    /// A big-endian 32-bit PowerPC ELF image (`from_elf_ppc32`): 4-byte instructions at 4-byte
-    /// alignment, 4-byte pointers, the words of the image big endian; the language
-    /// PowerPC:BE:32:default
-    pub ppc: bool,
-    /// A little-endian ARM ELF32 image (`from_elf_arm`, with `elf64` for the ELF paths of the
-    /// analysis, though its pointers are 4 bytes): ARM and Thumb, the language ARM:LE:32:v8
-    pub arm: bool,
-    /// ARM: the TMode the loader stores at an address (true: Thumb), as ARM_ElfExtension does
-    /// for a function symbol or an entry with the low bit set and for the `$t`/`$a` symbols
-    pub arm_tmode: Vec<(u32, bool)>,
+    /// The language of the image: its entry in the processor registry (`lang.rs`), where every
+    /// rule that depends on the processor is read from. Of an image no loader made:
+    /// x86:LE:32:default, the 32-bit PE's
+    pub lang: &'static Language,
+    /// The file format the image was loaded from
+    pub format: Format,
+    /// The context-register values the loader stores at an address (address, register, value),
+    /// as ARM_ElfExtension stores TMode 1 for a function symbol or an entry with the low bit
+    /// set (Thumb), and TMode by the `$t`/`$a` symbols. `program_context` gives them to the decoder
+    pub context_marks: Vec<(u32, &'static str, u32)>,
     /// ELF: the functions the loader makes, in its order (ElfProgramBuilder: the symbol-table
     /// STT_FUNC symbols, then the entry point and the dynamic entries); the exports hold the
     /// global and weak ones and the entries
@@ -106,7 +112,11 @@ impl Image {
         let opt = pe.nt_headers().optional_header();
         let base = opt.image_base() as u32;
         let hdr = opt.size_of_headers() as usize;
-        let mut img = Image::default();
+        // the language by the machine of the file header (`lang::Language::pe_machine`).
+        // lean: a PE32 of a machine that is not in the registry is still taken as x86, as before
+        // the registry. Upgrade: refuse it
+        let lang = crate::lang::for_pe(pe.nt_headers().file_header().machine.get(LE)).unwrap_or_default();
+        let mut img = Image { lang, ..Image::default() };
         img.sections.push(Section {
             name: "Headers".into(),
             exec: false,
@@ -178,336 +188,6 @@ impl Image {
         Ok(img)
     }
 
-    /// An ELF x86-64 file as Ghidra's ElfLoader loads it, what analysis reads of it
-    /// (ElfProgramBuilder.load): a memory block per allocated section (processSectionHeaders;
-    /// `.tbss` left out, it overlaps the next section), the `.got` blocks read-only
-    /// (processGOTSections), the image base 0x100000 for a shared object linked at 0
-    /// (ElfLoaderOptionsFactory.IMAGE64_BASE_DEFAULT), a one-byte function at each STT_FUNC
-    /// symbol of the symbol tables (evaluateElfSymbol; `.cold` parts are none), at the entry
-    /// point and at DT_INIT, DT_FINI and the entries of the init, preinit and fini arrays
-    /// (processEntryPoints). GOT slots the dynamic relocations bind to an undefined symbol are
-    /// imports of `<EXTERNAL>` (Library.UNKNOWN), as the IAT slots of a PE: Ghidra points them
-    /// at its EXTERNAL block, which only the facts writer has as a block (`external_block`,
-    /// `externals`, `got_external`); the slots hold the entry's address as in Java, an address
-    /// in no section here. Addresses must fit in 32 bits.
-    pub fn from_elf(bytes: &[u8]) -> Result<Image, String> {
-        Self::elf(bytes, false)
-    }
-
-    /// A little-endian AArch64 ELF, loaded as `from_elf` loads an x86-64 one (the loader is
-    /// ElfProgramBuilder for both); the relocations are AARCH64_ElfRelocationHandler's.
-    pub fn from_elf_aarch64(bytes: &[u8]) -> Result<Image, String> {
-        Self::elf(bytes, true)
-    }
-
-    fn elf(bytes: &[u8], aarch64: bool) -> Result<Image, String> {
-        use object::elf;
-        use object::read::elf::{Dyn, ElfFile64, FileHeader, ProgramHeader, Rela, SectionHeader, Sym};
-        use object::LittleEndian as LE;
-        let file = ElfFile64::<LE>::parse(bytes).map_err(|e| e.to_string())?;
-        let (hdr, e) = (file.elf_header(), LE);
-        if aarch64 {
-            // AARCH64:LE:64:v8A only (a 32-bit, ILP32, file is no `ElfFile64`)
-            if hdr.e_machine(e) != elf::EM_AARCH64 || hdr.e_ident().data != elf::ELFDATA2LSB {
-                return Err(format!("ELF machine {} is not little-endian AArch64", hdr.e_machine(e)));
-            }
-        } else if hdr.e_machine(e) != elf::EM_X86_64 {
-            return Err(format!("ELF machine {} is not x86-64", hdr.e_machine(e)));
-        }
-        let kind = hdr.e_type(e);
-        if kind == elf::ET_REL {
-            // ElfProgramBuilder.java:3490-3500 packs an object's sections (all at 0) one after another
-            return Err("ELF relocatable object (ET_REL) is not ported: Java packs its sections".into());
-        }
-        let segs = hdr.program_headers(e, bytes).map_err(|e| e.to_string())?;
-        // ElfHeader.findImageBase (ElfHeader.java:1515-1539): the lowest PT_LOAD of the first 20
-        let min_load =
-            segs.iter().take(20).filter(|p| p.p_type(e) == elf::PT_LOAD).map(|p| p.p_vaddr(e)).min().unwrap_or(0);
-        let adj = if min_load == 0 && kind == elf::ET_DYN { 0x10_0000 } else { 0 };
-        let addr32 = |a: u64| {
-            a.checked_add(adj)
-                .and_then(|a| u32::try_from(a).ok())
-                .ok_or(format!("address {a:#x} + {adj:#x} is past 32 bits"))
-        };
-        let mut img = Image { elf64: true, aarch64, elf_adjust: adj as u32, ..Image::default() };
-        let sections = hdr.sections(e, bytes).map_err(|e| e.to_string())?;
-        for s in sections.iter() {
-            let flags = s.sh_flags(e);
-            let name = String::from_utf8_lossy(sections.section_name(e, s).unwrap_or_default()).into_owned();
-            // a section without SHF_ALLOC (`.comment`, `.debug_*`) is no part of the image: Java puts
-            // it in the OTHER space, not in ram (ElfProgramBuilder.java:2948-2957), and the
-            // reference skips it as well (`notInImage`, tools/decomp-ref.patch)
-            if flags & u64::from(elf::SHF_ALLOC) == 0 || s.sh_size(e) == 0 || name == ".tbss" {
-                continue;
-            }
-            let nobits = s.sh_type(e) == elf::SHT_NOBITS;
-            // the whole section must lie below 4 GiB (`Analysis` keeps u32 addresses), checked
-            // before a `.bss` is allocated
-            let addr = addr32(s.sh_addr(e))?;
-            if u64::from(addr) + s.sh_size(e) > 1 << 32 {
-                return Err(format!("section {name} at {addr:#x}, {:#x} bytes, ends past 32 bits", s.sh_size(e)));
-            }
-            let size = s.sh_size(e) as usize;
-            let data = if nobits { vec![0; size] } else { s.data(e, bytes).map_err(|e| e.to_string())?.to_vec() };
-            img.sections.push(Section {
-                exec: flags & u64::from(elf::SHF_EXECINSTR) != 0,
-                readonly: flags & u64::from(elf::SHF_WRITE) == 0 || name.starts_with(".got"),
-                zero_tail: if nobits { size as u32 } else { 0 },
-                addr,
-                data,
-                name,
-            });
-        }
-        let exec_at = |img: &Image, a: u32| img.block_of(a).is_some_and(|s| s.exec);
-        // the symbol tables, .symtab first as the section order has it
-        let mut undefined = HashMap::new(); // (table, index) -> name, for the relocations
-        let mut defined = HashMap::new(); // (table, index) -> address
-        let mut made = HashSet::new(); // the entries of `elf_funcs`
-
-        // Java's EXTERNAL block (ElfProgramBuilder.getNextExternalBlockEntryAddress,
-        // ElfProgramBuilder.java:1511-1540): allocateLinkageBlock (1401-1498) with alignment
-        // 0x1000 (ElfLoadAdapter.getLinkageBlockAlignment) takes the last free range of at least
-        // 0x20000 bytes (getPreferredExternalBlockSize), the one past the highest block
-        let ext_base = img.sections.iter().map(|s| u64::from(s.addr) + s.data.len() as u64).max().unwrap_or(0);
-        let mut next_ext = ext_base.next_multiple_of(0x1000);
-        let mut ext_of = HashMap::new(); // (table, index) -> EXTERNAL entry, for the relocations
-        let mut ext_by_name: HashMap<String, usize> = HashMap::new();
-        for (ti, table) in sections.iter().enumerate() {
-            if !matches!(table.sh_type(e), elf::SHT_SYMTAB | elf::SHT_DYNSYM) {
-                continue;
-            }
-            let Some(syms) = table.symbols(e, bytes, &sections, object::SectionIndex(ti)).map_err(|e| e.to_string())?
-            else {
-                continue;
-            };
-            for (i, s) in syms.iter().enumerate() {
-                let name = String::from_utf8_lossy(s.name(e, syms.strings()).unwrap_or_default()).into_owned();
-                if s.st_shndx(e) == elf::SHN_UNDEF {
-                    // ElfProgramBuilder.processSymbols (1685-1713) with calculateSymbolAddress
-                    // (1731-1900): NO_ADDRESS for an undefined symbol but the first, a TLS or
-                    // a file one; not the GOT symbol nor a blank name
-                    let external = i != 0
-                        && !matches!(s.st_type(), elf::STT_TLS | elf::STT_FILE)
-                        && !name.trim().is_empty()
-                        && name != "_GLOBAL_OFFSET_TABLE_"
-                        && (s.st_bind() != elf::STB_LOCAL || s.st_value(e) == 0 || s.st_value(e) == 1);
-                    if external {
-                        // a versioned name of an entry made before is its comment (processVersionedExternal);
-                        // a name made before is that entry (processDuplicateExternal)
-                        let real = name.find("@@").filter(|&i| i > 0).or(name.find('@')).map(|i| &name[..i]);
-                        if let Some(&x) = real.and_then(|r| ext_by_name.get(r)) {
-                            img.externals[x].versions.push(name.clone());
-                            ext_of.insert((ti, i), x);
-                        } else if let Some(&x) = ext_by_name.get(&name) {
-                            ext_of.insert((ti, i), x);
-                        } else {
-                            // allocateExternalSymbol (1945-1960): a sized object its size aligned
-                            // to 8 (getDefaultAlignment of a 64-bit file), anything else 8 bytes
-                            let size = s.st_size(e);
-                            let size = if s.st_type() == elf::STT_OBJECT && size > 0 && size < i32::MAX as u64 {
-                                size.next_multiple_of(8)
-                            } else {
-                                8
-                            };
-                            let addr = u32::try_from(next_ext)
-                                .ok()
-                                .filter(|a| u64::from(*a) + size <= 1 << 32)
-                                .ok_or(format!("EXTERNAL block entry {name} at {next_ext:#x} is past 32 bits"))?;
-                            next_ext += size;
-                            ext_by_name.insert(name.clone(), img.externals.len());
-                            ext_of.insert((ti, i), img.externals.len());
-                            img.externals.push(External {
-                                addr,
-                                name: name.clone(),
-                                func: s.st_type() == elf::STT_FUNC,
-                                versions: Vec::new(),
-                            });
-                        }
-                    }
-                    undefined.insert((ti, i), name);
-                    continue;
-                }
-                if s.st_shndx(e) < elf::SHN_LORESERVE {
-                    defined.insert((ti, i), s.st_value(e) + adj);
-                    if !name.is_empty() && !matches!(s.st_type(), elf::STT_SECTION | elf::STT_FILE) {
-                        if let Ok(a) = addr32(s.st_value(e)) {
-                            img.elf_named.insert(a);
-                            img.elf_symbols.push((a, name.clone()));
-                        }
-                    }
-                }
-                if s.st_type() != elf::STT_FUNC
-                    || name.is_empty()
-                    || is_cold(&name)
-                    || s.st_shndx(e) >= elf::SHN_LORESERVE
-                {
-                    continue;
-                }
-                let a = addr32(s.st_value(e))?;
-                if made.insert(a) {
-                    img.elf_funcs.push((a, name.clone()));
-                }
-                if matches!(s.st_bind(), elf::STB_GLOBAL | elf::STB_WEAK) {
-                    img.exports.push((a, name));
-                }
-            }
-        }
-        if let (Some(first), Some(last)) = (img.externals.first(), u32::try_from(next_ext - 1).ok()) {
-            img.external_block = Some((first.addr, last));
-        }
-        img.entry = (hdr.e_entry(e) != 0).then(|| addr32(hdr.e_entry(e))).transpose()?;
-        // the dynamic relocations (X86_64_ElfRelocationHandler): GOT slots bound to undefined
-        // symbols by JUMP_SLOT and GLOB_DAT are imports, and hold Java's EXTERNAL-block entry
-        // plus the addend (X86_64_ElfRelocationHandler.java:168-171), an address in no block of
-        // this image; to a defined symbol they and R_X86_64_64 write its address plus the addend; RELATIVE,
-        // RELATIVE64 and IRELATIVE write the image base adjustment plus the addend, a prelinked
-        // RELATIVE plus the word in place (X86_64_ElfRelocationHandler.java:76-93; RELR, the
-        // packed form, the word in place). Others are counted, not applied (COPY, which Java
-        // does not apply either, among them), and so are those at no 8 bytes of a section.
-        // ElfHeader.isPreLinked (ElfHeader.java:1582-1626): "PRE" at the file's end, or DT_GNU_PRELINKED
-        let prelinked = bytes.len() >= 8 && String::from_utf8_lossy(&bytes[bytes.len() - 4..]).trim() == "PRE"
-            || sections.iter().filter(|s| s.sh_type(e) == elf::SHT_DYNAMIC).any(|d| {
-                d.data_as_array::<elf::Dyn64<LE>, _>(e, bytes)
-                    .is_ok_and(|ds| ds.iter().any(|x| x.d_tag(e) == u64::from(elf::DT_GNU_PRELINKED)))
-            });
-        let mut other = 0;
-        let put = |img: &mut Image, at: u32, f: &dyn Fn(u64) -> u64| {
-            let sec = img.sections.iter_mut().find(|s| at >= s.addr && (at - s.addr) as usize + 8 <= s.data.len());
-            sec.map(|sec| {
-                let o = (at - sec.addr) as usize;
-                let old = u64::from_le_bytes(sec.data[o..o + 8].try_into().unwrap());
-                sec.data[o..o + 8].copy_from_slice(&f(old).to_le_bytes());
-            })
-            .is_some()
-        };
-        for s in sections.iter() {
-            if s.sh_flags(e) & u64::from(elf::SHF_ALLOC) == 0 {
-                continue;
-            }
-            if s.sh_type(e) == elf::SHT_RELR {
-                let words: &[object::U64<LE>] = s.data_as_array(e, bytes).map_err(|e| e.to_string())?;
-                let mut next = 0u64;
-                for w in words.iter().map(|w| w.get(e)) {
-                    let at = if w & 1 == 0 {
-                        vec![w]
-                    } else {
-                        (1..64).filter(|b| w >> b & 1 != 0).map(|b| next + 8 * (b - 1)).collect()
-                    };
-                    for &a in &at {
-                        if !put(&mut img, addr32(a)?, &|v| v.wrapping_add(adj)) {
-                            other += 1;
-                        }
-                    }
-                    next = if w & 1 == 0 { w + 8 } else { next + 63 * 8 };
-                }
-                continue;
-            }
-            if s.sh_type(e) != elf::SHT_RELA {
-                continue;
-            }
-            let link = s.sh_link(e) as usize;
-            let relas: &[elf::Rela64<LE>] = s.data_as_array(e, bytes).map_err(|e| e.to_string())?;
-            for r in relas {
-                let (at, sym) = (addr32(r.r_offset(e))?, r.r_sym(e, false) as usize);
-                let addend = r.r_addend(e);
-                // AArch64 (AARCH64_ElfRelocationHandler.java:80-86, 103-113, 389-413): RELATIVE
-                // writes the image base adjustment plus the addend, ABS64 and GLOB_DAT the
-                // symbol's value plus the addend, JUMP_SLOT the symbol's value: x86-64's rules
-                // for its types of the same names.
-                // lean: JUMP_SLOT adds the addend here (Java does not; a linker writes 0), and
-                // every other type is counted as not applied. Upgrade: the handler's own cases
-                let kind = match (aarch64, r.r_type(e, false)) {
-                    (false, t) => t,
-                    (true, elf::R_AARCH64_JUMP_SLOT) => elf::R_X86_64_JUMP_SLOT,
-                    (true, elf::R_AARCH64_GLOB_DAT) => elf::R_X86_64_GLOB_DAT,
-                    (true, elf::R_AARCH64_ABS64) => elf::R_X86_64_64,
-                    (true, elf::R_AARCH64_RELATIVE) => elf::R_X86_64_RELATIVE,
-                    (true, _) => elf::R_X86_64_NONE,
-                };
-                let applied = match kind {
-                    elf::R_X86_64_JUMP_SLOT | elf::R_X86_64_GLOB_DAT | elf::R_X86_64_64 => {
-                        if let Some(&v) = defined.get(&(link, sym)) {
-                            put(&mut img, at, &|_| v.wrapping_add(addend as u64))
-                        } else if let Some(name) = undefined.get(&(link, sym)).filter(|n| !n.is_empty()) {
-                            // the EXTERNAL entry plus the addend (X86_64_ElfRelocationHandler.java:119-121,
-                            // 168-171); no entry: Java leaves the word as the file has it and marks
-                            // the relocation unhandled (AbstractElfRelocationHandler.java:160-183)
-                            let ext = ext_of.get(&(link, sym));
-                            let v = ext.map(|x| u64::from(img.externals[*x].addr).wrapping_add(addend as u64));
-                            if kind != elf::R_X86_64_64 {
-                                img.imports.insert(at, ("<EXTERNAL>".to_string(), name.clone()));
-                                if let Some(v) = v {
-                                    let v32 = u32::try_from(v)
-                                        .map_err(|_| format!("GOT slot {at:#x}: {v:#x} is past 32 bits"))?;
-                                    img.got_external.insert(at, v32);
-                                }
-                            }
-                            v.is_some_and(|v| put(&mut img, at, &|_| v))
-                        } else {
-                            false
-                        }
-                    }
-                    elf::R_X86_64_RELATIVE | elf::R_X86_64_RELATIVE64 if prelinked && !aarch64 => {
-                        put(&mut img, at, &|v| v.wrapping_add(adj))
-                    }
-                    elf::R_X86_64_RELATIVE | elf::R_X86_64_RELATIVE64 | elf::R_X86_64_IRELATIVE => {
-                        put(&mut img, at, &|_| (adj as i64).wrapping_add(addend) as u64)
-                    }
-                    _ => false,
-                };
-                if !applied {
-                    other += 1;
-                }
-            }
-        }
-        img.unapplied_relocs = other;
-        let mut entries = Vec::new();
-        if hdr.e_entry(e) != 0 && matches!(kind, elf::ET_EXEC | elf::ET_DYN) {
-            entries.push((addr32(hdr.e_entry(e))?, "entry".to_string()));
-            if matches!(hdr.e_ident().os_abi, elf::ELFOSABI_NONE | elf::ELFOSABI_LINUX) {
-                img.elf_process_entry = Some(addr32(hdr.e_entry(e))?);
-            }
-        }
-        // the dynamic table: DT_INIT, DT_FINI and the arrays (createDynamicEntryPoints)
-        let dynamic = sections.iter().find(|s| s.sh_type(e) == elf::SHT_DYNAMIC);
-        if let Some(d) = dynamic {
-            let dyns: &[elf::Dyn64<LE>] = d.data_as_array(e, bytes).map_err(|e| e.to_string())?;
-            let val = |tag: u32| dyns.iter().find(|x| x.d_tag(e) == u64::from(tag)).map(|x| x.d_val(e));
-            for (tag, name) in [(elf::DT_INIT, "_DT_INIT"), (elf::DT_FINI, "_DT_FINI")] {
-                if let Some(v) = val(tag) {
-                    entries.push((addr32(v)?, name.to_string()));
-                }
-            }
-            for (at, size, base) in [
-                (elf::DT_INIT_ARRAY, elf::DT_INIT_ARRAYSZ, "_INIT_"),
-                (elf::DT_PREINIT_ARRAY, elf::DT_PREINIT_ARRAYSZ, "_PREINIT_"),
-                (elf::DT_FINI_ARRAY, elf::DT_FINI_ARRAYSZ, "_FINI_"),
-            ] {
-                let (Some(at), Some(size)) = (val(at), val(size)) else { continue };
-                for i in 0..size / 8 {
-                    match img.read_ptr(addr32(at + 8 * i)?) {
-                        Some(0) => {}
-                        // relocated above where the array has RELATIVE relocations
-                        Some(f) => entries.push((f, format!("{base}{i}"))),
-                        None => break,
-                    }
-                }
-            }
-        }
-        for (a, name) in entries {
-            if !exec_at(&img, a) {
-                continue;
-            }
-            if made.insert(a) {
-                img.elf_funcs.push((a, name.clone()));
-            }
-            if img.exports.iter().all(|x| x.0 != a) {
-                img.exports.push((a, name));
-            }
-        }
-        Ok(img)
-    }
-
     /// A PSP PRX as `psp::load` lays it out at `psp::DEFAULT_BASE`, its relocations applied: the
     /// loaded sections as blocks, the ELF entry point as the entry. The module's tables
     /// (`psp::Module`) give the exports (each exported function, `module_start` among them, an
@@ -541,7 +221,8 @@ impl Image {
                 }
             })
             .collect();
-        let mut img = Image { sections, entry: Some(prx.entry), mips: true, ..Image::default() };
+        let lang = crate::lang::for_prx().ok_or("no language of the processor registry takes a PSP PRX")?;
+        let mut img = Image { sections, entry: Some(prx.entry), lang, format: Format::Prx, ..Image::default() };
         match &prx.module {
             Ok(m) => {
                 for s in m.exports.iter().filter(|s| !s.var) {
@@ -557,287 +238,25 @@ impl Image {
         Ok(img)
     }
 
-    /// ARM: make `sl` keep the context by address (`Sleigh::use_program_context`) and store the
-    /// loader's TMode marks in it. `Analysis::run` needs it done for an ARM image; nothing
-    /// for any other.
-    pub fn arm_context(&self, sl: &mut Sleigh) -> Result<(), String> {
-        if !self.arm {
+    /// Where the language keeps the context by address (`lang::Language::context_by_address`:
+    /// ARM's TMode), make `sl` do so (`Sleigh::use_program_context`) and store the loader's
+    /// marks in it. `Analysis::run` needs it done for such an image; nothing for any other.
+    pub fn program_context(&self, sl: &mut Sleigh) -> Result<(), String> {
+        if !self.lang.context_by_address {
             return Ok(());
         }
         sl.use_program_context();
-        self.arm_tmode.iter().try_for_each(|&(a, thumb)| sl.set_context_at(a.into(), "TMode", thumb.into()))
+        self.context_marks.iter().try_for_each(|&(a, name, v)| sl.set_context_at(a.into(), name, v))
     }
 
-    /// A little-endian ARM ELF32 (ARM:LE:32:v8), loaded as `elf` loads an x86-64 file
-    /// (ElfProgramBuilder for both), with 4-byte words, `SHT_REL` relocations and
-    /// ARM_ElfExtension's Thumb marks.
-    /// lean: a second loader beside `elf`, which is written on the 64-bit structures; the parts
-    /// they share (blocks, symbols, EXTERNAL entries, entry points) are repeated here, RELR and
-    /// the prelink case are left out. Upgrade: `elf` generic over the ELF class.
-    pub fn from_elf_arm(bytes: &[u8]) -> Result<Image, String> {
-        use object::elf;
-        use object::read::elf::{Dyn, FileHeader, ProgramHeader, Rel, SectionHeader, Sym};
-        use object::LittleEndian as LE;
-        let e = LE;
-        let hdr = elf::FileHeader32::<LE>::parse(bytes).map_err(|e| e.to_string())?;
-        if hdr.e_machine(e) != elf::EM_ARM || hdr.e_ident().data != elf::ELFDATA2LSB {
-            return Err(format!("ELF machine {} is not little-endian ARM", hdr.e_machine(e)));
-        }
-        let kind = hdr.e_type(e);
-        if kind == elf::ET_REL {
-            return Err("ELF relocatable object (ET_REL) is not ported: Java packs its sections".into());
-        }
-        let segs = hdr.program_headers(e, bytes).map_err(|e| e.to_string())?;
-        let min_load =
-            segs.iter().take(20).filter(|p| p.p_type(e) == elf::PT_LOAD).map(|p| p.p_vaddr(e)).min().unwrap_or(0);
-        // ElfLoadAdapter.getDefaultImageBase: a 32-bit PIE linked at 0 goes to 0x10000
-        let adj: u32 = if min_load == 0 && kind == elf::ET_DYN { 0x1_0000 } else { 0 };
-        let addr32 = |a: u32| a.checked_add(adj).ok_or(format!("address {a:#x} + {adj:#x} is past 32 bits"));
-        let mut img = Image { elf64: true, arm: true, elf_adjust: adj, ..Image::default() };
-        let sections = hdr.sections(e, bytes).map_err(|e| e.to_string())?;
-        for s in sections.iter() {
-            let flags = s.sh_flags(e);
-            let name = String::from_utf8_lossy(sections.section_name(e, s).unwrap_or_default()).into_owned();
-            if flags & elf::SHF_ALLOC == 0 || s.sh_size(e) == 0 || name == ".tbss" {
-                continue;
-            }
-            let nobits = s.sh_type(e) == elf::SHT_NOBITS;
-            let addr = addr32(s.sh_addr(e))?;
-            if u64::from(addr) + u64::from(s.sh_size(e)) > 1 << 32 {
-                return Err(format!("section {name} at {addr:#x}, {:#x} bytes, ends past 32 bits", s.sh_size(e)));
-            }
-            let size = s.sh_size(e) as usize;
-            let data = if nobits { vec![0; size] } else { s.data(e, bytes).map_err(|e| e.to_string())?.to_vec() };
-            img.sections.push(Section {
-                exec: flags & elf::SHF_EXECINSTR != 0,
-                readonly: flags & elf::SHF_WRITE == 0 || name.starts_with(".got"),
-                zero_tail: if nobits { size as u32 } else { 0 },
-                addr,
-                data,
-                name,
-            });
-        }
-        let exec_at = |img: &Image, a: u32| img.block_of(a).is_some_and(|s| s.exec);
-        let mut undefined = HashMap::new(); // (table, index) -> name, for the relocations
-        let mut defined = HashMap::new(); // (table, index) -> (address, a Thumb function)
-        let mut made = HashSet::new(); // the entries of `elf_funcs`
-                                       // the EXTERNAL block, as in `elf`; an entry is 4 bytes, a sized object its size aligned
-                                       // to 4 (ElfLoadAdapter.getDefaultAlignment of a 32-bit file)
-        let ext_base = img.sections.iter().map(|s| u64::from(s.addr) + s.data.len() as u64).max().unwrap_or(0);
-        let mut next_ext = ext_base.next_multiple_of(0x1000);
-        let mut ext_of = HashMap::new();
-        let mut ext_by_name: HashMap<String, usize> = HashMap::new();
-        for (ti, table) in sections.iter().enumerate() {
-            if !matches!(table.sh_type(e), elf::SHT_SYMTAB | elf::SHT_DYNSYM) {
-                continue;
-            }
-            let Some(syms) = table.symbols(e, bytes, &sections, object::SectionIndex(ti)).map_err(|e| e.to_string())?
-            else {
-                continue;
-            };
-            for (i, s) in syms.iter().enumerate() {
-                let name = String::from_utf8_lossy(s.name(e, syms.strings()).unwrap_or_default()).into_owned();
-                if s.st_shndx(e) == elf::SHN_UNDEF {
-                    let external = i != 0
-                        && !matches!(s.st_type(), elf::STT_TLS | elf::STT_FILE)
-                        && !name.trim().is_empty()
-                        && name != "_GLOBAL_OFFSET_TABLE_"
-                        && (s.st_bind() != elf::STB_LOCAL || s.st_value(e) == 0 || s.st_value(e) == 1);
-                    if external {
-                        let real = name.find("@@").filter(|&i| i > 0).or(name.find('@')).map(|i| &name[..i]);
-                        if let Some(&x) = real.and_then(|r| ext_by_name.get(r)) {
-                            img.externals[x].versions.push(name.clone());
-                            ext_of.insert((ti, i), x);
-                        } else if let Some(&x) = ext_by_name.get(&name) {
-                            ext_of.insert((ti, i), x);
-                        } else {
-                            let size = u64::from(s.st_size(e));
-                            let size = if s.st_type() == elf::STT_OBJECT && size > 0 && size < i32::MAX as u64 {
-                                size.next_multiple_of(4)
-                            } else {
-                                4
-                            };
-                            let addr = u32::try_from(next_ext)
-                                .ok()
-                                .filter(|a| u64::from(*a) + size <= 1 << 32)
-                                .ok_or(format!("EXTERNAL block entry {name} at {next_ext:#x} is past 32 bits"))?;
-                            next_ext += size;
-                            ext_by_name.insert(name.clone(), img.externals.len());
-                            ext_of.insert((ti, i), img.externals.len());
-                            img.externals.push(External {
-                                addr,
-                                name: name.clone(),
-                                func: s.st_type() == elf::STT_FUNC,
-                                versions: Vec::new(),
-                            });
-                        }
-                    }
-                    undefined.insert((ti, i), name);
-                    continue;
-                }
-                // ARM_ElfExtension.evaluateElfSymbol (ARM_ElfExtension.java): `$t` and `$a` store
-                // TMode and are no symbols, as `$d` and `$b`; a function symbol with the low
-                // bit set is Thumb code at the address without it
-                let mapping = |c: &str| name == c || name.starts_with(&format!("{c}."));
-                if mapping("$t") || mapping("$a") {
-                    img.arm_tmode.push((addr32(s.st_value(e))?, mapping("$t")));
-                }
-                if ["$t", "$a", "$d", "$b"].iter().any(|c| mapping(c)) {
-                    continue;
-                }
-                let thumb = s.st_type() == elf::STT_FUNC && s.st_value(e) & 1 != 0;
-                let value = s.st_value(e) & !u32::from(thumb);
-                if thumb {
-                    img.arm_tmode.push((addr32(value)?, true));
-                }
-                if s.st_shndx(e) < elf::SHN_LORESERVE {
-                    defined.insert((ti, i), (value.wrapping_add(adj), thumb));
-                    if !name.is_empty() && !matches!(s.st_type(), elf::STT_SECTION | elf::STT_FILE) {
-                        if let Ok(a) = addr32(value) {
-                            img.elf_named.insert(a);
-                            img.elf_symbols.push((a, name.clone()));
-                        }
-                    }
-                }
-                if s.st_type() != elf::STT_FUNC
-                    || name.is_empty()
-                    || is_cold(&name)
-                    || s.st_shndx(e) >= elf::SHN_LORESERVE
-                {
-                    continue;
-                }
-                let a = addr32(value)?;
-                if made.insert(a) {
-                    img.elf_funcs.push((a, name.clone()));
-                }
-                if matches!(s.st_bind(), elf::STB_GLOBAL | elf::STB_WEAK) {
-                    img.exports.push((a, name));
-                }
-            }
-        }
-        if let (Some(first), Some(last)) = (img.externals.first(), u32::try_from(next_ext - 1).ok()) {
-            img.external_block = Some((first.addr, last));
-        }
-        // the dynamic relocations (ARM_ElfRelocationHandler.java): `SHT_REL`, so the addend is
-        // the word in place. RELATIVE (:76-83) adds the image base adjustment; ABS32 (:119-127)
-        // and GLOB_DAT (:272-282) write the symbol plus the addend, with the low bit for a Thumb
-        // function; JUMP_SLOT (:285-297) writes the symbol, the EXTERNAL entry of an undefined
-        // one. Others are counted, not applied, and so is each RELA or RELR section.
-        let mut other = 0;
-        let put = |img: &mut Image, at: u32, v: u32| {
-            let sec = img.sections.iter_mut().find(|s| at >= s.addr && (at - s.addr) as usize + 4 <= s.data.len());
-            sec.map(|sec| {
-                let o = (at - sec.addr) as usize;
-                sec.data[o..o + 4].copy_from_slice(&v.to_le_bytes());
-            })
-            .is_some()
-        };
-        for s in sections.iter() {
-            if s.sh_flags(e) & elf::SHF_ALLOC == 0 {
-                continue;
-            }
-            if matches!(s.sh_type(e), elf::SHT_RELA | elf::SHT_RELR) {
-                other += 1;
-            }
-            if s.sh_type(e) != elf::SHT_REL {
-                continue;
-            }
-            let link = s.sh_link(e) as usize;
-            let rels: &[elf::Rel32<LE>] = s.data_as_array(e, bytes).map_err(|e| e.to_string())?;
-            for r in rels {
-                let (at, sym, kind) = (addr32(r.r_offset(e))?, r.r_sym(e) as usize, r.r_type(e));
-                let old = img.read_u32(at).unwrap_or(0);
-                let slot = kind == elf::R_ARM_JUMP_SLOT;
-                let addend = if slot { 0 } else { old };
-                let applied = match kind {
-                    elf::R_ARM_RELATIVE => put(&mut img, at, old.wrapping_add(adj)),
-                    elf::R_ARM_JUMP_SLOT | elf::R_ARM_GLOB_DAT | elf::R_ARM_ABS32 => {
-                        if let Some(&(v, thumb)) = defined.get(&(link, sym)) {
-                            put(&mut img, at, v.wrapping_add(addend) | u32::from(thumb && !slot))
-                        } else if let Some(name) = undefined.get(&(link, sym)).filter(|n| !n.is_empty()) {
-                            let v = ext_of.get(&(link, sym)).map(|x| img.externals[*x].addr.wrapping_add(addend));
-                            if kind != elf::R_ARM_ABS32 {
-                                img.imports.insert(at, ("<EXTERNAL>".to_string(), name.clone()));
-                                if let Some(v) = v {
-                                    img.got_external.insert(at, v);
-                                }
-                            }
-                            v.is_some_and(|v| put(&mut img, at, v))
-                        } else {
-                            false
-                        }
-                    }
-                    _ => false,
-                };
-                if !applied {
-                    other += 1;
-                }
-            }
-        }
-        img.unapplied_relocs = other;
-        // ARM_ElfExtension.creatingFunction: an entry with the low bit set is Thumb code at the
-        // address without it, and so is one at 2 past a multiple of 4
-        let code_addr = |img: &mut Image, v: u32| {
-            let a = v & !1;
-            if v & 1 != 0 || a % 4 == 2 {
-                img.arm_tmode.push((a, true));
-            }
-            a
-        };
-        let mut entries = Vec::new();
-        if hdr.e_entry(e) != 0 && matches!(kind, elf::ET_EXEC | elf::ET_DYN) {
-            let a = code_addr(&mut img, addr32(hdr.e_entry(e))?);
-            img.entry = Some(a);
-            entries.push((a, "entry".to_string()));
-            if matches!(hdr.e_ident().os_abi, elf::ELFOSABI_NONE | elf::ELFOSABI_LINUX) {
-                img.elf_process_entry = Some(a);
-            }
-        }
-        if let Some(d) = sections.iter().find(|s| s.sh_type(e) == elf::SHT_DYNAMIC) {
-            let dyns: &[elf::Dyn32<LE>] = d.data_as_array(e, bytes).map_err(|e| e.to_string())?;
-            let val = |tag: u32| dyns.iter().find(|x| x.d_tag(e) == tag).map(|x| x.d_val(e));
-            for (tag, name) in [(elf::DT_INIT, "_DT_INIT"), (elf::DT_FINI, "_DT_FINI")] {
-                if let Some(v) = val(tag) {
-                    entries.push((code_addr(&mut img, addr32(v)?), name.to_string()));
-                }
-            }
-            for (at, size, base) in [
-                (elf::DT_INIT_ARRAY, elf::DT_INIT_ARRAYSZ, "_INIT_"),
-                (elf::DT_PREINIT_ARRAY, elf::DT_PREINIT_ARRAYSZ, "_PREINIT_"),
-                (elf::DT_FINI_ARRAY, elf::DT_FINI_ARRAYSZ, "_FINI_"),
-            ] {
-                let (Some(at), Some(size)) = (val(at), val(size)) else { continue };
-                for i in 0..size / 4 {
-                    match img.read_u32(addr32(at + 4 * i)?) {
-                        Some(0) => {}
-                        Some(f) => entries.push((code_addr(&mut img, f), format!("{base}{i}"))),
-                        None => break,
-                    }
-                }
-            }
-        }
-        for (a, name) in entries {
-            if !exec_at(&img, a) {
-                continue;
-            }
-            if made.insert(a) {
-                img.elf_funcs.push((a, name.clone()));
-            }
-            if img.exports.iter().all(|x| x.0 != a) {
-                img.exports.push((a, name));
-            }
-        }
-        Ok(img)
-    }
-
-    /// A pointer of the image: 4 bytes, or 8 for an ELF64 image (None past 32 bits).
+    /// A pointer of the image: 4 bytes, or 8 for a 64-bit language (None past 32 bits).
     pub fn read_ptr(&self, a: u32) -> Option<u32> {
-        if !self.elf64 || self.arm {
+        if self.lang.ptr_size == 4 {
             return self.read_u32(a);
         }
         let s = self.block_of(a)?;
         let o = (a - s.addr) as usize;
-        ptr_value(s.data.get(o..o + 8)?)
+        ptr_value(s.data.get(o..o + 8)?, self.lang.big_endian)
     }
 
     /// The value the walk loads from the image at `a`: a pointer, and None for a zero, as
@@ -848,11 +267,12 @@ impl Image {
 
     /// The pointer size in bytes.
     pub fn ptr_size(&self) -> u32 {
-        if self.elf64 && !self.arm {
-            8
-        } else {
-            4
-        }
+        self.lang.ptr_size
+    }
+
+    /// An ELF image (`from_elf`).
+    pub fn is_elf(&self) -> bool {
+        self.format == Format::Elf
     }
 
     pub fn c_string(&self, a: u32) -> String {
@@ -873,7 +293,7 @@ impl Image {
         let s = self.block_of(a)?;
         let o = (a - s.addr) as usize;
         let b = s.data.get(o..o + 4)?.try_into().ok()?;
-        Some(if self.ppc { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) })
+        Some(if self.lang.big_endian { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) })
     }
 }
 
@@ -1109,11 +529,11 @@ pub const X86_64_GCC_CSPEC: &str = include_str!("../../../Ghidra/Processors/x86/
 
 /// The compiler spec of AARCH64:LE:64:v8A (`default` in AARCH64.ldefs), read as data at build time
 /// The compiler spec of ARM:LE:32:v8 (`default` in ARM.ldefs), read as data at build time
-const ARM_CSPEC: &str = include_str!("../../../Ghidra/Processors/ARM/data/languages/ARM.cspec");
-const AARCH64_CSPEC: &str = include_str!("../../../Ghidra/Processors/AARCH64/data/languages/AARCH64.cspec");
+pub(crate) const ARM_CSPEC: &str = include_str!("../../../Ghidra/Processors/ARM/data/languages/ARM.cspec");
+pub(crate) const AARCH64_CSPEC: &str = include_str!("../../../Ghidra/Processors/AARCH64/data/languages/AARCH64.cspec");
 
 /// The compiler spec of PowerPC:BE:32:default (`default` in ppc.ldefs), read as data at build time
-const PPC32_CSPEC: &str = include_str!("../../../Ghidra/Processors/PowerPC/data/languages/ppc_32.cspec");
+pub(crate) const PPC32_CSPEC: &str = include_str!("../../../Ghidra/Processors/PowerPC/data/languages/ppc_32.cspec");
 
 const KNOWN_NORETURN: [&str; 9] = [
     "ExitProcess",
@@ -1228,7 +648,7 @@ const START_LABELS: [(&str, &str, bool); 7] = [
 // and the `noreturn` of `__break` does not reach the flow of its callers.
 // Upgrade: the labelled patterns in `start_hits_x86`, their labels and `noreturn` in `Analysis`.
 pub(crate) fn start_label(img: &Image, a: u32) -> Option<(&'static str, bool)> {
-    if img.elf64 || img.mips || img.aarch64 || img.ppc {
+    if !matches!(img.lang.start_search, StartSearch::X86Win) {
         return None;
     }
     let s = img.block_of(a).filter(|s| s.exec)?;
@@ -1270,10 +690,12 @@ const GCC64_PATTERNS: &str = include_str!("../../../Ghidra/Processors/x86/data/p
 
 /// The function start patterns of ghidra-allegrex (`rust/processors/Allegrex/NOTICE`), read as
 /// data at build time
-const ALLEGREX_PATTERNS: &str = include_str!("../../processors/Allegrex/data/patterns/Allegrex_patterns.xml");
+pub(crate) const ALLEGREX_PATTERNS: &str =
+    include_str!("../../processors/Allegrex/data/patterns/Allegrex_patterns.xml");
 
 /// The function start patterns of PowerPC:BE:*:* (patternconstraints.xml), read as data at build time
-const PPC_BE_PATTERNS: &str = include_str!("../../../Ghidra/Processors/PowerPC/data/patterns/PPC_BE_patterns.xml");
+pub(crate) const PPC_BE_PATTERNS: &str =
+    include_str!("../../../Ghidra/Processors/PowerPC/data/patterns/PPC_BE_patterns.xml");
 
 /// What a pattern of a Function Start Search file does where it matches (FunctionStartAnalyzer's
 /// match actions): `<funcstart/>`, `<funcstart after="defined" .../>`, `<codeboundary/>`,
@@ -1309,7 +731,8 @@ struct StartActs {
 
 /// AARCH64_LE_patterns.xml, the pattern file of AARCH64:*:64:* (patternconstraints.xml), read as
 /// data at build time
-const AARCH64_PATTERNS: &str = include_str!("../../../Ghidra/Processors/AARCH64/data/patterns/AARCH64_LE_patterns.xml");
+pub(crate) const AARCH64_PATTERNS: &str =
+    include_str!("../../../Ghidra/Processors/AARCH64/data/patterns/AARCH64_LE_patterns.xml");
 
 /// aarch64-pltThunks.xml, the patterns of AARCH64PltThunkAnalyzer, read as data at build time
 const AARCH64_PLT_PATTERNS: &str = include_str!("../../../Ghidra/Processors/AARCH64/data/aarch64-pltThunks.xml");
@@ -1526,46 +949,58 @@ impl Analysis {
         let (rs, list) = sl.registers();
         an.fpu_ip = list.iter().find(|r| r.0 == "FPUInstructionPointer").map(|r| (rs, r.1));
         an.reg_space = rs;
-        if img.elf64 || img.ppc {
-            // the fold of x86-64: 8-byte registers, RSP, and the `<killedbycall>` registers of
-            // x86-64-gcc.cspec's default prototype (x86win.cspec's EAX, ECX, EDX for the PE)
-            let reg = |n: &str| list.iter().find(|r| r.0 == n).map(|r| r.1).ok_or(format!("no register {n}"));
-            // ARM: the same fold with 4-byte registers, `sp` and ARM.cspec's default prototype
-            an.width = if img.ppc || img.arm { 4 } else { 8 };
-            // AArch64: the same fold with `sp` and the `<killedbycall>` registers of
-            // AARCH64.cspec's default prototype (`__cdecl`: extrapop 0, stackshift 0)
-            // PowerPC: the same fold with 4-byte registers, `r1` and the `<killedbycall>`
-            // registers of ppc_32.cspec's default prototype (`__stdcall`: extrapop 0, stackshift 0)
-            let (cspec, name, sp) = match (img.aarch64, img.ppc) {
-                _ if img.arm => (ARM_CSPEC, "ARM.cspec", "sp"),
-                (true, _) => (AARCH64_CSPEC, "AARCH64.cspec", "sp"),
-                (_, true) => (PPC32_CSPEC, "ppc_32.cspec", "r1"),
-                _ => (X86_64_GCC_CSPEC, "x86-64-gcc.cspec", "RSP"),
-            };
-            an.sp = reg(sp)?;
-            let root = crate::xml::parse(cspec).map_err(|e| format!("{name}: {e}"))?;
-            let proto = root
-                .kid("default_proto")
-                .and_then(|d| d.kid("prototype"))
-                .ok_or(format!("{name}: no default prototype"))?;
-            let killed =
-                proto.kid("killedbycall").map(|k| k.kids_named("register").collect::<Vec<_>>()).unwrap_or_default();
-            an.stackshift = (proto.attr("extrapop") != Some("unknown"))
-                .then(|| proto.attr("stackshift").and_then(|s| s.parse().ok()))
-                .flatten();
-            an.killed.clear();
-            for r in killed {
-                let (off, size) = list
-                    .iter()
-                    .find(|x| Some(x.0) == r.attr("name"))
-                    .map(|x| (x.1, x.2))
-                    .ok_or(format!("{name}: unknown killedbycall register"))?;
-                // the vector registers lie past the integer ones the fold keeps (PowerPC: `f1`
-                // is 8 bytes, a float register)
-                if size == an.width {
-                    an.killed.push(off);
+        // what depends on the processor is the language's: its entry in the processor registry
+        let lang = img.lang;
+        let reg = |n: &str| list.iter().find(|r| r.0 == n).map(|r| r.1).ok_or(format!("no register {n}"));
+        match lang.call_rules {
+            // x86win.cspec's ESP, with EAX, ECX and EDX killed by a call: what `an` starts with
+            CallRules::X86Win => {}
+            // the fold of the language: registers of `reg_size` bytes (x86-64 and AArch64: 8;
+            // ARM and PowerPC: 4), its stack pointer (RSP, `sp`, `r1`), and the `<killedbycall>`
+            // registers of the default prototype of its compiler spec (x86-64-gcc.cspec;
+            // AARCH64.cspec's `__cdecl` and ppc_32.cspec's `__stdcall`, both extrapop 0 and
+            // stackshift 0; ARM.cspec)
+            CallRules::Cspec(cspec) => {
+                let name = lang.cspec;
+                an.width = lang.reg_size;
+                an.sp = reg(lang.sp)?;
+                let root = crate::xml::parse(cspec).map_err(|e| format!("{name}: {e}"))?;
+                let proto = root
+                    .kid("default_proto")
+                    .and_then(|d| d.kid("prototype"))
+                    .ok_or(format!("{name}: no default prototype"))?;
+                let killed =
+                    proto.kid("killedbycall").map(|k| k.kids_named("register").collect::<Vec<_>>()).unwrap_or_default();
+                an.stackshift = (proto.attr("extrapop") != Some("unknown"))
+                    .then(|| proto.attr("stackshift").and_then(|s| s.parse().ok()))
+                    .flatten();
+                an.killed.clear();
+                for r in killed {
+                    let (off, size) = list
+                        .iter()
+                        .find(|x| Some(x.0) == r.attr("name"))
+                        .map(|x| (x.1, x.2))
+                        .ok_or(format!("{name}: unknown killedbycall register"))?;
+                    // the vector registers lie past the integer ones the fold keeps (PowerPC: `f1`
+                    // is 8 bytes, a float register)
+                    if size == an.width {
+                        an.killed.push(off);
+                    }
                 }
             }
+            // the registers the entry names, with a stack shift of 0. MIPS32: `sp`, and the
+            // `<killedbycall>` registers of the default prototype of ghidra-allegrex's
+            // allegrex.cspec (`at`, `v0`, `v1`; its `f0` and `f1` are float registers, which hold
+            // no address), whose extrapop and stackshift are 0.
+            // lean: the names are written in the entry, not read from the cspec; then read them
+            // from it as x86-64's are
+            CallRules::Named(killed) => {
+                an.sp = reg(lang.sp)?;
+                an.killed = killed.iter().map(|&n| reg(n)).collect::<Result<_, _>>()?;
+                an.stackshift = Some(0);
+            }
+        }
+        if img.format == Format::Elf {
             // NoReturnFunctionAnalyzer with ElfFunctionsThatDoNotReturn: a symbol whose name,
             // leading '_'s stripped, is on the list (or starts with a name ending in '*')
             let names: Vec<&str> =
@@ -1576,40 +1011,14 @@ impl Analysis {
             };
             let named = img.imports.iter().map(|(&s, (_, n))| (s, n)).chain(img.elf_funcs.iter().map(|(a, n)| (*a, n)));
             an.noreturn.extend(named.filter(|(_, n)| listed(n)).map(|(a, _)| a).collect::<Vec<_>>());
-            an.warnings.push(
-                if img.arm {
-                    "not ported for ARM: Function Start Search (ARM_LE_patterns.xml, ARM_switch_patterns.xml), the ARM constant analyzer (ArmAnalyzer: the TMode of a `bx`/`blx` through a register, `ldr pc`, the `tbb`/`tbh` and `add pc` switch tables), the thunk patterns of the PLT stubs (a stub is a function only where a call names it, and no thunk), code pointers in data with the Thumb bit, the GCC exception tables, Function ID, DWARF"
-                } else if img.ppc {
-                    "not ported for PowerPC: Function Start Search's `<pattern>`s (PPC_BE_patterns.xml: `after=\"defined\"`, the `blrl` label, the PLT thunks; its two `<patternpairs>` are searched), the decompiler's jump-table recovery (the cases of a `bctr` are not followed), the PowerPC address analyzer's references and computed calls (`lis`/`addi` pairs, `bctrl`) with the code Java disassembles at a pointer they lead to, the thunks of the PLT call stubs (a stub is a function only where a call names it), the pointers and references the Reference analyzer and Create Address Tables make in data (runs of 2+ code pointers stand in for the tables' disassembly), PowerPC_ElfExtension's `get_pc_thunk_lr` function at the `blrl` of `.got`, GCC Exception Handlers' call sites and landing pads (their disassembly and protected locations; the disassembly at the FDEs and the references to code are made), Function ID, DWARF"
-                } else if img.aarch64 {
-                    "not ported for AArch64: the constant analyzer's references and computed calls (`adrp` pairs, `blr`), the GCC exception tables but the disassembly at each FDE's PcBegin, Function ID, DWARF"
-                } else {
-                    "not ported for x86-64: Function ID, the PLT markup, the EXTERNAL block (in the facts only), DWARF; the X86 Function Callee Purge analyzer does not run on 64-bit (Java's canAnalyze)"
-                }
-                .into(),
-            );
-            if img.unapplied_relocs > 0 {
-                an.warnings.push(format!("not ported: {} ELF dynamic relocations not applied", img.unapplied_relocs));
-            }
         }
-        if img.mips {
-            // the fold of MIPS32: `sp`, and the `<killedbycall>` registers of the default
-            // prototype of ghidra-allegrex's allegrex.cspec (`at`, `v0`, `v1`; its `f0` and `f1`
-            // are float registers, which hold no address), whose extrapop and stackshift are 0.
-            // lean: the three names are written here, the cspec is not in this repo (MIPS-4
-            // copies it); then read them from it as x86-64's are
-            let reg = |n: &str| list.iter().find(|r| r.0 == n).map(|r| r.1).ok_or(format!("no register {n}"));
-            an.sp = reg("sp")?;
-            an.killed = vec![reg("at")?, reg("v0")?, reg("v1")?];
-            an.stackshift = Some(0);
-            an.warnings.push(
-                "not ported for MIPS: the decompiler's jump-table recovery (a pattern stands in), the gp value and the t9 assumption of the MIPS address analyzer (gp stays unknown, so a gp-relative reference is not made), Function ID"
-                    .into(),
-            );
-            an.warnings.extend(img.psp_notes.iter().map(|n| format!("PSP module tables: {n}")));
+        an.warnings.extend(lang.not_ported.map(String::from));
+        if img.format == Format::Elf && img.unapplied_relocs > 0 {
+            an.warnings.push(format!("not ported: {} ELF dynamic relocations not applied", img.unapplied_relocs));
         }
+        an.warnings.extend(img.psp_notes.iter().map(|n| format!("PSP module tables: {n}")));
         // not on a PRX: Java reads no import of one, so no stub is no-return there by its name
-        for (slot, (_, name)) in img.imports.iter().filter(|_| !img.elf64 && !img.mips && !img.ppc) {
+        for (slot, (_, name)) in img.imports.iter().filter(|_| img.format == Format::Pe) {
             if KNOWN_NORETURN.contains(&name.as_str()) {
                 an.noreturn.insert(*slot);
             }
@@ -1619,8 +1028,8 @@ impl Analysis {
         // by both); the analyzer's disassembly is its task below.
         // lean: on PowerPC only. Java has the same markup and analyzer on an x86-64 or AArch64
         // ELF. Upgrade: both there too, measured on their samples
-        let frames = if img.ppc { crate::gccexcept::frames(img) } else { Default::default() };
-        if img.ppc {
+        let frames = if lang.eh_frame_refs { crate::gccexcept::frames(img) } else { Default::default() };
+        if lang.eh_frame_refs {
             an.table_slots.extend(img.elf_pointers.iter().copied());
             let narrow = |&(from, to): &(u64, u64)| -> Option<(u32, u32)> {
                 Some((u32::try_from(from).ok()?, u32::try_from(to).ok()?))
@@ -1647,7 +1056,7 @@ impl Analysis {
         // RTTI vftable slots: the RTTI analyzer (599) makes a function of each
         // (`EHDataTypeUtilities.createFunctionIfNeeded`); MSVC's, so not on ELF
         let mut rtti = Vec::new();
-        let tables = if img.elf64 || img.mips || img.ppc { BTreeMap::new() } else { crate::scripts::vftables(img) };
+        let tables = if img.format != Format::Pe { BTreeMap::new() } else { crate::scripts::vftables(img) };
         for &v in tables.keys() {
             for i in 0..4096 {
                 match img.read_u32(v + 4 * i) {
@@ -1670,11 +1079,8 @@ impl Analysis {
             let mut run = Vec::new();
             for o in (0..sec.data.len().saturating_sub(w - 1) + w).step_by(w) {
                 let word = sec.data.get(o..o + w);
-                // a PowerPC image's words are big endian
-                let t = match img.ppc {
-                    true => word.and_then(|b| b.try_into().ok()).map(u32::from_be_bytes),
-                    false => word.and_then(ptr_value),
-                };
+                // in the byte order of the language (a PowerPC image's words are big endian)
+                let t = word.and_then(|b| ptr_value(b, lang.big_endian));
                 let t = t.unwrap_or(0);
                 if an.is_code(img, t) {
                     run.push(t);
@@ -1744,10 +1150,10 @@ impl Analysis {
         // x86win_patterns.xml has `after="defined"`.
         // lean: not on x86-64, whose `<funcstart after="defined"/>` patterns are not applied
         // (`start_search_gcc64`). Upgrade: with those patterns
-        let after_code = !img.elf64 && !img.mips && !img.ppc;
+        let after_code = matches!(lang.start_search, StartSearch::X86Win);
         // AArch64: AARCH64_LE_patterns.xml has `after="defined"` too; the instructions added
         // are tracked for it (`told`), the x86-32 Reference analyzer below does not run
-        let told_code = after_code || img.aarch64;
+        let told_code = after_code || matches!(lang.start_search, StartSearch::Patterns(_));
         if told_code {
             analyzers.push(analyzer(
                 "Function Start Search After Code",
@@ -1769,12 +1175,12 @@ impl Analysis {
         let (mut op_refs, mut asked) = (Refs::default(), HashSet::new());
         // the instruction starts the instruction analyzers were told of (codeDefined)
         let mut told = vec![false; if told_code { (an.code_hi - an.code_lo) as usize } else { 0 }];
-        if img.mips {
+        if lang.const_analyzer {
             // the Reference and Data Reference analyzers (REFERENCE_ANALYSIS, after the constants
             // of the address analyzer): on each batch of functions
             analyzers.push(analyzer("Reference", Kind::Function, priority::REFERENCE_ANALYSIS, Task::Constants));
         }
-        if img.ppc {
+        if lang.eh_frame_refs {
             // GccExceptionAnalyzer, a byte analyzer at FORMAT_ANALYSIS.after().after()
             // (GccExceptionAnalyzer.java:63-68)
             analyzers.push(analyzer(
@@ -1788,9 +1194,10 @@ impl Analysis {
         // ElfDefaultGotPltMarkup.processPLTSection at load: `.plt` past its first 16 bytes is
         // disassembled, following flows, from each byte no instruction covers yet; the first
         // address that decodes nothing ends it (processLinkageTable). No function is made.
-        if let Some(plt) = img.section(".plt").filter(|s| img.elf64 && s.exec && s.data.len() > 16) {
+        let plt = img.section(".plt").filter(|s| s.exec && s.data.len() > 16);
+        if let (Some(plt), Some(skip)) = (plt, lang.plt_code) {
             // ARM: the whole section (processPLTSection: no pointers skipped for EM_ARM)
-            let (mut a, end) = (plt.addr + if img.arm { 0 } else { 16 }, plt.addr + plt.data.len() as u32);
+            let (mut a, end) = (plt.addr + skip, plt.addr + plt.data.len() as u32);
             while a < end {
                 queue.push(a);
                 an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
@@ -1806,10 +1213,15 @@ impl Analysis {
         // the patterns of Function Start Search
         // PcBegin of each FDE, for `start_hits_aarch64`
         let mut eh_starts: HashSet<u32> = HashSet::new();
-        let a64_sets = if img.aarch64 { start_patterns(AARCH64_PATTERNS)? } else { Vec::new() };
-        if img.aarch64 {
-            let made = an.plt_thunks(img)?;
+        let pattern_sets = match lang.start_search {
+            StartSearch::Patterns(xml) => start_patterns(xml)?,
+            _ => Vec::new(),
+        };
+        if let Some(plt_thunks) = lang.plt_thunks {
+            let made = plt_thunks(&mut an, img)?;
             mgr.notify(Kind::Function, &made);
+        }
+        if lang.eh_frame_code {
             // GCC Exception Handlers (FORMAT_ANALYSIS.after().after()): the code at each FDE's
             // PcBegin is disassembled where no function is (FrameDescriptionEntry.java:471-477);
             // no function is made there.
@@ -1838,11 +1250,7 @@ impl Analysis {
         // the instructions the no-return analyzer looked at, and INT3 (checkNonReturningIndicators)
         let mut noreturn_seen = HashSet::new();
         let int3 = |a: u32| {
-            !img.mips
-                && !img.aarch64
-                && !img.ppc
-                && !img.arm
-                && img.block_of(a).is_some_and(|s| s.data[(a - s.addr) as usize] == 0xcc)
+            lang.trap_byte.is_some_and(|t| img.block_of(a).is_some_and(|s| s.data[(a - s.addr) as usize] == t))
         };
         let mut repair = repair::RepairCounts::default();
         while let Some((task, set)) = mgr.next_task() {
@@ -1915,39 +1323,45 @@ impl Analysis {
                 // at the instructions added.
                 // lean: After Data (FunctionStartDataPostAnalyzer, on data added) does not run:
                 // no analyzer here defines data in an AArch64 executable block
-                Task::StartSearchAfterData if img.aarch64 => {}
-                Task::StartSearch | Task::StartSearchAfterCode if img.aarch64 => {
+                Task::StartSearchAfterData if matches!(lang.start_search, StartSearch::Patterns(_)) => {}
+                Task::StartSearch | Task::StartSearchAfterCode
+                    if matches!(lang.start_search, StartSearch::Patterns(_)) =>
+                {
                     let (addrs, pure): (Vec<u32>, _) = match task {
                         Task::StartSearch => {
                             (exec().flat_map(|s| s.addr..s.addr + s.data.len() as u32).collect(), HashSet::new())
                         }
                         _ => (set.iter().copied().collect(), an.pure_data_refs()),
                     };
-                    let hits =
-                        an.start_hits_aarch64(img, sl, &mut p, &owner, &a64_sets, addrs.into_iter(), &pure, &eh_starts);
+                    let hits = an.start_hits_aarch64(
+                        img,
+                        sl,
+                        &mut p,
+                        &owner,
+                        &pattern_sets,
+                        addrs.into_iter(),
+                        &pure,
+                        &eh_starts,
+                    );
                     an.start_apply(img, sl, &mut p, &mut owner, &mut queue, hits, false);
                     mgr.notify(Kind::OneTime, &an.possible_starts);
                 }
-                // PPC_BE_patterns.xml has no after="data" pattern either
-                Task::StartSearchAfterData if img.ppc => {}
-                // PowerPC: the two `<patternpairs>` of PPC_BE_patterns.xml (`<possiblefuncstart/>`);
-                // its `<pattern>`s are not applied (`start_search_mips`)
-                Task::StartSearch if img.ppc => {
-                    an.start_search_mips(PPC_BE_PATTERNS, img, sl, &mut p, &mut owner, &mut queue)?;
-                    mgr.notify(Kind::OneTime, &an.possible_starts);
+                // neither Allegrex_patterns.xml nor PPC_BE_patterns.xml has an after="data" pattern
+                Task::StartSearchAfterData if matches!(lang.start_search, StartSearch::Pairs(_)) => {}
+                // the `<patternpairs>` of the pattern file (`<possiblefuncstart/>`): Allegrex's, and
+                // the two of PPC_BE_patterns.xml, whose `<pattern>`s are not applied
+                // (`start_search_mips`)
+                Task::StartSearch if matches!(lang.start_search, StartSearch::Pairs(_)) => {
+                    if let StartSearch::Pairs(xml) = lang.start_search {
+                        an.start_search_mips(xml, img, sl, &mut p, &mut owner, &mut queue)?;
+                        mgr.notify(Kind::OneTime, &an.possible_starts);
+                    }
                 }
                 // ARM: ARM_LE_patterns.xml is not ported
-                Task::StartSearch | Task::StartSearchAfterData if img.arm => {}
+                Task::StartSearch | Task::StartSearchAfterData if matches!(lang.start_search, StartSearch::None) => {}
                 // x86win_patterns.xml is the PE's, x86-64gcc_patterns.xml the ELF's
-                Task::StartSearch | Task::StartSearchAfterData if img.elf64 => {
+                Task::StartSearch | Task::StartSearchAfterData if matches!(lang.start_search, StartSearch::Gcc64) => {
                     an.start_search_gcc64(img, sl, &mut p, &mut owner, &mut queue)?
-                }
-                Task::StartSearchAfterData if img.elf64 => {}
-                // Allegrex_patterns.xml has no after="data" pattern
-                Task::StartSearchAfterData if img.mips => {}
-                Task::StartSearch if img.mips => {
-                    an.start_search_mips(ALLEGREX_PATTERNS, img, sl, &mut p, &mut owner, &mut queue)?;
-                    mgr.notify(Kind::OneTime, &an.possible_starts);
                 }
                 Task::StartSearchAfterCode if !after_code => {}
                 // MIPS: the code Java disassembles at the code addresses instructions make
@@ -2026,7 +1440,7 @@ impl Analysis {
                 Task::SharedReturns => an.shared_returns(&set),
                 Task::SlotJumps => slot_thunks = an.slot_jumps(img, sl, &mut p, &mut owner, &set),
                 // X86FunctionPurgeAnalyzer.canAnalyze: 32-bit only
-                Task::Purge if img.elf64 || img.mips || img.ppc => {}
+                Task::Purge if !lang.callee_purge => {}
                 Task::Purge => an.callee_purge(img, &set, &body_noreturn),
             }
             mgr.notify(Kind::Data, &data);
@@ -2039,8 +1453,10 @@ impl Analysis {
                 let mut defined = BTreeSet::new();
                 let new: Vec<u32> = an.funcs.iter().copied().filter(|f| !an.bodies.contains_key(f)).collect();
                 for f in new {
-                    if an.create_function(f, allowed.as_ref(), &mut Vec::new(), &mut defined) && img.aarch64 {
-                        an.pattern_thunk(img, &a64_sets, f);
+                    if an.create_function(f, allowed.as_ref(), &mut Vec::new(), &mut defined)
+                        && !pattern_sets.is_empty()
+                    {
+                        an.pattern_thunk(img, &pattern_sets, f);
                     }
                 }
                 // CreateFunctionCmd again on the function, now a thunk (functionDefined)
@@ -2153,7 +1569,7 @@ impl Analysis {
                 an.mips_switch_misses.first().copied().unwrap_or(0)
             ));
         }
-        if img.mips {
+        if lang.delay_slot {
             // a branch and its delay slot are one unit (`decode_ops`): a flow into the slot is lost
             let inside = |t: &u32| an.insns.range(..t).next_back().is_some_and(|(&a, i)| a + i.len as u32 > *t);
             let into: BTreeSet<u32> = an.insns.values().filter_map(|i| i.target).filter(inside).collect();
@@ -2927,7 +2343,8 @@ impl Analysis {
         if !sets.iter().any(|x| x.act.thunk && x.hit(&s.data, (f - s.addr) as usize)) {
             return;
         }
-        if let Some(slot) = Self::plt_slot(img, f).filter(|s| img.imports.contains_key(s)) {
+        let Some(plt_slot) = img.lang.plt_slot else { return };
+        if let Some(slot) = plt_slot(img, f).filter(|s| img.imports.contains_key(s)) {
             self.ext_thunks.insert(f, slot);
         }
     }
@@ -2974,7 +2391,7 @@ impl Analysis {
         let mut target = Some(entry);
         for _ in 0..max {
             let Some(a) = target else { break };
-            if !self.is_code(img, a) || img.aarch64 && !a.is_multiple_of(4) {
+            if !self.is_code(img, a) || !a.is_multiple_of(img.lang.insn_align) {
                 return None;
             }
             let i = self.decode(img, sl, p, a, &mut fold)?;
@@ -3137,7 +2554,7 @@ impl Analysis {
         // what a reference that is no plain data reference comes to (`in_function_above`): the
         // flows, the READ and WRITE destinations and the locations of `.eh_frame_hdr`'s table
         let mut flows: HashSet<u32> = HashSet::new();
-        if img.ppc {
+        if img.lang.pairs_in_code {
             flows.extend(self.tables.values().flatten());
             for i in self.insns.values() {
                 flows.extend(i.target);
@@ -3150,7 +2567,7 @@ impl Analysis {
             for o in (0..sec.data.len()).step_by(4) {
                 let a = sec.addr + o as u32;
                 let covered = owner[(a - self.code_lo) as usize];
-                if covered != 0 && !(img.ppc && covered == 1) {
+                if covered != 0 && !(img.lang.pairs_in_code && covered == 1) {
                     continue;
                 }
                 match (covered, sets.iter().find(|s| s.hit(&sec.data, o)).map(|s| s.act)) {
@@ -3514,7 +2931,7 @@ impl Analysis {
         // lean: Java keeps the slot instruction as an instruction of its own, which a flow may
         // enter; here such a flow is lost (`run` counts them in a warning). Upgrade: slot
         // instructions as their own `Ins`, with the walks stepping through them
-        let len = if img.mips { p.fall } else { len };
+        let len = if img.lang.delay_slot { p.fall } else { len };
         if len == 0 || o + len > sec.data.len() {
             return None;
         }
@@ -3774,7 +3191,11 @@ impl Analysis {
                 // constant plus an immediate, is a reference of the instruction
                 // (SymbolicPropogator's INT_ADD and INT_OR, through the MIPS address analyzer)
                 if let (true, Some((Val::C(x), _))) = (
-                    img.mips && matches!(op.opc, 19 | 28) && o.space == rs && o.size == w && op.ins[1].space == 0,
+                    img.lang.const_analyzer
+                        && matches!(op.opc, 19 | 28)
+                        && o.space == rs
+                        && o.size == w
+                        && op.ins[1].space == 0,
                     r.filter(|_| op.ins[0].space == rs),
                 ) {
                     match (code_at(x).filter(|x| x % 4 == 0), addr(x)) {
@@ -3842,7 +3263,8 @@ impl Analysis {
                 // (MIPS: a branch to itself is a jump, `b .`)
                 4 | 5
                     if op.ins[0].space == code
-                        && (op.ins[0].offset == a as u64 && !img.mips && !img.arm || op.ins[0].offset == next) =>
+                        && (op.ins[0].offset == a as u64 && !img.lang.self_branch_jumps
+                            || op.ins[0].offset == next) =>
                 {
                     skips |= op.opc == 5;
                 }
@@ -3906,10 +3328,10 @@ impl Analysis {
             (flow, target) = (Flow::Call, Some(t));
         }
         // a jump the instruction may skip is conditional (Java: a fallthrough and a jump)
-        if (img.mips || img.arm) && skips && flow == Flow::Jump {
+        if img.lang.skip_jumps && skips && flow == Flow::Jump {
             flow = Flow::CondJump;
         }
-        if img.arm {
+        if img.lang.skip_returns {
             // a conditional instruction (`bxeq lr`, `popne {pc}`, one in an IT block) skips to
             // the next when its condition fails: a return or a computed jump it may skip falls
             // through as well.
@@ -3918,6 +3340,8 @@ impl Analysis {
             if skips && matches!(flow, Flow::Return | Flow::JumpInd) {
                 (flow, target) = (Flow::CondJump, None);
             }
+        }
+        if img.lang.context_by_address {
             // the Disassembler's flow context: the context goes with the flow (TMode from a
             // Thumb instruction to the next and to its target, where no `globalset` stored one)
             if !matches!(flow, Flow::Jump | Flow::JumpInd | Flow::Return) {
@@ -3995,7 +3419,7 @@ impl Analysis {
         // operand reads or writes (Ghidra's READ and WRITE references)
         let mut refs = Refs::default();
         // the RTTI analyzer comes before the operand references and the address tables; MSVC's
-        if constants && !img.elf64 && !img.mips && !img.ppc && self.vf_slots.is_empty() {
+        if constants && img.format == Format::Pe && self.vf_slots.is_empty() {
             self.vf_tables(img, sl, &mut p, &owner);
         }
         refs.dests.extend(self.table_slots.values().chain(self.vf_slots.values()));
@@ -4017,7 +3441,7 @@ impl Analysis {
             }
         }
         // MIPS, inside `run` (its Reference task): the call targets in the new code are functions
-        if !img.mips {
+        if !img.lang.const_analyzer {
             self.funcs = funcs;
         }
         new
@@ -4052,7 +3476,7 @@ impl Analysis {
             refs.reads.extend(i.refs.iter().filter(|&&t| self.is_code(img, t)));
             // (MIPS: the constants of a branch and its delay slot are the slot instruction's,
             // which flows nowhere)
-            let flows = !img.mips && !matches!(i.flow, Flow::Fall | Flow::Return);
+            let flows = !img.lang.delay_slot && !matches!(i.flow, Flow::Fall | Flow::Return);
             pairs.extend(i.refs.iter().chain(&i.code_imms).map(|&t| (a, t, flows)));
         }
         let mut queue = Vec::new();
@@ -4272,7 +3696,9 @@ impl Analysis {
         let mut elems: Vec<u32> = Vec::new();
         let mut cur = top;
         while u64::from(cur) + u64::from(w) <= u64::from(end) {
-            let v = ptr_value(&s.data[(cur - s.addr) as usize..][..w as usize]).unwrap_or(0);
+            // lean: little endian whatever the language, as before the processor registry (no
+            // big-endian language runs Create Address Tables). Upgrade: `img.lang.big_endian`
+            let v = ptr_value(&s.data[(cur - s.addr) as usize..][..w as usize], false).unwrap_or(0);
             if v < 1024 || img.block_of(v).is_none() || (elems.len() > 1 && dests.contains(&cur)) || collides(v) {
                 break;
             }
@@ -4536,8 +3962,7 @@ impl Analysis {
             // alignment; Java's Disassembler refuses another address)
             // ARM: at a multiple of 2 (Thumb; lean: an ARM-mode start at 2 past a multiple of 4
             // is not refused)
-            let aligned =
-                |a: u32| if img.arm { a.is_multiple_of(2) } else { !(img.aarch64 || img.ppc) || a.is_multiple_of(4) };
+            let aligned = |a: u32| a.is_multiple_of(img.lang.insn_align);
             while self.is_code(img, a) && aligned(a) && owner[(a - self.code_lo) as usize] == 0 {
                 let Some(ins) = self.decode(img, sl, p, a, &mut fold) else { break };
                 let o = (a - self.code_lo) as usize;
@@ -4552,7 +3977,7 @@ impl Analysis {
                     }
                     if ins.flow != Flow::Call && owner[(t - self.code_lo) as usize] == 0 {
                         pending.entry(t).or_insert_with(|| fold.clone());
-                        if img.elf64 || img.mips {
+                        if img.lang.switch_history {
                             reached.entry(t).or_insert_with(|| {
                                 recent[recent.len().saturating_sub(8)..].iter().copied().chain([a]).collect()
                             });
@@ -4562,42 +3987,16 @@ impl Analysis {
                 }
                 // MIPS: a `jalr` whose register the fold knows calls a function there (Java: the
                 // COMPUTED_CALL reference of the address analyzer, then Subroutine References)
-                if let Some(t) = ins.computed.filter(|&t| img.mips && ins.flow == Flow::CallInd && t % 4 == 0) {
+                if let Some(t) =
+                    ins.computed.filter(|&t| img.lang.const_analyzer && ins.flow == Flow::CallInd && t % 4 == 0)
+                {
                     self.funcs.insert(t);
                     queue.push(t);
                 }
                 if ins.flow == Flow::JumpInd {
-                    let mut found = match img.mips {
-                        true => match self.mips_switch_table(img, a, &before, &recent) {
-                            Some(t) => Some((t, 4)),
-                            None => {
-                                self.mips_switch_misses.insert(a);
-                                None
-                            }
-                        },
-                        // AArch64: `switch_table` and `pic_switch_table` are x86 byte patterns
-                        false if img.aarch64 => {
-                            match self.aarch64_switch_table(img, a, &[&before[..], &recent[..]].concat()) {
-                                Some(Ok((table, cases, width))) => Some(((table, cases), width)),
-                                Some(Err(())) => {
-                                    self.aarch64_switch_misses.insert(a);
-                                    None
-                                }
-                                None => None,
-                            }
-                        }
-                        false if img.ppc => None,
-                        false if img.arm => None,
-                        false => self.switch_table(img, a, &recent).map(|t| (t, img.ptr_size())),
-                    };
-                    if found.is_none() && img.elf64 && !img.aarch64 && !img.arm {
-                        match self.pic_switch_table(img, a, &[&before[..], &recent[..]].concat()) {
-                            Some(Ok(t)) => found = Some((t, 4)),
-                            Some(Err(())) => drop(self.pic_switch_misses.insert(a)),
-                            None => {}
-                        }
-                    }
-                    if let Some(((table, cases), width)) = found {
+                    // the switch idiom of the language (`lang::Language::switch_table`)
+                    let found = img.lang.switch_table.and_then(|hook| hook(self, img, a, &before, &recent));
+                    if let Some(SwitchTable { table, cases, width }) = found {
                         queue.extend(&cases);
                         // the table is data: keep the pattern search out of it
                         if self.is_code(img, table) {
@@ -4612,7 +4011,7 @@ impl Analysis {
                     || ins.flow == Flow::Call && ins.target.is_some_and(|t| self.noreturn.contains(&t))
                     // ELF: Java's flow goes on past `CALL [GOT slot]` of a non-returning import (the slot
                     // points into its EXTERNAL block; measured on libtcl, not traced)
-                    || ins.flow == Flow::CallInd && !img.elf64 && !img.ppc && ins.slot.is_some_and(|s| self.noreturn.contains(&s));
+                    || ins.flow == Flow::CallInd && img.format != Format::Elf && ins.slot.is_some_and(|s| self.noreturn.contains(&s));
                 recent.push(a);
                 let len = ins.len as u32;
                 log.push(a);
@@ -4861,22 +4260,22 @@ impl Analysis {
         // x86-64: `JMP qword ptr [reg*8 + table]`; a REX prefix may come before it and before
         // the CMP or MOVZX (REX.X, REX.R and REX.B extend their registers)
         let w = img.ptr_size();
-        fn split_rex(elf64: bool, c: &[u8]) -> (u8, &[u8]) {
+        fn split_rex(long: bool, c: &[u8]) -> (u8, &[u8]) {
             match c.first() {
-                Some(&x) if elf64 && (0x40..0x50).contains(&x) => (x, &c[1..]),
+                Some(&x) if long && (0x40..0x50).contains(&x) => (x, &c[1..]),
                 _ => (0, c),
             }
         }
-        let rex = |c| split_rex(img.elf64, c);
+        let rex = |c| split_rex(w == 8, c);
         let (px, b) = rex(bytes(at)?);
         let b = b.get(..7)?;
-        if b[0] != 0xff || b[1] != 0x24 || b[2] & 0xc7 != if img.elf64 { 0xc5 } else { 0x85 } {
+        if b[0] != 0xff || b[1] != 0x24 || b[2] & 0xc7 != if w == 8 { 0xc5 } else { 0x85 } {
             return None;
         }
         let mut reg = (b[2] >> 3) & 7 | (px & 2) << 2; // the register the CMP bounds
         let table = u32::from_le_bytes(b[3..7].try_into().unwrap());
         // x86-64 sign-extends the disp32: a negative one is past 32 bits, out of the image
-        if img.elf64 && (table as i32) < 0 {
+        if w == 8 && (table as i32) < 0 {
             return None;
         }
         let mut count = None;
@@ -4889,7 +4288,7 @@ impl Analysis {
                     && m & 0xc0 == 0x80
                     && m & 7 != 4
                     && ((m >> 3) & 7 | (cx & 4) << 1) == reg
-                    && !(img.elf64 && *d3 >= 0x80)
+                    && !(w == 8 && *d3 >= 0x80)
                 {
                     index_table = Some(u32::from_le_bytes([*d0, *d1, *d2, *d3]));
                     reg = m & 7 | (cx & 1) << 3;
@@ -5118,7 +4517,7 @@ impl Analysis {
     /// `RET n` (0 for `RET`), where every return of the body agrees.
     pub fn stack_purges(&mut self, img: &Image) {
         self.purge.clear();
-        if img.mips {
+        if !img.lang.stack_purges {
             return; // no callee purge: the stack shift of a call is the prototype's (0)
         }
         for (&f, body) in &self.bodies {
@@ -5206,7 +4605,7 @@ impl Analysis {
                     }
                     m.computed = m.computed.or(d.computed);
                     m.load = m.load.max(d.load);
-                    if img.mips && d.flow == Flow::CallInd {
+                    if img.lang.const_analyzer && d.flow == Flow::CallInd {
                         self.computed_calls.extend(d.computed.filter(|t| t % 4 == 0));
                     }
                 }
@@ -5345,10 +4744,13 @@ fn is_cold(name: &str) -> bool {
     name.match_indices(".cold").any(|(i, _)| i > 0 && tail(&name[i + 5..]))
 }
 
-fn ptr_value(b: &[u8]) -> Option<u32> {
-    match b.len() {
-        4 => Some(u32::from_le_bytes(b.try_into().ok()?)),
-        _ => u32::try_from(u64::from_le_bytes(b.try_into().ok()?)).ok(),
+/// A pointer of 4 or 8 bytes in the byte order given (None past 32 bits).
+fn ptr_value(b: &[u8], big_endian: bool) -> Option<u32> {
+    match (b.len(), big_endian) {
+        (4, false) => Some(u32::from_le_bytes(b.try_into().ok()?)),
+        (4, true) => Some(u32::from_be_bytes(b.try_into().ok()?)),
+        (_, false) => u32::try_from(u64::from_le_bytes(b.try_into().ok()?)).ok(),
+        (_, true) => u32::try_from(u64::from_be_bytes(b.try_into().ok()?)).ok(),
     }
 }
 
@@ -5706,7 +5108,12 @@ mod tests {
         data.extend([0x48, 0x63, 0x04, 0x82, 0x48, 0x01, 0xd0, 0xff, 0xe0, 0xc3, 0xc3, 0xc3]);
         data.extend([-3i32, -2, -1].iter().flat_map(|o| o.to_le_bytes()));
         let text = Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x1000, data };
-        let img = Image { sections: vec![text], elf64: true, ..Image::default() };
+        let img = Image {
+            sections: vec![text],
+            lang: &crate::lang::x86::X86_64,
+            format: crate::analysis::Format::Elf,
+            ..Image::default()
+        };
         let hist = [0x1000, 0x1003, 0x1005, 0x100c, 0x1010];
         let (mut an, _) = bare(&hist.map(|a| (a, Flow::Fall, None)), &[]);
         (an.code_lo, an.code_hi) = (0x1000, 0x1024);
@@ -5828,7 +5235,12 @@ mod tests {
         let data: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         assert!(plt[0].hit(&data, 4) && !plt[0].hit(&data, 0) && sets[8].hit(&data, 0));
         let text = Section { name: ".plt".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x10_39b0, data };
-        let img = Image { sections: vec![text], elf64: true, aarch64: true, ..Image::default() };
+        let img = Image {
+            sections: vec![text],
+            lang: &crate::lang::aarch64::AARCH64,
+            format: crate::analysis::Format::Elf,
+            ..Image::default()
+        };
         assert_eq!(Analysis::plt_slot(&img, 0x10_39b0), Some(0x13_fb50));
     }
 }

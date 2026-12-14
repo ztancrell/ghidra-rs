@@ -191,7 +191,7 @@ pub fn export_functions(
     writeln!(out, "address,size,name,exported,fid,vtable_class,lua,callees,callers,data_refs")?;
     let mut n = 0;
     for (&f, body) in &an.bodies {
-        let stub = img.imports.get(&f).filter(|_| img.mips);
+        let stub = img.imports.get(&f).filter(|_| img.format == crate::analysis::Format::Prx);
         if !an.is_text(f) && stub.is_none() {
             continue;
         }
@@ -270,7 +270,10 @@ pub fn export_gaps(img: &Image, an: &Analysis, out: &mut dyn Write) -> std::io::
 /// address count, no-return.
 pub fn dump_purges(img: &Image, an: &Analysis, out: &mut dyn Write) -> std::io::Result<usize> {
     for (&f, body) in &an.bodies {
-        let slot = an.slot_thunk(f).or(img.mips.then_some(f)).filter(|s| img.imports.contains_key(s));
+        let slot = an
+            .slot_thunk(f)
+            .or((img.format == crate::analysis::Format::Prx).then_some(f))
+            .filter(|s| img.imports.contains_key(s));
         let thunk = match (an.thunk_of.get(&f), slot) {
             (Some(t), _) => format!("{t:08x}"),
             (None, Some(_)) => "EXTERNAL".into(),
