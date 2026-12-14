@@ -283,6 +283,12 @@ which are not followed, and the references of the PowerPC address analyzer.
 - `tools/ppc-decomp.sh` on `tools/corpus/ppc-ls100.txt`: `reference ran 99 / 100`, `identical
   94 / 100`, as before.
 
+### Tests and lints
+
+`cargo test`, the whole suite, once on the branch: 264 passed, 0 failed, 0 ignored (the three of
+`tests/ppc64.rs` among them: the two hand-made files and `decode_ppc64`). `cargo fmt --check` and
+`cargo clippy --all-targets -- -D warnings` are clean.
+
 ### e500 (an extra)
 
 `/usr/share/qemu/u-boot.e500` (QEMU's firmware; ELF32, big endian, machine 20, `ET_EXEC`,
