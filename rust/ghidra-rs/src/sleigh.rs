@@ -2,10 +2,14 @@
 //! (sleigh.cc, slghsymbol.cc, slghpattern.cc, slghpatexpress.cc, context.cc, semantics.cc).
 //! Logic follows upstream; the class hierarchy is flattened into enums and index arenas.
 //!
-//! Delay slots are ported (MIPS; `Sleigh::oneInstruction`, `SleighBuilder::delaySlot`). Not
-//! ported: crossbuild, inst_next2 and flowref/flowdest. Context starts from the `.pspec` defaults; context commits
-//! (globalset) are kept in the `Parse` as context.cc's ContextInternal keeps them (`ContextDb`) and apply to
-//! later decodes; `use_program_context` keeps them by address and flow instead (`analyze` on ARM).
+//! Delay slots are ported (MIPS; `Sleigh::oneInstruction`, `SleighBuilder::delaySlot`), and so are
+//! `crossbuild` (Hexagon; `SleighBuilder::appendCrossBuild` over a `ParseCache`), `inst_next2`
+//! (Toy; `ParserContext::getN2addr`), word-addressed spaces (`wordsize`: avr8's `code`) and the
+//! `<truncate_space>` of an `.ldefs` (`Sleigh::truncate_space`); `inst_ref` and `inst_dest` read
+//! `Parse::call_addr`. docs/ports/sleigh-engine.md has the checks. Context starts from the `.pspec`
+//! defaults; context commits (globalset) are kept in the `Parse` as context.cc's ContextInternal
+//! keeps them (`ContextDb`) and apply to later decodes; `use_program_context` keeps them by address
+//! and flow instead (`analyze` on ARM).
 
 use crate::sla::{self, a, e, Elem, Result};
 use std::collections::{BTreeMap, HashMap};
@@ -16,6 +20,8 @@ const MAX_OPERAND: usize = 20; // ParserContext::MAX_OPERAND
 const MAX_DEPTH: usize = 32; // ParserContext::MAX_DEPTH
 const MAX_INSTRUCTION_LEN: u32 = 16;
 const CONST_SPACE: u32 = 0;
+const CACHE_PARSES: usize = 8; // Sleigh::initialize: parser_cachesize of a spec with crossbuild
+const CACHE_WINDOW: usize = 256; // and its parser_windowsize
 
 // p-code opcodes that mean something else inside templates (semantics.hh)
 const OP_BUILD: u8 = 60;
@@ -266,7 +272,10 @@ enum C {
     CurSpaceSize,
     SpaceId(u32),
     Relative(u64),
-    Flow, // flowref/flowdest and their sizes: unsupported
+    FlowRef, // `inst_ref`: the address of the call a p-code snippet is injected at
+    FlowRefSize,
+    FlowDest, // `inst_dest`: the same address (ParserContext::getDestAddr)
+    FlowDestSize,
 }
 
 #[derive(Debug)]
@@ -333,6 +342,9 @@ pub struct Space {
     /// the heritage delay (`AddrSpace::getDelay`): passes before the decompiler links the space;
     /// `None` for spaces it never links (`const`, `OTHER`)
     pub delay: Option<i32>,
+    /// the bytes of an addressable unit (`AddrSpace::wordsize`; 2 for avr8's `code`): addresses
+    /// in the instruction patterns count units, offsets in the p-code count bytes
+    pub word_size: u32,
 }
 
 pub struct Sleigh {
@@ -375,6 +387,13 @@ pub struct Sleigh {
     pub big_endian: bool,
     /// user-defined op names by index
     userops: Vec<Option<String>>,
+    /// the spec names `inst_next2`: each decode parses the instruction after too, for its length
+    next2: bool,
+    /// the spec has a `crossbuild`: `new_parse` gives a `ParseCache`
+    crossbuild: bool,
+    /// the `.sla` `align` attribute (`define alignment`): an instruction at another address has
+    /// no p-code (`Sleigh::oneInstruction`)
+    alignment: u64,
 }
 
 // ---------------------------------------------------------------- parse state
@@ -424,6 +443,49 @@ impl State {
     }
 }
 
+/// `ParserContext::n2addr` of a parse.
+enum Next2 {
+    /// not parsed yet: `inst_next2` in a context change of the instruction itself
+    Unparsed,
+    At(u64),
+    /// the instruction after does not decode
+    Bad(String),
+}
+
+/// sleigh.cc's DisassemblyCache as `crossbuild` reads it: the parses of the instructions decoded
+/// last, a ring of `CACHE_PARSES` found through a table over the low bits of the address.
+struct ParseCache {
+    list: Vec<Parse>,
+    at: [Option<u64>; CACHE_PARSES], // the address each holds; None: none yet
+    ready: [bool; CACHE_PARSES],     // parsed with its handles (ParserContext::pcode)
+    table: [u8; CACHE_WINDOW],       // DisassemblyCache::hashtable
+    next: usize,                     // DisassemblyCache::nextfree
+    /// an address a crossbuild asked for and did not find: it takes an entry at the next decode
+    missed: std::cell::Cell<Option<u64>>,
+}
+
+impl ParseCache {
+    /// DisassemblyCache::getParserContext: the entry of `addr`; a new one, in the place of the
+    /// oldest, where the table does not lead to one.
+    fn entry(&mut self, addr: u64) -> usize {
+        let slot = addr as usize % CACHE_WINDOW;
+        let i = self.table[slot] as usize;
+        if self.at[i] == Some(addr) {
+            return i;
+        }
+        let i = self.next;
+        self.next = (i + 1) % CACHE_PARSES;
+        (self.at[i], self.ready[i], self.table[slot]) = (Some(addr), false, i as u8);
+        i
+    }
+
+    /// The parse of the instruction at `addr`, where the cache has it with its handles.
+    fn find(&self, addr: u64) -> Option<&Parse> {
+        let i = self.table[addr as usize % CACHE_WINDOW] as usize;
+        (self.at[i] == Some(addr) && self.ready[i]).then(|| &self.list[i])
+    }
+}
+
 /// Reusable per-instruction parse state (Ghidra's ParserContext).
 pub struct Parse {
     buf: [u8; 48],
@@ -437,6 +499,7 @@ pub struct Parse {
     slots: Vec<Parse>, // the delay slot instructions' parses: the first `nslots` are live
     nslots: usize,
     slot_err: Option<String>, // why a delay slot instruction did not decode
+    hand_err: Option<String>, // why the handles did not resolve: the instruction prints, without p-code
     ctx: Vec<u32>,
     states: Vec<State>,
     pending: Vec<(usize, u32, usize, u32, u32, bool)>, // (sym, point, num, mask, value, flow)
@@ -445,9 +508,32 @@ pub struct Parse {
     /// Record the instruction bits the decode matched on, for `fid_parts` (Function ID).
     pub fid: bool,
     pats: std::cell::RefCell<Vec<(u32, u32, u32)>>, // (state, byte offset, mask word)
+    /// `inst_next2` (ParserContext::n2addr): the address after the instruction after this one
+    n2: Next2,
+    look: Option<Box<Parse>>, // the parse of the instruction after, for its length
+    /// `inst_ref` and `inst_dest` (ParserContext::calladdr): the address, in the code space, of
+    /// the call a p-code snippet is injected at. None: decoding from an image, where a template
+    /// that names them has no p-code
+    pub call_addr: Option<u64>,
+    /// The instructions decoded last, for `crossbuild`; None where the spec has none.
+    cache: Option<Box<ParseCache>>,
 }
 
 impl Parse {
+    /// ParserContext::getN2addr
+    fn next2(&self) -> Result<u64> {
+        match &self.n2 {
+            Next2::At(addr) => Ok(*addr),
+            Next2::Unparsed => Err("inst_next2 not available in this context".into()),
+            Next2::Bad(e) => Err(format!("inst_next2: {e}")),
+        }
+    }
+    /// Take what the p-code of the instruction parsed into `p` is built from: its constructor
+    /// tree with the handles, and its addresses.
+    fn keep(&mut self, p: &Parse) {
+        self.states.clone_from(&p.states);
+        (self.addr, self.naddr, self.len, self.fall) = (p.addr, p.naddr, p.len, p.fall);
+    }
     fn ins_bytes(&self, pos: u32, n: u32) -> Result<u32> {
         if pos >= MAX_INSTRUCTION_LEN {
             return Err(format!("{:#x}: instruction is using more than 16 bytes", self.addr));
@@ -687,7 +773,10 @@ fn const_tpl(el: &Elem) -> Result<C> {
         e::CONST_CURSPACE_SIZE => C::CurSpaceSize,
         e::CONST_SPACEID => C::SpaceId(el.int(a::SPACE)? as u32),
         e::CONST_RELATIVE => C::Relative(el.uint(a::VAL)?),
-        e::CONST_FLOWREF | e::CONST_FLOWREF_SIZE | e::CONST_FLOWDEST | e::CONST_FLOWDEST_SIZE => C::Flow,
+        e::CONST_FLOWREF => C::FlowRef,
+        e::CONST_FLOWREF_SIZE => C::FlowRefSize,
+        e::CONST_FLOWDEST => C::FlowDest,
+        e::CONST_FLOWDEST_SIZE => C::FlowDestSize,
         id => return Err(format!("bad constant template element {id}")),
     })
 }
@@ -819,6 +908,11 @@ fn ctor(el: &Elem) -> Result<Ctor> {
         c.flowthru = Some(i);
     }
     Ok(c)
+}
+
+/// Whether an element with one of `ids` is in the tree of `el`.
+fn has_element(el: &Elem, ids: &[u32]) -> bool {
+    ids.contains(&el.id) || el.kids.iter().any(|k| has_element(k, ids))
 }
 
 impl Sleigh {
@@ -971,28 +1065,51 @@ impl Sleigh {
         }
     }
 
-    /// ghidra-rs reads no `.ldefs`, whose `<truncate_space>` shortens a space's addresses
-    /// (`SleighArchitecture::modifySpaces`) and puts `RulePtrFlow` to work. So a `.sla` that a
-    /// language `id` of an `.ldefs` next to it uses with a `<truncate_space>` is refused (AARCH64.sla
-    /// is the ILP32 languages' too, which truncate; AARCH64:LE:64:v8A does not).
-    pub(crate) fn refuse_truncated(path: &Path, id: &str) -> Result<()> {
+    /// The `<truncate_space>` elements of the language `id` in an `.ldefs` next to the `.sla` at
+    /// `path`: the name of each space and its new address size (`LanguageDescription::decode`).
+    /// ghidra-rs reads no `.ldefs` by itself: who loads the `.sla` of a language that has them
+    /// hands each to `truncate_space`.
+    pub fn ldefs_truncations(path: &Path, id: &str) -> Result<Vec<(String, u32)>> {
         let sla = path.file_name().and_then(|n| n.to_str());
-        let Some(Ok(dir)) = path.parent().map(std::fs::read_dir) else { return Ok(()) };
+        let Some(Ok(dir)) = path.parent().map(std::fs::read_dir) else { return Ok(Vec::new()) };
         for file in dir.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "ldefs")) {
             let Ok(text) = std::fs::read_to_string(&file) else { continue };
             let root = crate::xml::parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
-            let hit = |l: &crate::xml::Element| {
-                l.attr("slafile") == sla && l.attr("id") == Some(id) && l.kid("truncate_space").is_some()
+            let of_id = |l: &&crate::xml::Element| l.attr("slafile") == sla && l.attr("id") == Some(id);
+            let Some(lang) = root.kids_named("language").find(of_id) else { continue };
+            let tag = |t: &crate::xml::Element| {
+                let size = u32::try_from(t.int("size")?);
+                Ok((
+                    t.req("space")?.to_string(),
+                    size.map_err(|_| format!("{}: <truncate_space> size", file.display()))?,
+                ))
             };
-            if root.kids_named("language").any(hit) {
-                return Err(format!(
-                    "{}: the language {id} of {} truncates a space (<truncate_space>, RulePtrFlow): not implemented in ghidra-rs yet",
-                    path.display(),
-                    file.display()
-                ));
-            }
+            return lang.kids_named("truncate_space").map(tag).collect();
         }
+        Ok(Vec::new())
+    }
+
+    /// `AddrSpaceManager::truncateSpace`: the space `name` gets addresses of `size` bytes (a
+    /// `<truncate_space>` of the `.ldefs`: MIPS's `64-32addr` languages keep 4 of `ram`'s 8), so
+    /// offsets wrap there and `inst_start` and `inst_next` are of that size in the p-code.
+    pub fn truncate_space(&mut self, name: &str, size: u32) -> Result<()> {
+        let space = self.spaces.iter_mut().find(|s| s.name == name);
+        space.ok_or_else(|| format!("Unknown space in <truncate_space> command: {name}"))?.size = size;
         Ok(())
+    }
+
+    /// The decompiler's guard, for the console: a language `id` that an `.ldefs` next to the
+    /// `.sla` truncates a space of is refused there, because `RulePtrFlow`, which the decompiler
+    /// puts to work on such a space, is not ported (AARCH64.sla is the ILP32 languages' too, which
+    /// truncate; AARCH64:LE:64:v8A does not). Decoding takes such a language: `truncate_space`.
+    pub(crate) fn refuse_truncated(path: &Path, id: &str) -> Result<()> {
+        match Self::ldefs_truncations(path, id)?.first() {
+            Some((space, _)) => Err(format!(
+                "{}: the language {id} truncates a space ({space}: <truncate_space>, RulePtrFlow): not implemented in ghidra-rs's decompiler yet",
+                path.display()
+            )),
+            None => Ok(()),
+        }
     }
 
     /// Load a `.sla`; context defaults come from the `.pspec` of the same name next to it, if any.
@@ -1044,7 +1161,7 @@ impl Sleigh {
         }
         let kid = |id| root.kids.iter().find(|k| k.id == id).ok_or(format!("missing element {id}"));
         let sp = kid(e::SPACES)?;
-        let mut spaces = vec![Space { name: "const".into(), size: 8, delay: None }];
+        let mut spaces = vec![Space { name: "const".into(), size: 8, delay: None, word_size: 1 }];
         let mut uniq_space = NONE;
         for s in &sp.kids {
             let idx = s.int(a::INDEX)? as usize;
@@ -1057,14 +1174,20 @@ impl Sleigh {
             if s.id == e::SPACE_UNIQUE {
                 uniq_space = idx as u32;
             }
-            spaces.resize_with(spaces.len().max(idx + 1), || Space { name: String::new(), size: 8, delay: None });
+            let blank = || Space { name: String::new(), size: 8, delay: None, word_size: 1 };
+            spaces.resize_with(spaces.len().max(idx + 1), blank);
             // the heritage delay (`AddrSpace::delay`): `OTHER` is not heritaged, `unique` has none
             let delay = match s.id {
                 e::SPACE_OTHER => None,
                 e::SPACE_UNIQUE => Some(0),
                 _ => Some(if s.has(a::DELAY) { s.int(a::DELAY)? as i32 } else { 0 }),
             };
-            spaces[idx] = Space { name, size, delay };
+            // `AddrSpace::wordsize`: the bytes of an addressable unit
+            let word_size = if s.has(a::WORDSIZE) { s.int(a::WORDSIZE)? as u32 } else { 1 };
+            if word_size == 0 {
+                return Err(format!("space {name}: wordsize 0"));
+            }
+            spaces[idx] = Space { name, size, delay, word_size };
         }
         let defname = sp.string(a::DEFAULTSPACE)?;
         let code_space = spaces.iter().position(|s| s.name == defname).ok_or("bad defaultspace")? as u32;
@@ -1181,6 +1304,14 @@ impl Sleigh {
                 regnames.entry((space, off, size)).or_insert(i);
             }
         }
+        // `inst_next2` in a pattern expression or a template, or as an operand of a constructor
+        let next2_operand = |s: &Sym| match &s.kind {
+            Kind::Operand(o) => o.triple.and_then(|t| syms.get(t)).is_some_and(|t| matches!(t.kind, Kind::Next2)),
+            _ => false,
+        };
+        let next2 = has_element(&root, &[e::NEXT2_EXP, e::CONST_NEXT2]) || syms.iter().any(next2_operand);
+        let has_op = |c: &Ctor, opc| c.templ.iter().any(|t| t.ops.iter().any(|o| o.opc == opc));
+        let crossbuild = ctors.iter().any(|c| has_op(c, OP_CROSSBUILD));
         Ok(Sleigh {
             spaces,
             syms,
@@ -1203,6 +1334,9 @@ impl Sleigh {
             laned: Vec::new(),
             userop_specs: Vec::new(),
             userops,
+            next2,
+            crossbuild,
+            alignment: root.int(a::ALIGN).unwrap_or(1).max(1) as u64,
         })
     }
 
@@ -1223,6 +1357,22 @@ impl Sleigh {
     }
 
     pub fn new_parse(&self) -> Parse {
+        let mut p = self.blank_parse();
+        if self.crossbuild {
+            p.cache = Some(Box::new(ParseCache {
+                list: (0..CACHE_PARSES).map(|_| self.blank_parse()).collect(),
+                at: [None; CACHE_PARSES],
+                ready: [false; CACHE_PARSES],
+                table: [0; CACHE_WINDOW],
+                next: 0,
+                missed: Default::default(),
+            }));
+        }
+        p
+    }
+
+    /// A parse state without the cache of `new_parse`.
+    fn blank_parse(&self) -> Parse {
         Parse {
             buf: [0; 48],
             addr: 0,
@@ -1233,6 +1383,7 @@ impl Sleigh {
             slots: Vec::new(),
             nslots: 0,
             slot_err: None,
+            hand_err: None,
             ctx: self.ctx_default.clone(),
             states: Vec::with_capacity(64),
             pending: Vec::new(),
@@ -1245,6 +1396,10 @@ impl Sleigh {
             },
             fid: false,
             pats: Default::default(),
+            n2: Next2::Unparsed,
+            look: None,
+            call_addr: None,
+            cache: None,
         }
     }
 
@@ -1259,11 +1414,22 @@ impl Sleigh {
         matches!(self.syms[sym].kind, Kind::Subtable { .. })
     }
 
+    /// `AddrSpace::wrapOffset`, over the last byte the space has (`AddrSpace::calcScaleMask`).
     fn wrap(&self, space: u32, off: u64) -> u64 {
-        match self.spaces.get(space as usize) {
-            Some(s) if space != CONST_SPACE => off & calc_mask(s.size),
-            _ => off,
+        let Some(s) = self.spaces.get(space as usize).filter(|_| space != CONST_SPACE) else { return off };
+        let word = s.word_size as u64;
+        let highest = calc_mask(s.size).wrapping_mul(word).wrapping_add(word - 1);
+        if off <= highest {
+            return off;
         }
+        let modulus = highest.wrapping_add(1) as i64;
+        let rem = (off as i64).wrapping_rem(modulus);
+        (if rem < 0 { rem + modulus } else { rem }) as u64
+    }
+
+    /// The bytes of an addressable unit of `space` (`AddrSpace::getWordSize`).
+    fn word(&self, space: u32) -> u64 {
+        self.spaces.get(space as usize).map_or(1, |s| s.word_size as u64)
     }
 
     // ------------------------------------------------------------ expressions
@@ -1308,9 +1474,10 @@ impl Sleigh {
             }
             Expr::Const(v) => *v,
             Expr::Operand { index, table, ct } => self.eval_operand(*index, *table, *ct, p, point)?,
-            Expr::Start => p.addr as i64,
-            Expr::End => p.naddr as i64,
-            Expr::Next2 => return Err("inst_next2 is not supported".into()),
+            // `AddrSpace::byteToAddress`: the address in units of the code space
+            Expr::Start => (p.addr / self.word(self.code_space)) as i64,
+            Expr::End => (p.naddr / self.word(self.code_space)) as i64,
+            Expr::Next2 => (p.next2()? / self.word(self.code_space)) as i64,
             Expr::Neg(u) => self.eval(u, p, point, off)?.wrapping_neg(),
             Expr::Not(u) => !self.eval(u, p, point, off)?,
             Expr::Bin(op, l, r) => {
@@ -1375,8 +1542,9 @@ impl Sleigh {
             | Kind::VarList(x, _)
             | Kind::Context { exp: x, .. } => self.eval(x, p, point, off),
             Kind::Epsilon | Kind::Varnode { .. } => Ok(0),
-            Kind::Start => Ok(p.addr as i64),
-            Kind::End => Ok(p.naddr as i64),
+            Kind::Start => Ok((p.addr / self.word(self.code_space)) as i64),
+            Kind::End => Ok((p.naddr / self.word(self.code_space)) as i64),
+            Kind::Next2 => Ok((p.next2()? / self.word(self.code_space)) as i64),
             _ => Err(format!("symbol {} has no pattern value", self.syms[sym].name)),
         }
     }
@@ -1490,19 +1658,32 @@ impl Sleigh {
     /// Decode one instruction at `addr` from `bytes` into `p`; returns its length. The delay
     /// slot instructions it takes (MIPS branches) are decoded too, from the bytes after it, for
     /// `pcode` (`Sleigh::oneInstruction`); they are no part of the returned length.
+    /// Where the spec has a `crossbuild`, the parse is kept for the instructions after (`ParseCache`).
     pub fn decode(&self, p: &mut Parse, addr: u64, bytes: &[u8]) -> Result<usize> {
-        let len = self.decode_one(p, addr, bytes)?;
+        // DisassemblyCache::getParserContext, for a crossbuild of a later instruction
+        let entry = p.cache.as_mut().map(|cache| {
+            if let Some(missed) = cache.missed.take() {
+                cache.entry(missed);
+            }
+            cache.entry(addr)
+        });
+        // Sleigh::oneInstruction takes no instruction off the alignment: its context commits and
+        // its delay slots are left alone
+        let aligned = addr.is_multiple_of(self.alignment);
+        let len = self.decode_one(p, addr, bytes, aligned)?;
         (p.fall, p.nslots, p.slot_err) = (len, 0, None);
         let mut count = 0;
-        while count < p.delay as usize {
+        while aligned && p.hand_err.is_none() && count < p.delay as usize {
             if p.slots.len() == p.nslots {
-                p.slots.push(self.new_parse());
+                p.slots.push(self.blank_parse());
             }
             let Parse { slots, changes, nslots, .. } = p;
             let slot = &mut slots[*nslots];
             // the slot sees, and adds to, the context changes of the sweep
             std::mem::swap(&mut slot.changes, changes);
-            let r = self.decode_one(slot, addr + p.fall as u64, bytes.get(p.fall..).unwrap_or(&[]));
+            let r = self.decode_one(slot, addr + p.fall as u64, bytes.get(p.fall..).unwrap_or(&[]), true);
+            // a slot instruction without handles has no p-code to put in the middle of the branch
+            let r = r.and_then(|n| slot.hand_err.take().map_or(Ok(n), Err));
             std::mem::swap(&mut slot.changes, changes);
             match r {
                 Ok(n) if n > 0 => {
@@ -1516,13 +1697,85 @@ impl Sleigh {
                 }
             }
         }
+        if let (Some(i), Some(mut cache)) = (entry, p.cache.take()) {
+            cache.list[i].keep(p);
+            // Sleigh::oneInstruction parses no instruction off the alignment for its p-code
+            cache.ready[i] = aligned && p.hand_err.is_none();
+            p.cache = Some(cache);
+        }
         Ok(len)
     }
 
     /// `Sleigh::resolve`, `resolveHandles` and `applyCommits` for one instruction.
-    fn decode_one(&self, p: &mut Parse, addr: u64, bytes: &[u8]) -> Result<usize> {
+    /// `commit`: the instruction is one `Sleigh::oneInstruction` takes, so its context commits apply.
+    fn decode_one(&self, p: &mut Parse, addr: u64, bytes: &[u8], commit: bool) -> Result<usize> {
+        self.resolve(p, addr, bytes)?;
+        if self.next2 {
+            self.look_ahead(p, bytes);
+        }
+        // an instruction whose handles do not resolve prints, and has neither p-code nor context
+        // commits: `Sleigh::oneInstruction` stops before `applyCommits`
+        p.hand_err = self.resolve_handles(p).err();
+        if p.hand_err.is_some() || !commit {
+            return Ok(p.len);
+        }
+        // ParserContext::applyCommits
+        for i in 0..p.pending.len() {
+            let (sym, point, num, mask, value, flow) = p.pending[i];
+            // a computed address is a constant, in units of the code space (addressToByte)
+            let h = self.sym_handle(sym, p, point)?;
+            let at = match h.space {
+                CONST_SPACE => h.offset_offset.wrapping_mul(self.word(self.code_space)),
+                _ => h.offset_offset,
+            };
+            match &self.program_ctx {
+                Some(pc) => {
+                    let words = self.ctx_default.len();
+                    let mut pc = pc.lock().map_err(|e| e.to_string())?;
+                    self.journal(&pc, at);
+                    let (v, set) = pc.entry(at).or_insert_with(|| (vec![0; words], vec![0; words]));
+                    if num < words {
+                        v[num] = (v[num] & !mask) | value;
+                        set[num] |= mask;
+                    }
+                }
+                // a flowing change is a change point; one that does not flow covers the one
+                // address (sleigh.cc, ParserContext::applyCommits), a change point where the
+                // next address wraps
+                None => {
+                    let next = self.wrap(self.code_space, at.wrapping_add(1));
+                    let end = (!flow && next > at).then_some(next);
+                    p.changes.commit(at, end, num, mask, value, &self.ctx_default);
+                }
+            }
+        }
+        Ok(p.len)
+    }
+
+    /// `ParserContext::getN2addr`, taken when the instruction is parsed: the instruction after
+    /// is resolved for its length alone (`Sleigh::instructionLength`), with the context stored
+    /// at its address. lean: the C++ does this at the first use of `inst_next2`, which in the
+    /// p-code comes after the instruction's own context commits; here it comes before them, so
+    /// an instruction that names `inst_next2` and commits context that changes the length of
+    /// the instruction after would differ (no spec has one). Upgrade: parse at the first use.
+    fn look_ahead(&self, p: &mut Parse, bytes: &[u8]) {
+        let mut look = p.look.take().unwrap_or_else(|| Box::new(self.blank_parse()));
+        // the instruction after sees the context changes of the sweep
+        std::mem::swap(&mut look.changes, &mut p.changes);
+        let r = self.resolve(&mut look, p.naddr, bytes.get(p.len..).unwrap_or(&[]));
+        std::mem::swap(&mut look.changes, &mut p.changes);
+        p.n2 = match r {
+            Ok(()) => Next2::At(self.wrap(self.code_space, p.naddr.wrapping_add(look.len as u64))),
+            Err(e) => Next2::Bad(e),
+        };
+        p.look = Some(look);
+    }
+
+    /// `Sleigh::resolve`: the constructors of the instruction at `addr`, and its length.
+    fn resolve(&self, p: &mut Parse, addr: u64, bytes: &[u8]) -> Result<()> {
         p.buf = [0; 48];
         p.delay = 0;
+        p.n2 = Next2::Unparsed;
         let n = bytes.len().min(MAX_INSTRUCTION_LEN as usize);
         p.buf[..n].copy_from_slice(&bytes[..n]);
         p.addr = addr;
@@ -1606,33 +1859,7 @@ impl Sleigh {
         }
         p.len = p.states[0].length as usize;
         p.naddr = addr + p.len as u64;
-        self.resolve_handles(p)?;
-        // ParserContext::applyCommits
-        for i in 0..p.pending.len() {
-            let (sym, point, num, mask, value, flow) = p.pending[i];
-            let at = self.sym_handle(sym, p, point)?.offset_offset;
-            match &self.program_ctx {
-                Some(pc) => {
-                    let words = self.ctx_default.len();
-                    let mut pc = pc.lock().map_err(|e| e.to_string())?;
-                    self.journal(&pc, at);
-                    let (v, set) = pc.entry(at).or_insert_with(|| (vec![0; words], vec![0; words]));
-                    if num < words {
-                        v[num] = (v[num] & !mask) | value;
-                        set[num] |= mask;
-                    }
-                }
-                // a flowing change is a change point; one that does not flow covers the one
-                // address (sleigh.cc, ParserContext::applyCommits), a change point where the
-                // next address wraps
-                None => {
-                    let next = self.wrap(self.code_space, at.wrapping_add(1));
-                    let end = (!flow && next > at).then_some(next);
-                    p.changes.commit(at, end, num, mask, value, &self.ctx_default);
-                }
-            }
-        }
-        Ok(p.len)
+        Ok(())
     }
 
     // ------------------------------------------------------------ handles (Sleigh::resolveHandles)
@@ -1654,10 +1881,14 @@ impl Sleigh {
                 _ => return Err("bad varnode list entry".into()),
             },
             Kind::Epsilon => const_handle(0),
-            Kind::Start | Kind::End => Handle {
+            Kind::Start | Kind::End | Kind::Next2 => Handle {
                 space: self.code_space,
                 size: self.spaces[self.code_space as usize].size,
-                offset_offset: if matches!(self.syms[sym].kind, Kind::Start) { p.addr } else { p.naddr },
+                offset_offset: match self.syms[sym].kind {
+                    Kind::Start => p.addr,
+                    Kind::End => p.naddr,
+                    _ => p.next2()?,
+                },
                 ..Handle::default()
             },
             Kind::Operand(o) => self.handle(p, point, o.index),
@@ -1703,8 +1934,15 @@ impl Sleigh {
                     }
                 }
             }
-            C::Next2 => return Err("inst_next2 is not supported".into()),
-            C::Flow => return Err("flowref/flowdest are not supported".into()),
+            C::Next2 => p.next2()?,
+            // ParserContext::getRefAddr and getDestAddr, and the address size of their space
+            C::FlowRef | C::FlowDest | C::FlowRefSize | C::FlowDestSize => {
+                let at = p.call_addr.ok_or("inst_ref and inst_dest need the address of a call (Parse::call_addr)")?;
+                match c {
+                    C::FlowRef | C::FlowDest => at,
+                    _ => self.spaces[self.code_space as usize].size as u64,
+                }
+            }
         })
     }
 
@@ -1746,7 +1984,8 @@ impl Sleigh {
             h.offset_space = self.fix_space(&t.ptrspace, p, point)?;
             if h.offset_space == CONST_SPACE {
                 h.offset_space = NONE;
-                h.offset_offset = self.wrap(h.space, h.offset_offset);
+                // a constant pointer counts the units of its space (AddrSpace::addressToByte)
+                h.offset_offset = self.wrap(h.space, h.offset_offset.wrapping_mul(self.word(h.space)));
             } else {
                 h.offset_size = self.fix(&t.ptrsize, p, point)? as u32;
                 h.temp_space = self.fix_space(&t.temp_space, p, point)?;
@@ -1843,6 +2082,7 @@ impl Sleigh {
             Kind::Epsilon => out.push('0'),
             Kind::Start => hex(out, p.addr as i64),
             Kind::End => hex(out, p.naddr as i64),
+            Kind::Next2 => hex(out, p.next2()? as i64),
             Kind::Operand(o) => {
                 let child = p.states[point as usize].resolve[o.index];
                 if let Some(t) = o.triple {
@@ -2138,6 +2378,13 @@ impl Sleigh {
 
     /// P-code for the instruction last decoded into `p`.
     pub fn pcode(&self, p: &Parse) -> PcodeResult<Vec<PcodeOp>> {
+        // Sleigh::oneInstruction: "Instruction address not aligned", an UnimplError
+        if !p.addr.is_multiple_of(self.alignment) {
+            return Err(PcodeError::Unimplemented);
+        }
+        if let Some(e) = &p.hand_err {
+            return Err(PcodeError::Invalid(e.clone()));
+        }
         if let Some(e) = &p.slot_err {
             return Err(PcodeError::Invalid(format!("delay slot: {e}")));
         }
@@ -2151,6 +2398,8 @@ impl Sleigh {
             label_refs: Vec::new(),
             uniqoff: (p.addr & self.uniq_mask) << 8,
             naddr: p.addr + p.fall as u64,
+            cross: None,
+            cache: p.cache.as_deref(),
         };
         let t = self.ctors[p.states[0].ct].templ.as_ref().ok_or(PcodeError::Unimplemented)?;
         b.build(t, -1, 0)?;
@@ -2242,6 +2491,8 @@ struct Builder<'a> {
     label_refs: Vec<usize>,
     uniqoff: u64,
     naddr: u64, // `inst_next` of the p-code: past the delay slots; a delay slot's own while it is built
+    cross: Option<&'a Parse>, // the instruction a crossbuild runs for (ParserWalker::cross_context)
+    cache: Option<&'a ParseCache>,
 }
 
 impl Builder<'_> {
@@ -2258,7 +2509,7 @@ impl Builder<'_> {
                     self.labels[id] = self.ops.len() as u32;
                 }
                 OP_DELAY_SLOT => self.delay_slot()?,
-                OP_CROSSBUILD => return Err(PcodeError::Invalid("crossbuild is not supported".into())),
+                OP_CROSSBUILD => self.cross_build(op, secnum, point)?,
                 _ => self.dump(op, point)?,
             }
         }
@@ -2266,12 +2517,48 @@ impl Builder<'_> {
         Ok(())
     }
 
-    /// `ConstTpl::fix` for the p-code: `inst_next` is past the delay slots.
+    /// `ConstTpl::fix` for the p-code: `inst_next` is past the delay slots, and the addresses
+    /// are those of the instruction a crossbuild runs for (ParserWalker::getAddr and the like).
     fn fix(&self, c: &C, point: u32) -> Result<u64> {
         match c {
             C::Next => Ok(self.naddr),
+            C::Start | C::Next2 | C::FlowRef | C::FlowRefSize | C::FlowDest | C::FlowDestSize => {
+                self.s.fix(c, self.cross.unwrap_or(self.p), point)
+            }
             _ => self.s.fix(c, self.p, point),
         }
+    }
+
+    /// `SleighBuilder::appendCrossBuild`: a named section of the instruction at another address,
+    /// built in the middle of this one's p-code, from the parse the cache has of it.
+    fn cross_build(&mut self, op: &OpTpl, secnum: i64, point: u32) -> PcodeResult<()> {
+        if secnum >= 0 {
+            return Err(PcodeError::Invalid("CROSSBUILD directive within a named section".into()));
+        }
+        let (Some(vn), Some(VnTpl { off: C::Real(section), .. })) = (op.ins.first(), op.ins.get(1)) else {
+            return Err(PcodeError::Invalid("bad crossbuild template".into()));
+        };
+        let space = self.s.fix_space(&vn.space, self.p, point)?;
+        let addr = self.s.wrap(space, self.fix(&vn.off, point)?);
+        let found = self.cache.and_then(|cache| {
+            let hit = cache.find(addr);
+            if hit.is_none() {
+                cache.missed.set(Some(addr));
+            }
+            hit
+        });
+        let Some(other) = found else {
+            return Err(PcodeError::Invalid("Could not obtain cached crossbuild instruction".into()));
+        };
+        let section = *section as usize;
+        let (outer, cross, uniqoff) = (self.p, self.cross, self.uniqoff);
+        (self.p, self.cross, self.uniqoff) = (other, Some(outer), (addr & self.s.uniq_mask) << 8);
+        let built = match self.s.ctors[other.states[0].ct].named.get(section).and_then(|t| t.as_ref()) {
+            Some(t) => self.build(t, section as i64, 0),
+            None => self.build_empty(0, section as i64),
+        };
+        (self.p, self.cross, self.uniqoff) = (outer, cross, uniqoff);
+        built
     }
 
     /// `SleighBuilder::delaySlot`: the whole p-code of the delay slot instructions, in the
@@ -2424,5 +2711,58 @@ mod default_symbol_tests {
         assert_eq!(pspec_default_symbols(&none), Ok(Vec::new()));
         let unnamed = crate::xml::parse(r#"<s><default_symbols><symbol address="ram:0"/></default_symbols></s>"#);
         assert!(pspec_default_symbols(&unnamed.expect("the spec")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod engine_tests {
+    use super::{const_tpl, e, Elem, ParseCache, Sleigh, C, CACHE_PARSES, CACHE_WINDOW};
+
+    // `inst_ref` and `inst_dest` are the call address of the parse, and their sizes the address
+    // size of the code space (ConstTpl::fix); a parse without one gives a template no value.
+    // No compiled spec has them (only an injected p-code snippet names them), so the elements
+    // are made here.
+    #[test]
+    fn flow_addresses_of_a_parse() {
+        let read = |id| const_tpl(&Elem { id, attrs: Vec::new(), kids: Vec::new() });
+        assert!(matches!(read(e::CONST_FLOWREF), Ok(C::FlowRef)));
+        assert!(matches!(read(e::CONST_FLOWREF_SIZE), Ok(C::FlowRefSize)));
+        assert!(matches!(read(e::CONST_FLOWDEST), Ok(C::FlowDest)));
+        assert!(matches!(read(e::CONST_FLOWDEST_SIZE), Ok(C::FlowDestSize)));
+        let path = Sleigh::default_sla_path();
+        assert!(path.exists(), "{} is missing: run rust/build-sla.sh first", path.display());
+        let sl = Sleigh::load(&path).expect("the .sla");
+        let mut p = sl.new_parse();
+        for c in [C::FlowRef, C::FlowDest, C::FlowRefSize, C::FlowDestSize] {
+            assert!(sl.fix(&c, &p, 0).is_err(), "{c:?}");
+        }
+        p.call_addr = Some(0x401000);
+        assert_eq!(sl.fix(&C::FlowRef, &p, 0), Ok(0x401000));
+        assert_eq!(sl.fix(&C::FlowDest, &p, 0), Ok(0x401000));
+        assert_eq!(sl.fix(&C::FlowRefSize, &p, 0), Ok(8));
+        assert_eq!(sl.fix(&C::FlowDestSize, &p, 0), Ok(8));
+    }
+
+    // DisassemblyCache::getParserContext: an address keeps its entry while seven others take
+    // theirs; the ninth to ask takes its place.
+    #[test]
+    fn parse_cache_is_a_ring() {
+        let mut cache = ParseCache {
+            list: Vec::new(),
+            at: [None; CACHE_PARSES],
+            ready: [false; CACHE_PARSES],
+            table: [0; CACHE_WINDOW],
+            next: 0,
+            missed: Default::default(),
+        };
+        let first = cache.entry(0x1000);
+        assert_eq!(cache.entry(0x1000), first);
+        for i in 1..CACHE_PARSES as u64 {
+            cache.entry(0x1000 + 4 * i);
+        }
+        assert_eq!(cache.at[first], Some(0x1000));
+        assert_eq!(cache.entry(0x2000), first);
+        assert_eq!(cache.at[first], Some(0x2000));
+        assert!(cache.find(0x1000).is_none());
     }
 }

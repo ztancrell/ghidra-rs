@@ -110,18 +110,42 @@ int main(int argc, char **argv) {
     if (!allegrex)
       context.setVariableDefault("RELP", 1);
   } else {
-    context.setVariableDefault("addrsize", x64 ? 2 : 1);
-    context.setVariableDefault("opsize", 1);
+    // x86.pspec's. A .sla without these fields (Toy, Hexagon, avr8) has the defaults of the
+    // command line alone.
+    try {
+      context.setVariableDefault("addrsize", x64 ? 2 : 1);
+      context.setVariableDefault("opsize", 1);
+    } catch (LowlevelError &e) {
+    }
   }
   if (x64) {
     context.setVariableDefault("rexprefix", 0);
     context.setVariableDefault("longMode", 1);
   }
   // the defaults given on the command line, as `ghidra-rs disasm --context` (TMode=1: a Thumb sweep)
+  // Two of them are no context fields: `badstep=<bytes>`, the bytes skipped at a word that does
+  // not decode, and `truncate=<space>:<size>`, a <truncate_space> of the language's .ldefs.
+  int4 step = 0;
   for (int4 i = 5; i < argc; ++i) {
     char *eq = strchr(argv[i], '=');
     if (eq == 0) continue;
     string name(argv[i], eq - argv[i]);
+    if (name == "badstep") {
+      step = atoi(eq + 1);
+      continue;
+    }
+    if (name == "truncate") {
+      const char *colon = strchr(eq + 1, ':');
+      if (colon == 0) continue;
+      istringstream ts("<truncate_space space=\"" + string(eq + 1, colon - eq - 1) + "\" size=\"" + string(colon + 1) + "\"/>");
+      Document *tdoc = xml_tree(ts);
+      XmlDecode decoder(&trans, tdoc->getRoot());
+      TruncationTag tag;
+      tag.decode(decoder);
+      trans.truncateSpace(tag);
+      delete tdoc;
+      continue;
+    }
     uintm v = strtoul(eq + 1, 0, 0);
     context.setVariableDefault(name, v);
     if (name == "TMode" && v == 1) thumb = true;
@@ -153,7 +177,7 @@ int main(int argc, char **argv) {
       a += len;
     } catch (LowlevelError &e) {
       printf("%016llx  (bad)\n", (unsigned long long)a);
-      a += badstep;
+      a += step > 0 ? step : badstep;
     }
   }
   return 0;

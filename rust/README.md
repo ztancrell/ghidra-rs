@@ -33,7 +33,7 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
 | 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-07, desktop, branch `own-gap` on master `9af12022f8`, "The own-facts gap on master `9af12022f8`"): 452 / 499 (90.6%) with Java's function list (2026-12-09, branch `own-gap-both` on master `30db070b4e`: the suspect-constant rule, the zero read from memory and a register's own symbol for no value, "Both rules together"; Superseded: 447 / 499 (89.6%) on branch `own-gap2` alone, "The suspect-constant rule", and 447 / 499 on branch `own-gap3` alone, "The zero read from memory, and the two open groups traced"; 442 / 499 (88.6%), 2026-12-07) and 265 / 499 (53.1%) with plain discovery (not rerun with these rules) (after master `4c6e25c532` merged) (with `--exports`, "The loader's purge of an import"). Superseded (2026-12-06): 425 / 499 (85.2%) with Java's function list on master `f86c2fdf00` (branch `own-silent`), 423 / 499 (84.8%) on branch `m3-rest` with master `a0dd7ff5e3`; the two together are not measured at this merge. With plain discovery 255 / 499 (51.1%) on both. Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
 | 3. Decompiler | most stages ported | M500 with Java's facts on branch `m3-loud5` with master `57b9fda692` merged (desktop, 2026-12-07, `d0dc9d1579`, "Java-facts gap, the float-extension join"): 487 / 499 (97.6%; loud 3, silent 9) against the Java C captured on the Mac; Superseded: 484 / 499 (loud 6, silent 9), branch `m3-rest` with master `a0dd7ff5e3` merged (desktop, 2026-12-06, "`m3-rest` brought up to master"), the code of master `57b9fda692`; 480 / 499 (loud 10, silent 9), master `a0dd7ff5e3` before `m3-rest`; 489 / 499, 0 silent, against an earlier capture not on the desktop now; branch `m3-rest` 493 / 499 (2026-11-25), against that earlier capture too; branch `m3-loud6` (from `m3-rest` with master merged in) 494 / 499 and branch `m3-loud5` (from `m3-loud6`) 496 / 499 (MacBook, 2026-12-04), against that earlier capture too |
-| 4. More processors, project DB | in part | MIPS-1, -2, -5 done; on the retail SOCOM `BOOT.BIN` (2026-12-09): MIPS-3 13,592 / 13,593 of Java's functions, 13,559 with Java's body (switch tables by pattern), MIPS-4 first step 500 / 500 `print C` identical on `socom-retail500`, 49 / 50 on `socom-retail50` (branch `mips-m4-all`; Superseded: 499 / 500 before the join of two call inputs, and the beta's 11,398 / 11,399 and 497 / 500); AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 4 (2026-12-14, branch `aarch64-s4`, [docs/ports/aarch64.md](../docs/ports/aarch64.md)): `analyze` finds 438 / 439 of Java 12.3's functions on it, 0 extra (GCC Exception Handlers' references and disassembly, the loader's `.got` pointers, Function Start Search After Data, Shared Return Calls after the no-return analyzer), and `print C` is identical to `decomp_dbg` on 93 / 100 sampled functions of it, loud 7, silent 0 (Superseded: step 3's 430 / 439, 6 extra, its FDE rule and "decompiler not started", "AArch64, step 3"; step 2's 258 / 439, 0 extra); PowerPC step 1 (2026-12-14): `disasm` identical to the C++ engine on 34,248 / 34,248 words of Debian ports' powerpc `ls` (PowerPC:BE:32:default, the first big-endian target), PowerPC step 2 (2026-12-14): `analyze` finds 406 / 433 of Java 12.3's functions on it, 7 extra, with GCC Exception Handlers' disassembly at the FDEs and Repair Flow Damage on (no thunks, switch recovery or address analyzer yet: "PowerPC, step 2"; Superseded: 330 / 433, 11 extra, the repair off, "PowerPC, step 1"); PowerPC step 3 (2026-12-14, branch `ppc-s3`, [docs/ports/ppc.md](../docs/ports/ppc.md)): `analyze` finds 414 / 433 with 10 extra and 31,613 of the 31,630 instructions of Java (the `bctr` switch cases come from the jump-table recovery of the decompiler), and the decompiler takes big-endian code: `print C` is identical to `decomp_dbg` on 94 of the 99 sampled functions the reference finishes, 5 loud, 0 silent (Superseded: 0 loud and 5 silent, before the one family of differences stopped loudly; 406 / 433 with 7 extra and 26,771 instructions in step 2, and "decompiler not started"); ARM step 1 (2026-12-14, branch `arm32-s1`): `disasm` identical to the C++ engine on the whole `.text` of Debian's armhf `ls`, as an ARM sweep (17,762 decoded) and as a Thumb sweep (20,798), 0 differing lines; `analyze` finds 185 / 283 of Java 12.3's functions on it, 13 extra (no pattern search, ARM constant analyzer or PLT thunks yet: "ARM, step 1"), decompiler not started (Superseded: "ARM (32-bit) not started"); ARM step 2 (2026-12-14, branch `arm32-s2`, [docs/ports/arm.md](../docs/ports/arm.md)): `analyze` finds 278 / 283 of Java 12.3's functions on it, 8 extra (Function Start Search with ARM_LE_patterns.xml, the PLT thunks, the `tbb`/`tbh` tables by pattern, the code behind the pointers in data; Superseded: step 1's 185 / 283, 13 extra), and `print C` is identical to the C++ reference on 86 of the 88 functions it finishes of a sample of 100, ARM and Thumb (loud 2, silent 0; Superseded: "decompiler not started"); project store in part |
+| 4. More processors, project DB | in part | MIPS-1, -2, -5 done; on the retail SOCOM `BOOT.BIN` (2026-12-09): MIPS-3 13,592 / 13,593 of Java's functions, 13,559 with Java's body (switch tables by pattern), MIPS-4 first step 500 / 500 `print C` identical on `socom-retail500`, 49 / 50 on `socom-retail50` (branch `mips-m4-all`; Superseded: 499 / 500 before the join of two call inputs, and the beta's 11,398 / 11,399 and 497 / 500); AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 4 (2026-12-14, branch `aarch64-s4`, [docs/ports/aarch64.md](../docs/ports/aarch64.md)): `analyze` finds 438 / 439 of Java 12.3's functions on it, 0 extra (GCC Exception Handlers' references and disassembly, the loader's `.got` pointers, Function Start Search After Data, Shared Return Calls after the no-return analyzer), and `print C` is identical to `decomp_dbg` on 93 / 100 sampled functions of it, loud 7, silent 0 (Superseded: step 3's 430 / 439, 6 extra, its FDE rule and "decompiler not started", "AArch64, step 3"; step 2's 258 / 439, 0 extra); PowerPC step 1 (2026-12-14): `disasm` identical to the C++ engine on 34,248 / 34,248 words of Debian ports' powerpc `ls` (PowerPC:BE:32:default, the first big-endian target), PowerPC step 2 (2026-12-14): `analyze` finds 406 / 433 of Java 12.3's functions on it, 7 extra, with GCC Exception Handlers' disassembly at the FDEs and Repair Flow Damage on (no thunks, switch recovery or address analyzer yet: "PowerPC, step 2"; Superseded: 330 / 433, 11 extra, the repair off, "PowerPC, step 1"); PowerPC step 3 (2026-12-14, branch `ppc-s3`, [docs/ports/ppc.md](../docs/ports/ppc.md)): `analyze` finds 414 / 433 with 10 extra and 31,613 of the 31,630 instructions of Java (the `bctr` switch cases come from the jump-table recovery of the decompiler), and the decompiler takes big-endian code: `print C` is identical to `decomp_dbg` on 94 of the 99 sampled functions the reference finishes, 5 loud, 0 silent (Superseded: 0 loud and 5 silent, before the one family of differences stopped loudly; 406 / 433 with 7 extra and 26,771 instructions in step 2, and "decompiler not started"); ARM step 1 (2026-12-14, branch `arm32-s1`): `disasm` identical to the C++ engine on the whole `.text` of Debian's armhf `ls`, as an ARM sweep (17,762 decoded) and as a Thumb sweep (20,798), 0 differing lines; `analyze` finds 185 / 283 of Java 12.3's functions on it, 13 extra (no pattern search, ARM constant analyzer or PLT thunks yet: "ARM, step 1"), decompiler not started (Superseded: "ARM (32-bit) not started"); ARM step 2 (2026-12-14, branch `arm32-s2`, [docs/ports/arm.md](../docs/ports/arm.md)): `analyze` finds 278 / 283 of Java 12.3's functions on it, 8 extra (Function Start Search with ARM_LE_patterns.xml, the PLT thunks, the `tbb`/`tbh` tables by pattern, the code behind the pointers in data; Superseded: step 1's 185 / 283, 13 extra), and `print C` is identical to the C++ reference on 86 of the 88 functions it finishes of a sample of 100, ARM and Thumb (loud 2, silent 0; Superseded: "decompiler not started"); SLEIGH engine gaps (2026-12-14, branch `w1-engine`, [docs/ports/sleigh-engine.md](../docs/ports/sleigh-engine.md)): `crossbuild`, `inst_next2`, word-addressed and truncated spaces, flowref and flowdest; text and p-code identical to the C++ engine on clang Hexagon, avr8 and truncated MIPS n32 code, and on 6 of Toy's 13 specs (the other 7 differ in 20 lines, a 2-parse fault of the C++ engine; 0 against a build with 8 parses); a misaligned instruction or one whose handles do not resolve now decodes with no p-code; project store in part |
 
 There is no single overall percentage: two of four milestones are done, and the open work
 in 3 and 4 is not sized. The `m3-rest` `tools/bars.sh` pass is measured (2026-12-07, desktop):
@@ -120,9 +120,15 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
   GNU demangler"); `tools/gnu-syms.sh` and `tools/ghidra/GnuParseDump.java` check them.
 - `ghidra-rs/tests/abi.rs`: register reads and writes (sub-registers as base-register bytes)
   of a few fixed instructions.
+- `ghidra-rs/tests/sleigh_engine.rs`: `inst_next2`, `crossbuild`, word-addressed and truncated
+  spaces on Toy, Hexagon, avr8 and MIPS bytes (`../docs/ports/sleigh-engine.md`).
+- `ghidra-rs/examples/sleigh_sweep.rs`: the twin of `tools/sleigh_ref.cc` on ghidra-rs's engine, a
+  sweep of a raw code file for a language `disasm` has no loader for.
 - `build-sla.sh`: builds Ghidra's SLEIGH compiler and compiles `x86-64.sla`, `x86.sla`,
   MIPS's `mips32le.sla`, `AARCH64.sla`, ARM's `ARM8_le.sla`, PowerPC's `ppc_32_be.sla` and the
   PSP's `allegrex.sla`.
+  Five more only the engine's tests read: Toy's `toy_builder_be.sla` and `toy_wsz_be.sla`,
+  `hexagon.sla`, Atmel's `avr8.sla` and MIPS's `mips64le.sla`.
 - `processors/Allegrex/`: the Allegrex (PSP) SLEIGH spec of ghidra-allegrex, copied unmodified
   (`data/languages`), with its `LICENSE` (Apache 2.0) and a `NOTICE` naming the source commit
   ("Allegrex (MIPS-2)").
@@ -190,7 +196,7 @@ Needs Rust (stable), and g++, make and zlib headers for the SLEIGH compiler.
 
 ```sh
 cd rust
-./build-sla.sh             # once, and again whenever the x86, MIPS, AArch64, PowerPC, ARM or Allegrex .slaspec/.sinc files change
+./build-sla.sh             # once, and again whenever the x86, MIPS, AArch64, PowerPC, ARM, Toy, Hexagon, Atmel or Allegrex .slaspec/.sinc files change
 cargo build --release
 cargo test --release
 ```
@@ -210,6 +216,10 @@ bison/flex outputs, so the upstream tree is not touched) and runs, for `x86-64`,
 sleigh_opt Ghidra/Processors/x86/data/languages/x86-64.slaspec \
            Ghidra/Processors/x86/data/languages/x86-64.sla
 ```
+
+It also compiles five specs that only the engine's tests read (`tests/sleigh_engine.rs`,
+`../docs/ports/sleigh-engine.md`): Toy's `toy_builder_be` and `toy_wsz_be`, `hexagon` (239 KB),
+Atmel's `avr8` (12 KB) and MIPS's `mips64le` (177 KB).
 
 The output (about 500 KB each for x86) lands next to its `.slaspec`, where Ghidra itself keeps
 it. Upstream gitignores `*.sla`, so it is not committed. The file is `"sla"`, a version byte (4), then a zlib stream holding
@@ -10920,6 +10930,7 @@ came up on the sample.
   which is not named after it: `Sleigh::arm_load`.
 - **Nothing of `crossbuild`, `inst_next2` or flowref/flowdest was needed**: the ARM `.sinc`
   files do not use them (`grep` finds none), so they stay unported.
+  Superseded (2026-12-14, branch `w1-engine`): they are ported (`../docs/ports/sleigh-engine.md`).
 - **The context of a sweep is the C++ engine's** (`ContextDb` in `sleigh.rs`, a port of
   context.cc's ContextInternal): a flowing `globalset` (TMode at the target of a `blx`) is a
   change point that holds in address order up to the next point that set the same bits; one
@@ -11137,6 +11148,8 @@ with output sent to `/dev/null`:
   The x86 specs do not use them. `crossbuild`, `inst_next2` and flowref/flowdest are not
   implemented. Superseded (2026-11-26, branch `mips-m1`): "Delay slots ... are not
   implemented"; they are ("MIPS32 and the PSP (MIPS-1)").
+  Superseded (2026-12-14, branch `w1-engine`): "`crossbuild`, `inst_next2` and flowref/flowdest are
+  not implemented"; they are (`../docs/ports/sleigh-engine.md`).
 
 ## PowerPC, step 1 (branch `ppc-s1`, 2026-12-14)
 
@@ -11475,6 +11488,14 @@ whose path contains `mips` (see "MIPS32 and the PSP (MIPS-1)"; a directory named
 the path counts too, so an x86 `.sla` under one gets the wrong defaults), and
 the 32-bit ones of `x86.pspec` (`addrsize=1`, `opsize=1`) otherwise. `ghidra-rs disasm` picks
 `x86.sla` by itself for a 32-bit binary.
+
+Superseded (2026-12-14, branch `w1-engine`): "the 32-bit ones of `x86.pspec` ... otherwise" holds
+for a `.sla` that has these two fields; one that has not (Toy, Hexagon, avr8) gets the defaults of
+the command line alone. Two of those are no context fields: `badstep=<bytes>`, the bytes skipped
+at a word that does not decode, and `truncate=<space>:<size>`, a `<truncate_space>` of the
+language's `.ldefs`. For a language `disasm` has no loader for, the other side of the comparison
+is `cargo run --release --example sleigh_sweep`, with the same arguments; its context defaults
+are those of the `.pspec` named after the `.sla` (`../docs/ports/sleigh-engine.md`).
 
 Results on 2026-11-11 with context read from the `.pspec` (Milestone 2):
 
