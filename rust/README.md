@@ -16,6 +16,8 @@ switch tables by pattern it finds 430 of the 439, 6 extra ("AArch64, step 3").
 PowerPC step 1 (2026-12-14): `disasm` and `analyze` take a big-endian 32-bit PowerPC ELF, the
 first big-endian target; `analyze` finds 330 of Java's 433 functions on Debian ports' powerpc
 `ls`, 11 extra ("PowerPC, step 1").
+ARM step 1 (2026-12-14): `disasm` and `analyze` take a little-endian ARM ELF32, ARM and Thumb
+("ARM, step 1").
 See `../DESIGN.md` for the scope and plan.
 
 ## Status (2026-12-06)
@@ -29,7 +31,7 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
 | 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-07, desktop, branch `own-gap` on master `9af12022f8`, "The own-facts gap on master `9af12022f8`"): 452 / 499 (90.6%) with Java's function list (2026-12-09, branch `own-gap-both` on master `30db070b4e`: the suspect-constant rule, the zero read from memory and a register's own symbol for no value, "Both rules together"; Superseded: 447 / 499 (89.6%) on branch `own-gap2` alone, "The suspect-constant rule", and 447 / 499 on branch `own-gap3` alone, "The zero read from memory, and the two open groups traced"; 442 / 499 (88.6%), 2026-12-07) and 265 / 499 (53.1%) with plain discovery (not rerun with these rules) (after master `4c6e25c532` merged) (with `--exports`, "The loader's purge of an import"). Superseded (2026-12-06): 425 / 499 (85.2%) with Java's function list on master `f86c2fdf00` (branch `own-silent`), 423 / 499 (84.8%) on branch `m3-rest` with master `a0dd7ff5e3`; the two together are not measured at this merge. With plain discovery 255 / 499 (51.1%) on both. Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
 | 3. Decompiler | most stages ported | M500 with Java's facts on branch `m3-loud5` with master `57b9fda692` merged (desktop, 2026-12-07, `d0dc9d1579`, "Java-facts gap, the float-extension join"): 487 / 499 (97.6%; loud 3, silent 9) against the Java C captured on the Mac; Superseded: 484 / 499 (loud 6, silent 9), branch `m3-rest` with master `a0dd7ff5e3` merged (desktop, 2026-12-06, "`m3-rest` brought up to master"), the code of master `57b9fda692`; 480 / 499 (loud 10, silent 9), master `a0dd7ff5e3` before `m3-rest`; 489 / 499, 0 silent, against an earlier capture not on the desktop now; branch `m3-rest` 493 / 499 (2026-11-25), against that earlier capture too; branch `m3-loud6` (from `m3-rest` with master merged in) 494 / 499 and branch `m3-loud5` (from `m3-loud6`) 496 / 499 (MacBook, 2026-12-04), against that earlier capture too |
-| 4. More processors, project DB | in part | MIPS-1, -2, -5 done; on the retail SOCOM `BOOT.BIN` (2026-12-09): MIPS-3 13,592 / 13,593 of Java's functions, 13,559 with Java's body (switch tables by pattern), MIPS-4 first step 500 / 500 `print C` identical on `socom-retail500`, 49 / 50 on `socom-retail50` (branch `mips-m4-all`; Superseded: 499 / 500 before the join of two call inputs, and the beta's 11,398 / 11,399 and 497 / 500); AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 3 (2026-12-14): `analyze` finds 430 / 439 of Java 12.3's functions on it, 6 extra (Function Start Search, the PLT thunks, the FDE starts, switch tables by pattern: "AArch64, step 3"; Superseded: step 2's 258 / 439, 0 extra), decompiler not started (Superseded: "analysis and decompiler not started"); PowerPC step 1 (2026-12-14): `disasm` identical to the C++ engine on 34,248 / 34,248 words of Debian ports' powerpc `ls` (PowerPC:BE:32:default, the first big-endian target), `analyze` finds 330 / 433 of Java 12.3's functions on it, 11 extra (no thunks, switch recovery, address analyzer or Repair Flow Damage yet: "PowerPC, step 1"), decompiler not started; ARM (32-bit) not started; project store in part |
+| 4. More processors, project DB | in part | MIPS-1, -2, -5 done; on the retail SOCOM `BOOT.BIN` (2026-12-09): MIPS-3 13,592 / 13,593 of Java's functions, 13,559 with Java's body (switch tables by pattern), MIPS-4 first step 500 / 500 `print C` identical on `socom-retail500`, 49 / 50 on `socom-retail50` (branch `mips-m4-all`; Superseded: 499 / 500 before the join of two call inputs, and the beta's 11,398 / 11,399 and 497 / 500); AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 3 (2026-12-14): `analyze` finds 430 / 439 of Java 12.3's functions on it, 6 extra (Function Start Search, the PLT thunks, the FDE starts, switch tables by pattern: "AArch64, step 3"; Superseded: step 2's 258 / 439, 0 extra), decompiler not started (Superseded: "analysis and decompiler not started"); PowerPC step 1 (2026-12-14): `disasm` identical to the C++ engine on 34,248 / 34,248 words of Debian ports' powerpc `ls` (PowerPC:BE:32:default, the first big-endian target), `analyze` finds 330 / 433 of Java 12.3's functions on it, 11 extra (no thunks, switch recovery, address analyzer or Repair Flow Damage yet: "PowerPC, step 1"), decompiler not started; ARM step 1 (2026-12-14, branch `arm32-s1`): `disasm` identical to the C++ engine on the whole `.text` of Debian's armhf `ls`, as an ARM sweep (17,762 decoded) and as a Thumb sweep (20,798), 0 differing lines; `analyze` finds 185 / 283 of Java 12.3's functions on it, 13 extra (no pattern search, ARM constant analyzer or PLT thunks yet: "ARM, step 1"), decompiler not started (Superseded: "ARM (32-bit) not started"); project store in part |
 
 There is no single overall percentage: two of four milestones are done, and the open work
 in 3 and 4 is not sized. The `m3-rest` `tools/bars.sh` pass is measured (2026-12-07, desktop):
@@ -76,7 +78,9 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
   decompiler on MIPS (MIPS-4)").
 - `ghidra-rs/tests/decode.rs`: decodes a fixed byte sequence and checks text and p-code; a
   MIPS32 `jal` with its delay slot; an Allegrex VFPU `vdot.t` and integer `max`; an AArch64
-  `stp`.
+  `stp`; ARM and Thumb instructions with a `blx` mode switch and an IT block.
+- `tools/arm-ref.sh`: the ARM step 1 check: Java's auto-analysis of an ARM ELF against
+  `analyze --purges` ("ARM, step 1").
 - `ghidra-rs/src/abi.rs`: port of CheckAbiCallers.java: per-byte register liveness walks
   over p-code register reads and writes.
 - `ghidra-rs/tests/analysis.rs`: function discovery and both CSV writers on a fixed 32-bit blob;
@@ -107,7 +111,7 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
 - `ghidra-rs/tests/abi.rs`: register reads and writes (sub-registers as base-register bytes)
   of a few fixed instructions.
 - `build-sla.sh`: builds Ghidra's SLEIGH compiler and compiles `x86-64.sla`, `x86.sla`,
-  MIPS's `mips32le.sla`, `AARCH64.sla` and the PSP's `allegrex.sla`.
+  MIPS's `mips32le.sla`, `AARCH64.sla`, ARM's `ARM8_le.sla` and the PSP's `allegrex.sla`.
 - `processors/Allegrex/`: the Allegrex (PSP) SLEIGH spec of ghidra-allegrex, copied unmodified
   (`data/languages`), with its `LICENSE` (Apache 2.0) and a `NOTICE` naming the source commit
   ("Allegrex (MIPS-2)").
@@ -175,7 +179,7 @@ Needs Rust (stable), and g++, make and zlib headers for the SLEIGH compiler.
 
 ```sh
 cd rust
-./build-sla.sh             # once, and again whenever the x86, MIPS, AArch64, PowerPC or Allegrex .slaspec/.sinc files change
+./build-sla.sh             # once, and again whenever the x86, MIPS, AArch64, PowerPC, ARM or Allegrex .slaspec/.sinc files change
 cargo build --release
 cargo test --release
 ```
@@ -187,7 +191,8 @@ into `rust/target/sleigh-build`, builds the `sleigh_opt` target there (using the
 bison/flex outputs, so the upstream tree is not touched) and runs, for `x86-64`, `x86`,
 `mips32le` (in `Ghidra/Processors/MIPS/data/languages`; 166 KB), `AARCH64` (in
 `Ghidra/Processors/AARCH64/data/languages`; 495 KB), `ppc_32_be` (in
-`Ghidra/Processors/PowerPC/data/languages`; 137 KB) and `allegrex` (in
+`Ghidra/Processors/PowerPC/data/languages`; 137 KB), `ARM8_le` (in
+`Ghidra/Processors/ARM/data/languages`; 276 KB) and `allegrex` (in
 `rust/processors/Allegrex/data/languages`; 68 KB):
 
 ```sh
@@ -213,15 +218,17 @@ to it otherwise. A little-endian AArch64 ELF gets `AARCH64.sla` with `AARCH64.ps
 language `AARCH64:LE:64:v8A` of `AARCH64.ldefs`; "AArch64, step 1"). A big-endian 32-bit
 PowerPC ELF gets `ppc_32_be.sla` with `ppc_32.pspec` (`PowerPC:BE:32:default` of `ppc.ldefs`;
 "PowerPC, step 1").
+ A little-endian ARM ELF
+gets `ARM8_le.sla` with `ARMt.pspec` (the language `ARM:LE:32:v8` of `ARM.ldefs`; "ARM, step 1").
 
 ## Usage
 
 ```sh
-ghidra-rs disasm <binary|psp-prx> [--func <symbol>|--addr <hex>] [--count N] [--pcode] [--sla <file>]
+ghidra-rs disasm <binary|psp-prx> [--func <symbol>|--addr <hex>] [--count N] [--pcode] [--context <name>=<value>] [--sla <file>]
 ```
 
 The binary is an ELF, PE or Mach-O file for x86-64 or 32-bit x86, a little-endian MIPS32 ELF,
-a little-endian AArch64 ELF ("AArch64, step 1"), a big-endian 32-bit PowerPC ELF ("PowerPC, step 1"), or a PSP PRX (loaded at 0x08804000 with its relocations applied; addresses are loaded
+a little-endian AArch64 ELF ("AArch64, step 1"), a big-endian 32-bit PowerPC ELF ("PowerPC, step 1"), a little-endian ARM ELF ("ARM, step 1"), or a PSP PRX (loaded at 0x08804000 with its relocations applied; addresses are loaded
 addresses, a line on stderr counts the relocations, and `--func` is refused). For a PRX a
 second line on stderr describes the module, a `<name>:` line precedes each import stub and
 exported function, and a `j` or `jal` to one ends in `  ; <name>` ("PSP module info, imports
@@ -234,10 +241,12 @@ and NID names (MIPS-5)"). No other file gets names in `disasm`.
 - `--count`: maximum number of instructions (default 20, or the whole symbol with `--func`).
   The sweep also stops at the end of the containing section.
 - `--pcode`: print the p-code ops under each instruction.
+- `--context <name>=<value>`: a context default, over the `.pspec`'s (`TMode=1`: an ARM file
+  is swept as Thumb; "ARM, step 1"). May be given more than once.
 
 Output is `address  bytes  MNEMONIC operands` in Ghidra's spelling. Bytes Ghidra's spec
 cannot decode print as `(bad: ...)`, and the sweep moves on one byte (on MIPS and AArch64: the
-whole 4-byte word).
+whole 4-byte word; on ARM 4 bytes, 2 in a Thumb sweep).
 
 ```
 $ ghidra-rs disasm /usr/bin/ls --count 2 --pcode
@@ -10744,6 +10753,190 @@ the facts. Provenance: the desktop, through `heavy-run` (release build 38 s, ghi
 outputs in `rust/target/aarch64-ref/`. Tests: `aarch64_patterns_and_plt_slot` (`analysis.rs`),
 `discover_functions_aarch64` (`tests/analysis.rs`).
 
+## ARM, step 1 (branch `arm32-s1`, 2026-12-14)
+
+`disasm` and `analyze` take a little-endian ARM ELF32: the language `ARM:LE:32:v8` of
+`ARM.ldefs` (Ghidra's choice for an ARM ELF), ARM and Thumb. The decompiler, the facts,
+`--store` and `--abi-callers` refuse the file. No 32-bit address limit or other loud stop
+came up on the sample.
+
+- `build-sla.sh` compiles `Ghidra/Processors/ARM/data/languages/ARM8_le.slaspec` into
+  `ARM8_le.sla` next to it (276 KB). Its processor spec is `ARMt.pspec` (TMode 0, LRset 0),
+  which is not named after it: `Sleigh::arm_load`.
+- **Nothing of `crossbuild`, `inst_next2` or flowref/flowdest was needed**: the ARM `.sinc`
+  files do not use them (`grep` finds none), so they stay unported.
+- **The context of a sweep is the C++ engine's** (`ContextDb` in `sleigh.rs`, a port of
+  context.cc's ContextInternal): a flowing `globalset` (TMode at the target of a `blx`) is a
+  change point that holds in address order up to the next point that set the same bits; one
+  that does not flow (`condit`, the state of an IT block, at `inst_next`) covers that one
+  address. Superseded: the replay of every earlier commit in address order, which let a
+  flowing change run past a later non-flowing one; the MIPS and x86 specs never showed it.
+- `disasm --context <name>=<value>` sets a context default as a `<context_set>` entry does:
+  `--context TMode=1` sweeps as Thumb. A word that does not decode is skipped whole: 4 bytes,
+  2 in a Thumb sweep. `tools/sleigh_ref.cc` takes the same as trailing `<name>=<value>`
+  arguments (after `pcode`, or `text` for no p-code).
+- `disasm` without `--addr` starts at the ELF entry as the file has it, Thumb bit and all
+  (not handled: pass `--addr` and `--context TMode=1`).
+
+### The sample
+
+Debian's `coreutils` 9.7-3 for armhf (trixie), from the official mirror; only `ls` is taken
+out of it, as data (nothing of the package is run). It is stripped (no `$a`/`$t` mapping
+symbols) and mostly Thumb-2, with ARM code in `.plt`.
+
+| | |
+|---|---|
+| package | `coreutils_9.7-3_armhf.deb` (`https://deb.debian.org/debian/pool/main/c/coreutils/`) |
+| sha256 of the `.deb` | `6df222dd53265e43122806fe23194f0c75ef2367ca63fb40b3e1853285675f46` (the value of trixie's `main/binary-armhf/Packages` index) |
+| sha256 of `usr/bin/ls` | `7639f69d308082d352a87c5be7f1e49a2ca2367c91cde96fa7ec9ebeb5f7a1ee` |
+| `.text` | 0x23a0, 0x11588 bytes (71,048) |
+
+```sh
+mkdir -p target/corpus-armhf/x && cd target/corpus-armhf
+curl -fsS -O https://deb.debian.org/debian/pool/main/c/coreutils/coreutils_9.7-3_armhf.deb
+ar x coreutils_9.7-3_armhf.deb data.tar.xz && tar -xf data.tar.xz -C x ./usr/bin/ls && rm data.tar.xz
+```
+
+### Against the C++ engine (2026-12-14)
+
+The whole `.text`, linear sweep, text and p-code, twice: once starting as ARM and once as
+Thumb. A stripped file does not say which bytes are which, so each sweep decodes all 71,048
+bytes its own way, and the `blx` instructions it meets switch the mode at their targets on
+both engines (a Thumb sweep turns ARM from the lowest such target on, and back).
+
+```sh
+cd target && mkdir -p arm-check && cd arm-check
+dd if=../corpus-armhf/x/usr/bin/ls of=text.raw bs=1 skip=$((0x23a0)) count=$((0x11588))
+for m in 0 1; do
+  ../release/ghidra-rs disasm ../corpus-armhf/x/usr/bin/ls --addr 23a0 --count 1000000000 --pcode --context TMode=$m > rs-full-$m.txt
+  ../sleigh_ref ../../../Ghidra/Processors/ARM/data/languages/ARM8_le.sla text.raw 23a0 pcode TMode=$m > ref-$m.txt
+  sed -E 's/^([0-9a-f]{16})  ([0-9a-f]{2} ?)+ +/\1  /; s/^([0-9a-f]{16})  \(bad.*/\1  (bad)/; s/    <no p-code.*/    <no p-code>/' rs-full-$m.txt > rs-$m.txt
+  cmp rs-$m.txt ref-$m.txt
+done
+```
+
+| | ARM sweep (`TMode=0`) | Thumb sweep (`TMode=1`) |
+|---|---|---|
+| decoded, text and p-code identical to the C++ engine | 17,762 | 20,798 |
+| decoded, no p-code | 0 | 0 |
+| not decodable on both engines (skipped 4 or 2 bytes) | 5,496 | 6,063 |
+| distinct mnemonics | 786 | 893 |
+| differing lines | 0 of 136,987 | 0 of 159,449 |
+
+What this run does not show: much of each sweep is code read in the wrong mode, which is a
+wide test of the decoder but not the program's own instructions (those are the 21,404 of
+Java's listing below, which was not compared line by line with `disasm`); one binary; no
+big-endian file, no other ARM language (`ARM7_le`, Cortex), no `$a`/`$t` symbols. Tests:
+`decode_arm` (`tests/decode.rs`: an ARM `adr`, a Thumb `push`, a `blx` that turns its target
+ARM, an `ite` block, each as `sleigh_ref` prints it).
+
+### `analyze` (functions by flow)
+
+```sh
+ghidra-rs analyze target/corpus-armhf/x/usr/bin/ls --purges purges.txt
+```
+
+How it is wired (`analysis.rs`; the rest is the code the ELF images run):
+
+- **The image.** `Image::from_elf_arm`, ElfProgramBuilder's steps on the 32-bit structures:
+  sections as blocks, a PIE moved to 0x10000 (ElfLoadAdapter.getDefaultImageBase), the symbol
+  tables' functions, the entry point, `DT_INIT`/`DT_FINI`, the init and fini arrays, the
+  EXTERNAL block (4-byte entries), and the `SHT_REL` relocations of
+  `ARM_ElfRelocationHandler.java`: `R_ARM_RELATIVE` (:76-83), `ABS32` (:119-127), `GLOB_DAT`
+  (:272-282), `JUMP_SLOT` (:285-297). The image has `arm` beside `elf64` (the flag of the ELF
+  paths; pointers are 4 bytes).
+- **Thumb marks.** As ARM_ElfExtension: a function symbol or an entry with the low bit set
+  is Thumb code at the address without it, and `$t`/`$a` store TMode (`Image::arm_tmode`).
+- **The context goes with the flow, as in Java's Disassembler**, not in address order:
+  `Image::arm_context` switches the `Sleigh` to a context kept by address
+  (`use_program_context`). An instruction is decoded with what is stored at its address;
+  `decode_ops` passes the flowing bits (TMode) on to the fall-through and the target
+  (`flow_context`, the first flow to arrive wins), and a `globalset` stores its bits at its
+  address (`blx`: the other mode at the target; `it`: the condition at the next instruction).
+- **Flow types** from the p-code. A conditional instruction is a skip to the next
+  instruction: a jump it may skip is conditional, and a return or computed jump it may skip
+  (`bxeq lr`, `popne {pc}`) falls through too.
+- **The fold** is the ELF one with 4-byte registers, `sp` and the `<killedbycall>` registers
+  of `ARM.cspec`'s default prototype. `.plt` is disassembled whole at load
+  (processPLTSection skips nothing for EM_ARM).
+
+Not handled in this step (named in the run's first warning):
+
+- **Function Start Search** (`ARM_LE_patterns.xml`, `ARM_switch_patterns.xml`), with the
+  thunk patterns that make the PLT stubs functions.
+- **The ARM constant analyzer** (`ArmAnalyzer.java`): the mode of a `bx`/`blx` through a
+  register (`bx pc` among them), `ldr pc`, the `tbb`/`tbh` and `add pc` switch tables, the
+  references of pc-relative loads (the pointer to `main` that `_start` loads from the GOT).
+- **Code pointers in data** with the Thumb bit, the GCC exception tables, Function ID,
+  DWARF, a big-endian file, an `ET_REL` object, RELA and RELR sections, every relocation type
+  but the four above (counted in a warning).
+
+To confirm (choices made without the user):
+
+- A second ELF loader beside `Image::elf`, which is written on the 64-bit structures
+  (marked `lean:`; upgrade: one loader generic over the ELF class). It also kept the edits
+  to the loader the AArch64 work shares small.
+- `elf64` is set on an ARM image so that the ELF paths of the analysis run; its name is now
+  wrong for one of its users.
+- A conditional return is a `Flow::CondJump` without a target (marked `lean:`).
+- The context by address lives in the `Sleigh` (as the C++ engine's translator holds its
+  ContextDatabase), behind a mutex.
+
+### Against Java (armhf `ls`, 2026-12-14)
+
+Java is headless Ghidra 12.3 DEV (the build of "AArch64, step 2"), plain auto-analysis on a
+fresh import, which picks `ARM:LE:32:v8:default`; `tools/arm-ref.sh` is `tools/aarch64-ref.sh`
+for this language. Java's functions in its EXTERNAL block are left out.
+
+```sh
+GHIDRA=$PWD/target/java123/ghidra_12.3_DEV JAVA_HOME=/usr/lib/jvm/java-25-openjdk \
+    PROJ=<a path with no component starting with "."> tools/arm-ref.sh target/corpus-armhf/x/usr/bin/ls
+```
+
+| | functions |
+|---|---|
+| Java | 283 |
+| ghidra-rs | 198 |
+| entry in both | 185 |
+| only Java | 98 |
+| only ghidra-rs | 13 |
+| in both, the whole line identical | 94 |
+
+| | instructions |
+|---|---|
+| Java (13,979 of 2 bytes, 7,425 of 4) | 21,404 |
+| ghidra-rs (`analyze`'s count, after Repair Flow Damage cleared 3,773 and removed 23 functions) | 9,771 |
+
+The differences, by group. The causes are read from the lists and the code at the addresses;
+none was traced in Java (`TraceCreators.java`), so each is the likely one:
+
+- **Only Java, 35 in `.plt`**: 34 thunks to EXTERNAL and one thunk to another stub. PLT
+  stubs no `bl`/`blx` names; Java makes them with the thunk patterns of Function Start Search.
+- **Only Java, 63 in `.text`**: code ghidra-rs never reached. 4 are the value of a
+  `RELATIVE` relocation (a Thumb function pointer in data); the others were not told apart
+  between pattern starts, pointers, the switch analysis and callers that are themselves
+  unreached (`main` is reached only through the pointer `_start` loads).
+- **Only ghidra-rs, 8 in `.plt`**: the Thumb `bx pc` veneer in front of a stub, a 2-byte
+  function here. Java follows the `bx pc` into the ARM stub (ArmAnalyzer) and keeps the
+  veneer in the body of the function that jumps to it.
+- **Only ghidra-rs, 3 in `.text`** (0x12438, 0x1caf8, 0x237c4): Java has the instruction in
+  the body of another function; why ghidra-rs starts a function there was not examined.
+- **Only ghidra-rs, 2 in `.text`** (0x13e2c, 0x224e4): Java has no instruction at the
+  address. Not examined; a decode in the wrong mode or past a switch table is likely.
+- **In both, 91 lines differ**: 20 in the thunk column only (PLT stubs that are no thunks
+  here), 16 in the body only, 55 in both.
+- **No-return**: Java has 6 (5 PLT thunks and 0x2227c), ghidra-rs 3 of them; the other 3
+  are stubs with no name here, so the list of `ElfFunctionsThatDoNotReturn` does not apply.
+
+A try that changed nothing and was taken out: stripping the Thumb bit in `Image::read_ptr`
+with TMode stored at each relocated code pointer (the same 198 functions).
+
+Provenance: the desktop (the SLEIGH and release builds through `heavy-run`; Java's analysis
+and ghidra-rs's 0.1 s run directly), outputs in `rust/target/arm-check/` and
+`rust/target/arm-ref/`. Test: `discover_functions_arm` (`tests/analysis.rs`), a hand-made
+image: a Thumb entry, a `bl` to Thumb code and a `blx` to ARM code are three functions, each
+decoded in its mode; unreached code is not decoded.
+
 ## Speed
 
 Measured on 2026-11-11 with a release build on a 12-thread machine (one thread used). The
@@ -10762,16 +10955,20 @@ with output sent to `/dev/null`:
   little-endian MIPS32 (`mips32le.sla`, stock) and the PSP's Allegrex (`allegrex.sla`, for a
   PRX). A third in `disasm` only (2026-12-05): little-endian AArch64 (`AARCH64.sla`; "AArch64,
   step 1"), which `analyze` takes too since 2026-12-06 (functions by flow only: "AArch64,
-  step 2"; superseded: "in `disasm` only" for AArch64). Superseded (2026-11-26, branch `mips-m1`): "One processor family: x86". Superseded
+  step 2"; superseded: "in `disasm` only" for AArch64). A fourth (2026-12-14): little-endian ARM
+  and Thumb (`ARM8_le.sla`), in `disasm` and `analyze` ("ARM, step 1"). Superseded (2026-11-26, branch `mips-m1`): "One processor family: x86". Superseded
   (2026-11-26, branch `mips-m2`): "stock: no Allegrex instructions". `analyze` takes 32-bit
   PE files and ELF x86-64 files (functions, bodies, gaps; see "ELF64 analysis"); `--decomp-prelude`
   and the decompiler take both (see "The decompiler on x86-64"); `--abi-callers`, `--store`,
   `edit` and `export` take 32-bit PE files only. Superseded (2026-11-21): "`analyze` takes 32-bit
   PE files only". Superseded (2026-11-22, branch `m3-x64`): "`--decomp-prelude` and the
   decompiler take 32-bit PE files only".
-- Context starts from the `.pspec` defaults. Context commits (`globalset`) are recorded per
-  address in the `Parse` and apply to later decodes there (flowing ones from that address on);
-  the x86 specs do not use them. `crossbuild`, `inst_next2` and flowref/flowdest are not
+- Context starts from the `.pspec` defaults. Context commits (`globalset`) are kept per
+  address in the `Parse` as the C++ engine's ContextInternal keeps them (`ContextDb`; "ARM,
+  step 1") and apply to later decodes; `analyze` on ARM keeps them by address and flow instead.
+  Superseded (2026-12-14): "recorded per address ... flowing ones from that address on", a
+  replay in address order.
+  The x86 specs do not use them. `crossbuild`, `inst_next2` and flowref/flowdest are not
   implemented. Superseded (2026-11-26, branch `mips-m1`): "Delay slots ... are not
   implemented"; they are ("MIPS32 and the PSP (MIPS-1)").
 
@@ -10960,7 +11157,8 @@ Results on 2026-11-11 (text and p-code identical in every case):
 
 `sleigh_ref` uses the 64-bit context defaults for a `.sla` whose path contains `x86-64`, those
 of `AARCH64.pspec` for one whose path contains `AARCH64.sla` ("AArch64, step 1"), that of
-`ppc_32.pspec` for one whose path contains `ppc_32_be.sla` ("PowerPC, step 1"), those
+`ppc_32.pspec` for one whose path contains `ppc_32_be.sla` ("PowerPC, step 1"), those of
+`ARMt.pspec` for one whose path contains `ARM8_le.sla` ("ARM, step 1"), those
 of `allegrex.pspec` for one whose path contains `allegrex.sla`, of `mips32.pspec` for another one
 whose path contains `mips` (see "MIPS32 and the PSP (MIPS-1)"; a directory named `mips...` on
 the path counts too, so an x86 `.sla` under one gets the wrong defaults), and
