@@ -152,12 +152,14 @@ The 8 only ghidra-rs has:
 
 | function | cause |
 |---|---|
-| 0x148d8, 0x1a75c, 0x1f548, 0x21220, 0x21de8, 0x224e4, 0x22c9c | Java has no instruction at any of them. Three start with a `push` (0x1a75c, 0x21220, 0x224e4, read from the bytes). Likely called from the cases of `main`'s switch that Java does not disassemble, or found behind a literal pool by the reach of the repeated search; not separated per function |
+| 0x148d8, 0x1a75c, 0x1f548, 0x21220, 0x21de8, 0x224e4, 0x22c9c | Java has no instruction at any of them, and its trace no reference to them. Three start with a `push` (0x1a75c, 0x21220, 0x224e4, read from the bytes). Checked: no call or jump names them in a Thumb sweep of `.text`, no word of the data sections holds their address, and six stay with the reach of the repeated search taken out (0x21220 comes with it). How ghidra-rs comes to disassemble them was not traced |
 | 0x120fc | the PLT stub of `call_weak_fn`'s tail jump: in Java part of that function's body (40 bytes; here 28), here a function by the thunk pattern. Not traced |
 
 The 6 bodies that differ: `main` 0x126c4 (Java 3,914 bytes, here 5,656: the switch cases), 0x142e8
-(the stub above), 0x1bce4 (holds 0x1bbb8's code), and 0x15e88 (350 / 526), 0x1f200 (62 / 88),
-0x21a60 (256 / 614), which were not examined.
+(the stub above), 0x1bce4 (holds 0x1bbb8's code), 0x15e88 (350 / 526: Java clears 0x15fe6-0x16095,
+176 bytes, in its Call-Fixup Installer, the trace's `C-` line, presumably the code after a call it
+then knows not to return; here it stays), 0x1f200 (62 / 88: Java has no instruction in the last 26
+bytes; not traced) and 0x21a60 (256 / 614, not examined).
 
 The purge column: Java has 0 on 75 thunks of an external function and 2 thunks of a function,
 where ghidra-rs has no purge for a thunk on ARM. What gives Java's externals a purge was not
