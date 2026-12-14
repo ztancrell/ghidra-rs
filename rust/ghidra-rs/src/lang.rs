@@ -26,7 +26,9 @@ pub static LANGUAGES: &[&Language] = &[
     &aarch64::AARCH64_APPLE,
     &arm::ARM,
     &mips::ALLEGREX,
+    &mips::MIPS32BE,
     &mips::MIPS32LE,
+    &mips::MIPS64LE,
     &ppc::PPC32BE,
     &x86::X86,
     &x86::X86_64,
@@ -94,6 +96,10 @@ pub type PltSlotFn = fn(&Image, u32) -> Option<u32>;
 pub type ConstantsFn =
     fn(&mut Analysis, &Image, &Sleigh, &mut crate::sleigh::Parse, &mut [u8], &mut Vec<u32>) -> BTreeSet<u32>;
 
+/// The check of an ELF header that a language has of its own, on the bytes of the file: an Err
+/// refuses the file.
+pub type ElfCheckFn = fn(&Language, &[u8]) -> Result<(), String>;
+
 /// One language: a row of the registry. An entry names what differs from [`Language::BASE`].
 pub struct Language {
     // --- the language and its files
@@ -116,6 +122,9 @@ pub struct Language {
     pub elf: Option<(u16, bool)>,
     /// ELF: the machine's relocation handler and extension; None: `analyze` does not load the file
     pub elf_machine: Option<&'static dyn ElfMachine>,
+    /// ELF: a further check of the header (the bytes of the file) where machine, class and byte
+    /// order do not tell the language (MIPS: `e_flags`); an Err refuses the file
+    pub elf_check: Option<ElfCheckFn>,
     /// PE: the `Machine` of the file header
     pub pe_machine: Option<u16>,
     /// the CPU type of the Mach-O files that are the language's, as Java's opinion file has it
@@ -231,6 +240,7 @@ impl Language {
         arch: None,
         elf: None,
         elf_machine: None,
+        elf_check: None,
         pe_machine: None,
         macho_cpu: None,
         prx: false,
@@ -325,8 +335,16 @@ pub fn for_object(arch: Architecture, little_endian: bool, prx: bool) -> Option<
     LANGUAGES.iter().copied().find(|l| l.arch == Some(arch) && l.big_endian != little_endian && l.prx == prx)
 }
 
-/// The language of an ELF file, by the class and byte order of its `e_ident` and its `e_machine`.
+/// The language of an ELF file: the one its header names (`by_elf_header`), where the language's
+/// own check of the header takes the file (`Language::elf_check`).
 pub fn for_elf(bytes: &[u8]) -> Result<&'static Language, String> {
+    let lang = by_elf_header(bytes)?;
+    lang.elf_check.map_or(Ok(()), |check| check(lang, bytes))?;
+    Ok(lang)
+}
+
+/// The language of an ELF file, by the class and byte order of its `e_ident` and its `e_machine`.
+fn by_elf_header(bytes: &[u8]) -> Result<&'static Language, String> {
     let (Some(&[class, data]), Some(&[m0, m1])) = (bytes.get(4..6), bytes.get(18..20)) else {
         return Err("no ELF header".into());
     };

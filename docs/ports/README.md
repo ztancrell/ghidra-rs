@@ -22,3 +22,4 @@ PowerPC) are still in `rust/README.md`.
 - [`sleigh-engine.md`](sleigh-engine.md): SLEIGH engine gaps: `crossbuild`, `inst_next2`, word-addressed and truncated spaces, flowref and flowdest (wave 1 item 1)
 - [`raw-hex.md`](raw-hex.md): Raw Binary, Intel HEX and Motorola S-record loaders, `--processor` and `--loader` (wave 1 item 3)
 - [`macho.md`](macho.md): Mach-O loader, first slice: x86-64 and arm64 executables and objects (wave 1 item 4)
+- [`mips-elf.md`](mips-elf.md): MIPS ELF: relocations, load adapter, BE and 64-bit decode, `e_flags` refusal (wave 1 item 6)
