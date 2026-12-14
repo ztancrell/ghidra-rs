@@ -16,3 +16,7 @@ A file holds, for its item:
 `rust/README.md` keeps the status table and a link to each file; its "Adding a processor" has
 the steps. The sections of the processors ported before this layout (MIPS, AArch64, ARM,
 PowerPC) are still in `rust/README.md`.
+
+## The notes
+
+- [`sleigh-engine.md`](sleigh-engine.md): SLEIGH engine gaps: `crossbuild`, `inst_next2`, word-addressed and truncated spaces, flowref and flowdest (wave 1 item 1)
