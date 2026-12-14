@@ -541,7 +541,12 @@ ghidra-rs instead of a Ghidra project:
   or instruction after its start, a pointer into the middle of an instruction or to an
   instruction something falls into, a UTF-16 string, or a jump of more than 0xffffff between
   neighbours; a cut that leaves fewer than the minimum skips that entry and tries the rest.
-  Not modelled: Ghidra's defined data (strings, structures) and its order of analysis.
+  Not modelled: Ghidra's defined data (strings, structures). Its order of analysis is taken
+  from ghidra-rs's own discovery where the run has seeds (`--functions-from`, `--seeds`, the
+  targets of `securom_functions.csv`): a run
+  without them comes first, and the address tables its task queue makes at 899 are pointers
+  here too (`Analysis::take_tables`; "Address tables of own discovery", below). Superseded
+  (2026-12-09): "Not modelled: ... its order of analysis".
   `--data-pointers` takes every aligned word of the data sections equal to the address
   instead (the export directory aside), which finds callers Ghidra misses but no longer
   matches its output.
@@ -813,11 +818,68 @@ references `address_tables` goes by on its first pass:
   not have (see `../DESIGN.md`, Open). RTTI vftables were ruled out before (branch
   `abi-missing`: no CompleteObjectLocator before these runs). The 16 `missed-code-undecoded`
   and 4 `missed-ref-securom-section` sites were not looked at.
+  Superseded (2026-12-09): the order comes from ghidra-rs's own discovery, see "Address
+  tables of own discovery" below.
 
 2026-12-07 (master 57b9fda692 with `abi-missing`, "Remeasured 2026-12-07" above): 36 site
 rows still missing, 18 of them `data-pointer-missed`; master's commits since e4222f9bf3 found
 one of the 19 traced slots (0x672e30 at 0xbcd260) and two of the 16 `missed-code-undecoded`
 sites (0x5ffb10 at 0x4cd401, 0x5ffe90 at 0x4cd3e5).
+Superseded (2026-12-09): 23 site rows missing, 5 of them `data-pointer-missed`, see below.
+
+**Address tables of own discovery** (2026-12-09, branch `abi-order` on master db9cf6ccae;
+`../DESIGN.md`, Decided, 2026-12-09, way (b)). With seeds, `--abi-callers` runs
+`Analysis::run` without them first: ghidra-rs's own discovery, whose task queue runs Create
+Address Tables at 899 against the references of the code decoded by then, as Java's does.
+The slots of its tables (`table_slots`) are taken into the seeded analysis before its
+constants pass (`Analysis::take_tables`, called in `main.rs`), where no table has the slot
+and no instruction covers it. On mercs2 the own run makes 157,346 slots and 1,114 are taken;
+the others are slots the seeded run has too, or bytes its instructions cover. It costs a second
+analysis (the `analyzed ... in` line: 296 s against 232 s here, both under load from other
+runs).
+Without seeds nothing changes, and `--facts`, `--functions`, `--gaps` and the store do not
+take the tables.
+
+Measured as on 2026-12-07 (the same reference files of mercs2 35a7de4; master db9cf6ccae
+rebuilt and rerun first; outputs and the script in `rust/target/abi-2026-12-09/`):
+
+| | same | differ | Java only | ghidra-rs only | site rows missing |
+|---|---|---|---|---|---|
+| master db9cf6ccae | 56,103 | 123 | 149 | 765 | 36 (`data-pointer-missed` 18) |
+| branch `abi-order` | 56,125 | 121 | 129 | 758 | 23 (`data-pointer-missed` 5) |
+
+Superseded: same 56,103, differ 123, Java only 149, ghidra-rs only 765 and 36 missing site
+rows (2026-12-07, and master db9cf6ccae on 2026-12-09) as the current numbers.
+
+- 13 of the 18 vtable slots are sites now, each with Java's status, and the 7 `output:` rows
+  that go with them (20 Java-only rows gone: 9 `unknown`, 7 `unconcluded`, 4 `trivial`).
+- 7 ghidra-rs-only "no references" rows (`unknown`) are gone: the slot is their reference
+  (0x47d050, 0x47d070, 0x495e80, 0x4d5410, 0x667a60, 0x667b60, 0x671bc0).
+- 2 differ rows are the same as Java's now: 0x665a60 at 0x667aea and 0x667b9a, `unknown`
+  before ("0x667a60 / 0x667b60 live at return; no references") and `ok` now, since the walk
+  goes on through the slots 0xbcc56c and 0xbcc570. Their truth in the ledger is `unverified`
+  (`rs-walk-stops-unknown`), so they move from the stricter side to "not settled"; no row
+  has truth `violation` there.
+- No row of master's output is missing or changed otherwise, no new row is in the diff, and
+  the `violation` rows of the diff are the same 50 (24 `trivial`, 21 `unknown`, 5 no row on
+  Java's side). The ledger marks the 29 rows stale.
+- Still missing, 5 slots: 0x53c8d0 at 0xbce808, 0x60dbc0 at 0xbd97a4 and 0xbd97c0, 0x6aa6e0
+  at 0xbce754, 0x6aa740 at 0xbce758. Own discovery makes no table there either (read from
+  its `table_slots`: the tables around them stop at 0xbce7f8 and start again at 0xbce810,
+  0xbce748 and 0xbce760, 0xbd9798; none within 24 bytes of 0xbd97c0). Its final code holds the instructions
+  of both references of each run but one (0x6ab8cf, a second reference to 0xbce760), so in
+  its order too both ends were there before a table was tried, or the run was never 5 words
+  long. Which it is, is not traced: own discovery makes every table in one pass at 899, where
+  Java makes one a turn and disassembles in between (the `lean:` note of the task).
+- Not looked at: the 14 `missed-code-undecoded` and 4 `missed-ref-securom-section` sites.
+
+The same order does not explain the CALL_RETURN rows of the own-facts gap ("What is left",
+below: the extra override of 0x565180, 0x6b0260, 0x78ecb0, 0x798f50 and 0x62e650, and
+0x429b80, 0x41d5f0, 0x4ec780, 0x4f0370). Measured with a build that takes the tables for
+`--facts` too (not kept), Java's function list: 1,089 slots taken, and the `override` records
+are the same set as without (2,730 same as Java's, 635 Java only, 496 own only, both ways);
+the five extra overrides stay (at 0x51104f, 0x50a311, 0x78ecb3, 0x798f53, 0x62e669). The
+`data` records do change (250,606 against 249,967), not compared with `facts-diff.sh`.
 
 Every `violation` site of the reference is written with that status: the eight missing
 before the coverage changes (0x4793ff, 0x47940e, 0x479440, 0x479445, 0x479450, 0x47945b,

@@ -4234,6 +4234,22 @@ impl Analysis {
         }
     }
 
+    /// `--abi-callers` from Java's function list: the address tables of ghidra-rs's own
+    /// discovery (`own`: the `table_slots` of a `run` without seeds, whose task queue makes
+    /// them at 899 from the references of the code decoded by then) become pointers here too,
+    /// where no table has the slot and no instruction covers it. A run from the list decodes
+    /// every function before its first table, so a reference Java did not have yet cuts the
+    /// table (`table_entry`). `w` is the pointer size. Returns the slots taken.
+    pub fn take_tables(&mut self, own: &BTreeMap<u32, u32>, w: u32) -> usize {
+        let free = |an: &Analysis, slot: u32| {
+            !an.table_slots.contains_key(&slot)
+                && an.insns.range(..slot + w).next_back().is_none_or(|(&a, i)| a + u32::from(i.len) <= slot)
+        };
+        let taken: Vec<(u32, u32)> = own.iter().map(|(&s, &v)| (s, v)).filter(|&(s, _)| free(self, s)).collect();
+        self.table_slots.extend(taken.iter().copied());
+        taken.len()
+    }
+
     /// RttiUtil.getVfTableCount: the words from `table` that are virtual function pointers. It
     /// ends at a word that is 0 or no address of the image, at one outside `.text` and `.nep`
     /// (where the image has either block), past the first word at a slot with a reference in
@@ -5574,6 +5590,17 @@ mod tests {
             assert!(!an.call_return(0x60, &an.insns[&0x60]));
             assert_eq!(an.call_return(0x10, &an.insns[&0x10]), nr);
         }
+    }
+
+    #[test]
+    fn own_tables_are_taken_where_nothing_stands() {
+        let (mut an, _) = bare(&[(0x10, Flow::Return, None)], &[]);
+        an.table_slots.insert(0x20, 1);
+        let own = BTreeMap::from([(0x10, 7), (0x0d, 7), (0x20, 7), (0x30, 7)]);
+        // 0x10: an instruction covers it; 0x0d: its last byte runs into the instruction;
+        // 0x20: a table of this analysis has the slot; 0x30: free
+        assert_eq!(an.take_tables(&own, 4), 1);
+        assert_eq!(an.table_slots, BTreeMap::from([(0x20, 1), (0x30, 7)]));
     }
 
     #[test]
