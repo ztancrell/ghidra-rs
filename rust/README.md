@@ -120,9 +120,15 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
   GNU demangler"); `tools/gnu-syms.sh` and `tools/ghidra/GnuParseDump.java` check them.
 - `ghidra-rs/tests/abi.rs`: register reads and writes (sub-registers as base-register bytes)
   of a few fixed instructions.
+- `ghidra-rs/tests/sleigh_engine.rs`: `inst_next2`, `crossbuild`, word-addressed and truncated
+  spaces on Toy, Hexagon, avr8 and MIPS bytes (`../docs/ports/sleigh-engine.md`).
+- `ghidra-rs/examples/sleigh_sweep.rs`: the twin of `tools/sleigh_ref.cc` on ghidra-rs's engine, a
+  sweep of a raw code file for a language `disasm` has no loader for.
 - `build-sla.sh`: builds Ghidra's SLEIGH compiler and compiles `x86-64.sla`, `x86.sla`,
   MIPS's `mips32le.sla`, `AARCH64.sla`, ARM's `ARM8_le.sla`, PowerPC's `ppc_32_be.sla` and the
   PSP's `allegrex.sla`.
+  Five more only the engine's tests read: Toy's `toy_builder_be.sla` and `toy_wsz_be.sla`,
+  `hexagon.sla`, Atmel's `avr8.sla` and MIPS's `mips64le.sla`.
 - `processors/Allegrex/`: the Allegrex (PSP) SLEIGH spec of ghidra-allegrex, copied unmodified
   (`data/languages`), with its `LICENSE` (Apache 2.0) and a `NOTICE` naming the source commit
   ("Allegrex (MIPS-2)").
@@ -190,7 +196,7 @@ Needs Rust (stable), and g++, make and zlib headers for the SLEIGH compiler.
 
 ```sh
 cd rust
-./build-sla.sh             # once, and again whenever the x86, MIPS, AArch64, PowerPC, ARM or Allegrex .slaspec/.sinc files change
+./build-sla.sh             # once, and again whenever the x86, MIPS, AArch64, PowerPC, ARM, Toy, Hexagon, Atmel or Allegrex .slaspec/.sinc files change
 cargo build --release
 cargo test --release
 ```
@@ -210,6 +216,10 @@ bison/flex outputs, so the upstream tree is not touched) and runs, for `x86-64`,
 sleigh_opt Ghidra/Processors/x86/data/languages/x86-64.slaspec \
            Ghidra/Processors/x86/data/languages/x86-64.sla
 ```
+
+It also compiles five specs that only the engine's tests read (`tests/sleigh_engine.rs`,
+`../docs/ports/sleigh-engine.md`): Toy's `toy_builder_be` and `toy_wsz_be`, `hexagon` (239 KB),
+Atmel's `avr8` (12 KB) and MIPS's `mips64le` (177 KB).
 
 The output (about 500 KB each for x86) lands next to its `.slaspec`, where Ghidra itself keeps
 it. Upstream gitignores `*.sla`, so it is not committed. The file is `"sla"`, a version byte (4), then a zlib stream holding
@@ -10920,6 +10930,7 @@ came up on the sample.
   which is not named after it: `Sleigh::arm_load`.
 - **Nothing of `crossbuild`, `inst_next2` or flowref/flowdest was needed**: the ARM `.sinc`
   files do not use them (`grep` finds none), so they stay unported.
+  Superseded (2026-12-14, branch `w1-engine`): they are ported (`../docs/ports/sleigh-engine.md`).
 - **The context of a sweep is the C++ engine's** (`ContextDb` in `sleigh.rs`, a port of
   context.cc's ContextInternal): a flowing `globalset` (TMode at the target of a `blx`) is a
   change point that holds in address order up to the next point that set the same bits; one
@@ -11137,6 +11148,8 @@ with output sent to `/dev/null`:
   The x86 specs do not use them. `crossbuild`, `inst_next2` and flowref/flowdest are not
   implemented. Superseded (2026-11-26, branch `mips-m1`): "Delay slots ... are not
   implemented"; they are ("MIPS32 and the PSP (MIPS-1)").
+  Superseded (2026-12-14, branch `w1-engine`): "`crossbuild`, `inst_next2` and flowref/flowdest are
+  not implemented"; they are (`../docs/ports/sleigh-engine.md`).
 
 ## PowerPC, step 1 (branch `ppc-s1`, 2026-12-14)
 
@@ -11475,6 +11488,14 @@ whose path contains `mips` (see "MIPS32 and the PSP (MIPS-1)"; a directory named
 the path counts too, so an x86 `.sla` under one gets the wrong defaults), and
 the 32-bit ones of `x86.pspec` (`addrsize=1`, `opsize=1`) otherwise. `ghidra-rs disasm` picks
 `x86.sla` by itself for a 32-bit binary.
+
+Superseded (2026-12-14, branch `w1-engine`): "the 32-bit ones of `x86.pspec` ... otherwise" holds
+for a `.sla` that has these two fields; one that has not (Toy, Hexagon, avr8) gets the defaults of
+the command line alone. Two of those are no context fields: `badstep=<bytes>`, the bytes skipped
+at a word that does not decode, and `truncate=<space>:<size>`, a `<truncate_space>` of the
+language's `.ldefs`. For a language `disasm` has no loader for, the other side of the comparison
+is `cargo run --release --example sleigh_sweep`, with the same arguments; its context defaults
+are those of the `.pspec` named after the `.sla` (`../docs/ports/sleigh-engine.md`).
 
 Results on 2026-11-11 with context read from the `.pspec` (Milestone 2):
 
