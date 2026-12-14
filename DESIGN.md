@@ -408,6 +408,10 @@ Ghidra 1:1", the idea until 2026-12-05.
    2026-12-07 (master 57b9fda692 with `abi-missing`): 36 site rows still missing (vtable slots
    18, undecoded code 14, SecuROM sections 4); same 56,103, differ 123, Java only 149,
    ghidra-rs only 765. Master's commits found the other three, `abi-missing` none.
+   2026-12-09 (branch `abi-order` on master db9cf6ccae; way (b), see Decided): with the
+   address tables of ghidra-rs's own discovery, 23 site rows still missing (vtable slots 5,
+   undecoded code 14, SecuROM sections 4); same 56,125, differ 121, Java only 129, ghidra-rs
+   only 758. Superseded: the 2026-12-07 numbers above as the current ones.
 3. Decompilation: a Rust decompiler, checked against Ghidra's C++ one.
    Plan: `docs/plans/m3-decompiler.md` (stages, reference checks, decisions).
    S0 (harness) done on branch `m3-s0`: the reference `decomp_dbg` builds with the `print raw`
