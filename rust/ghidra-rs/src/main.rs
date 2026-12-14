@@ -1,5 +1,5 @@
 use ghidra_rs::sleigh::Sleigh;
-use object::{Architecture, Object, ObjectSection, ObjectSymbol};
+use object::{Object, ObjectSection, ObjectSymbol};
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -143,34 +143,21 @@ fn run() -> Result<(), String> {
     let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     let file = object::File::parse(&*data).map_err(|e| format!("{path}: {e}"))?;
     let own_sla = std::env::var_os("GHIDRA_RS_SLA").is_some() || args.iter().any(|a| a == "--sla");
-    let mips = file.architecture() == Architecture::Mips;
-    let aarch64 = file.architecture() == Architecture::Aarch64;
-    let ppc = file.architecture() == Architecture::PowerPc;
-    let arm = file.architecture() == Architecture::Arm;
-    match file.architecture() {
-        // ARM:LE:32:v8 of ARM.ldefs (ARM and Thumb): `ARM8_le.sla` with `ARMt.pspec`
-        Architecture::Arm if file.is_little_endian() && !own_sla => sla = Sleigh::arm_sla_path(),
-        Architecture::Arm if file.is_little_endian() => {}
-        Architecture::X86_64 => {}
-        Architecture::I386 if !own_sla => sla = Sleigh::sla_path("x86"),
-        Architecture::I386 => {}
-        // a PSP PRX is Allegrex code; any other MIPS file gets Ghidra's stock MIPS32
-        Architecture::Mips if file.is_little_endian() && !own_sla && ghidra_rs::psp::is_prx(&data) => {
-            sla = Sleigh::allegrex_sla_path()
-        }
-        Architecture::Mips if file.is_little_endian() && !own_sla => sla = Sleigh::mips32le_sla_path(),
-        Architecture::Mips if file.is_little_endian() => {}
-        // AARCH64:LE:64:v8A of AARCH64.ldefs; its processor spec is `AARCH64.pspec`, which `load` finds
-        Architecture::Aarch64 if file.is_little_endian() && !own_sla => sla = Sleigh::aarch64_sla_path(),
-        Architecture::Aarch64 if file.is_little_endian() => {}
-        // PowerPC:BE:32:default of ppc.ldefs (the ELF opinion of PowerPC.opinion: machine 20, 32-bit)
-        Architecture::PowerPc if !file.is_little_endian() && !own_sla => sla = Sleigh::ppc32be_sla_path(),
-        Architecture::PowerPc if !file.is_little_endian() => {}
-        a => {
-            return Err(format!(
-                "{path}: only x86, x86-64, little-endian MIPS32, AArch64 and ARM, and big-endian 32-bit PowerPC are supported (found {a:?})"
-            ))
-        }
+    // the language of the file, from the processor registry (`lang.rs`), by its architecture and
+    // byte order. A PSP PRX is Allegrex code; any other little-endian MIPS file, and a PRX swept
+    // with a `.sla` of one's own, is taken as Ghidra's stock MIPS32
+    let prx_file = ghidra_rs::psp::is_prx(&data);
+    let lang = ghidra_rs::lang::for_object(file.architecture(), file.is_little_endian(), prx_file && !own_sla)
+        .ok_or_else(|| {
+            format!(
+                "{path}: {:?}, {} endian, is no language of the processor registry ({})",
+                file.architecture(),
+                if file.is_little_endian() { "little" } else { "big" },
+                ghidra_rs::lang::ids()
+            )
+        })?;
+    if !own_sla {
+        sla = lang.sla_path();
     }
     // a PSP PRX is loaded at `psp::DEFAULT_BASE` with its relocations applied
     let prx = match ghidra_rs::psp::is_prx(&data) {
@@ -227,27 +214,16 @@ fn run() -> Result<(), String> {
     let sec_end = base + bytes.len() as u64;
     let end = sym_end.unwrap_or(sec_end).min(sec_end);
 
-    // the MIPS32 language's processor spec is not named after its .sla (mips.ldefs), nor is
-    // PowerPC's (`ppc_32.pspec`, ppc.ldefs); Allegrex's is (`allegrex.pspec`)
-    let named = if ppc { "ppc_32.pspec" } else { "mips32.pspec" };
-    let mut sl = match (mips || ppc) && !sla.with_extension("pspec").exists() {
-        true => Sleigh::load_with_pspec(&sla, Some(&sla.with_file_name(named)))?,
-        false if arm => Sleigh::arm_load(&sla)?,
-        false => Sleigh::load(&sla)?,
-    };
+    // with the processor spec the language names (`lang::Pspec`): MIPS32's and PowerPC's are not
+    // named after their .sla (`mips32.pspec`, `ppc_32.pspec`), ARM's is `ARMt.pspec`
+    let mut sl = lang.load_sleigh(&sla)?;
     for (name, v) in &context {
         sl.set_context_default(name, *v)?;
     }
     // a word that does not decode is skipped whole on MIPS32, Allegrex, AArch64 and PowerPC (fixed
     // 4-byte instructions)
     // ARM: 4 bytes, or 2 where the sweep starts as Thumb (`--context TMode=1`)
-    let thumb = context.iter().any(|c| c.0 == "TMode" && c.1 == 1);
-    let bad_step = match (mips || aarch64 || ppc, arm) {
-        (true, _) => 4,
-        (_, true) if thumb => 2,
-        (_, true) => 4,
-        _ => 1,
-    };
+    let bad_step = lang.sweep_step(&context) as usize;
     // the names of a PRX's import stubs and exported functions: a `<name>:` line at the address
     // and `  ; <name>` after a `j` or `jal` to it (no other file gets names in `disasm`)
     let names = prx.as_ref().and_then(|p| p.module.as_ref().ok()).map(|m| m.names()).unwrap_or_default();
@@ -691,69 +667,41 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
         }
     }
     let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    let img = if ghidra_rs::psp::is_prx(&data) {
-        // Allegrex:LE:32:default, as `disasm` takes a PRX; `--sla` is taken as given
-        if !args.iter().any(|a| a == "--sla") && std::env::var_os("GHIDRA_RS_SLA").is_none() {
-            sla = Sleigh::allegrex_sla_path();
-        }
-        if abi.is_some() || store.is_some() || facts.is_some() || prelude.is_some() {
-            return Err(format!(
-                "{path}: --abi-callers, --store, --facts and --decomp-prelude do not take a PSP PRX (MIPS-4)"
-            ));
-        }
-        analysis::Image::from_prx(&data).map_err(|e| format!("{path}: {e}"))?
-    } else if data.starts_with(b"\x7fELF\x01\x02") && data.get(18..20) == Some(&object::elf::EM_PPC.to_be_bytes()[..]) {
-        // PowerPC:BE:32:default, as `disasm` takes the file; `--sla` is taken as given
-        if !args.iter().any(|a| a == "--sla") && std::env::var_os("GHIDRA_RS_SLA").is_none() {
-            sla = Sleigh::ppc32be_sla_path();
-        }
-        if abi.is_some() || store.is_some() || facts.is_some() || prelude.is_some() {
-            return Err(format!(
-                "{path}: --abi-callers, --store, --facts and --decomp-prelude do not take a PowerPC file (PowerPC, step 1)"
-            ));
-        }
-        analysis::Image::from_elf_ppc32(&data).map_err(|e| format!("{path}: {e}"))?
-    } else if data.starts_with(b"\x7fELF") && data.get(18..20) == Some(&object::elf::EM_ARM.to_le_bytes()[..]) {
-        // ARM:LE:32:v8, as `disasm` takes the file; `--sla` is taken as given
-        if !args.iter().any(|a| a == "--sla") && std::env::var_os("GHIDRA_RS_SLA").is_none() {
-            sla = Sleigh::arm_sla_path();
-        }
-        if abi.is_some() || store.is_some() || facts.is_some() || prelude.is_some() {
-            return Err(format!(
-                "{path}: --abi-callers, --store, --facts and --decomp-prelude do not take an ARM file (ARM, step 1)"
-            ));
-        }
-        analysis::Image::from_elf_arm(&data).map_err(|e| format!("{path}: {e}"))?
-    } else if data.starts_with(b"\x7fELF") && data.get(18..20) == Some(&object::elf::EM_AARCH64.to_le_bytes()[..]) {
-        // AARCH64:LE:64:v8A, as `disasm` takes the file; `--sla` is taken as given
-        if !args.iter().any(|a| a == "--sla") && std::env::var_os("GHIDRA_RS_SLA").is_none() {
-            sla = Sleigh::aarch64_sla_path();
-        }
-        if abi.is_some() || store.is_some() || facts.is_some() || prelude.is_some() {
-            return Err(format!(
-                "{path}: --abi-callers, --store, --facts and --decomp-prelude do not take an AArch64 file (AArch64, step 2)"
-            ));
-        }
-        analysis::Image::from_elf_aarch64(&data).map_err(|e| format!("{path}: {e}"))?
-    } else if data.starts_with(b"\x7fELF") {
-        let img = analysis::Image::from_elf(&data).map_err(|e| format!("{path}: {e}"))?;
-        // x86:LE:64:default, the gcc compiler spec: `x86-64.sla`, next to a `GHIDRA_RS_SLA` that
-        // names x86's (as the console's `load file` takes it); `--sla` is taken as given
-        if !args.iter().any(|a| a == "--sla") {
-            sla = match std::env::var_os("GHIDRA_RS_SLA") {
-                Some(p) => PathBuf::from(p).with_file_name("x86-64.sla"),
-                None => Sleigh::sla_path("x86-64"),
-            };
-        }
-        if abi.is_some() || store.is_some() {
-            return Err(format!("{path}: --abi-callers and --store take a 32-bit PE only"));
-        }
-        img
+    // the language of the file, from the processor registry (`lang.rs`): a PSP PRX's, an ELF's
+    // by its header, else the 32-bit PE's
+    let (is_prx, is_elf) = (ghidra_rs::psp::is_prx(&data), data.starts_with(b"\x7fELF"));
+    let lang = if is_prx {
+        ghidra_rs::lang::for_prx().ok_or(format!("{path}: no language of the processor registry takes a PSP PRX"))?
+    } else if is_elf {
+        ghidra_rs::lang::for_elf(&data).map_err(|e| format!("{path}: {e}"))?
     } else {
-        analysis::Image::from_pe(&data).map_err(|e| format!("{path}: {e}"))?
+        <&ghidra_rs::lang::Language>::default()
     };
+    if !lang.facts && (abi.is_some() || store.is_some() || facts.is_some() || prelude.is_some()) {
+        return Err(format!("{path}: --abi-callers, --store, --facts and --decomp-prelude do not take {}", lang.stage));
+    }
+    let img = if is_prx {
+        analysis::Image::from_prx(&data)
+    } else if is_elf {
+        analysis::Image::from_elf(&data)
+    } else {
+        analysis::Image::from_pe(&data)
+    }
+    .map_err(|e| format!("{path}: {e}"))?;
+    // `--sla` is taken as given. `GHIDRA_RS_SLA` names x86's `.sla` (as the console's `load file`
+    // takes it): x86-64's is `x86-64.sla` next to it, and a language of another processor takes
+    // the variable as its own `.sla`. Without either, the language's own, as `disasm` takes it
+    if !args.iter().any(|a| a == "--sla") {
+        sla = match std::env::var_os("GHIDRA_RS_SLA").map(PathBuf::from) {
+            Some(p) => img.lang.sla_beside_x86(&p).unwrap_or(p),
+            None => img.lang.sla_path(),
+        };
+    }
+    if !img.lang.store && (abi.is_some() || store.is_some()) {
+        return Err(format!("{path}: --abi-callers and --store take a 32-bit PE only"));
+    }
     // ELF with --facts: the call sites of the GCC exception tables (GccExceptionAnalyzer)
-    let eh_sites = match facts.is_some() && img.elf64 {
+    let eh_sites = match facts.is_some() && img.is_elf() {
         true => ghidra_rs::gccexcept::call_sites(&img),
         false => Ok(Vec::new()),
     };
@@ -764,7 +712,7 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
     // analyzer; DWARFAnalyzer.canAnalyze: a program with DWARF sections), at the image base
     // Ghidra gives a PIE linked at 0. Imported before the analysis, so its memory is freed
     // first: on Hatred both at once did not fit in the desktop's memory.
-    let has_dwarf = facts.is_some() && img.elf64 && {
+    let has_dwarf = facts.is_some() && img.is_elf() && {
         use object::Object;
         object::File::parse(&*data).is_ok_and(|f| f.section_by_name(".debug_info").is_some())
     };
@@ -794,14 +742,10 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
     } else {
         Default::default()
     };
-    // PowerPC's processor spec is not named after its .sla (`ppc_32.pspec`, ppc.ldefs); ARM:
-    // `ARMt.pspec`, and the context kept by address with the loader's TMode marks
-    let mut sl = match img.ppc && !sla.with_extension("pspec").exists() {
-        true => Sleigh::load_with_pspec(&sla, Some(&sla.with_file_name("ppc_32.pspec")))?,
-        false if img.arm => Sleigh::arm_load(&sla)?,
-        false => Sleigh::load(&sla)?,
-    };
-    img.arm_context(&mut sl)?;
+    // with the processor spec the language names (`lang::Pspec`), and the context kept by
+    // address with the loader's marks where the language asks for it (ARM's TMode)
+    let mut sl = img.lang.load_sleigh(&sla)?;
+    img.program_context(&mut sl)?;
     let t = std::time::Instant::now();
     // --facts: the functions discovery finds without the seeds are the ones Ghidra's
     // auto-analysis worked on; a seeded one stands for a function a script made afterwards
@@ -898,7 +842,7 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
                 Some((f, text)) => Some(ghidra_rs::factsout::Protos::parse(&text).map_err(|e| format!("{f}: {e}"))?),
                 None => None,
             };
-            let cspec_path = sla.with_file_name(if img.elf64 { "x86-64-gcc.cspec" } else { "x86win.cspec" });
+            let cspec_path = sla.with_file_name(img.lang.cspec);
             let cspec = std::fs::read_to_string(&cspec_path).map_err(|e| format!("{}: {e}", cspec_path.display()))?;
             // the model of the ASCII Strings analyzer, in the Ghidra tree the .sla file is in
             let model_path =
@@ -913,7 +857,7 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
             let mut w = create(&p)?;
             // ELF: the function names of the archive Java's Apply Data Archives analyzer applies
             // (DataTypeArchiveUtility.getArchiveList: `generic_clib_64`), from the Ghidra tree
-            let archive = if img.elf64 {
+            let archive = if img.is_elf() {
                 let path = sla
                     .ancestors()
                     .nth(5)

@@ -200,12 +200,11 @@ fn open(path: &str, store: Option<&str>) -> Result<(Program, String), String> {
     let an = Analysis::run(img, sl, &[], false)?;
     let (fid, _) = crate::fid::apply_default(img, &an, sl)?;
     let prelude = crate::console::prelude(img, &an, &fid);
-    let format = if img.mips {
-        "PSP PRX"
-    } else if img.elf64 {
-        "ELF64"
-    } else {
-        "PE32"
+    let format = match img.format {
+        crate::analysis::Format::Prx => "PSP PRX",
+        crate::analysis::Format::Elf if img.ptr_size() == 8 => "ELF64",
+        crate::analysis::Format::Elf => "ELF32",
+        crate::analysis::Format::Pe => "PE32",
     };
     let desc = loaded.trim().rsplit(": ").next().unwrap_or("").to_string();
     let summary = format!(
@@ -320,7 +319,7 @@ impl Program {
         let (img, sl) = (&arch.image, &arch.sleigh);
         let sec = img.block_of(a).ok_or(format!("0x{a:08x} is not in the image"))?;
         // a word that does not decode is skipped whole on MIPS (fixed 4-byte instructions)
-        let bad_step = if img.mips { 4 } else { 1 };
+        let bad_step = img.lang.bad_step;
         let mut p = sl.new_parse();
         let (mut at, mut s) = (a, String::new());
         for _ in 0..n {

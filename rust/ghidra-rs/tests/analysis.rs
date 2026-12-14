@@ -431,7 +431,8 @@ fn discover_functions_mips() {
             section(".rodata", false, 0x08b5_0000, &[0x0880_4040, 0x0880_4044]),
         ],
         entry: Some(0x0880_4000),
-        mips: true,
+        lang: &ghidra_rs::lang::mips::ALLEGREX,
+        format: ghidra_rs::analysis::Format::Prx,
         ..Image::default()
     };
     let an = Analysis::run(&img, &sl, &[], false).unwrap();
@@ -480,7 +481,8 @@ fn psp_exports_and_import_stubs() {
                 section(".sceStub.text.sceDisplay", 0x0880_5000, &stubs),
             ],
             entry: Some(0x0880_4000),
-            mips: true,
+            lang: &ghidra_rs::lang::mips::ALLEGREX,
+            format: ghidra_rs::analysis::Format::Prx,
             ..Image::default()
         };
         if tables {
@@ -540,7 +542,13 @@ fn discover_functions_aarch64() {
         addr: 0x10_1000,
         data: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
     };
-    let img = Image { sections: vec![text], entry: Some(0x10_1000), elf64: true, aarch64: true, ..Image::default() };
+    let img = Image {
+        sections: vec![text],
+        entry: Some(0x10_1000),
+        lang: &ghidra_rs::lang::aarch64::AARCH64,
+        format: ghidra_rs::analysis::Format::Elf,
+        ..Image::default()
+    };
     let an = Analysis::run(&img, &sl, &[], false).unwrap();
     assert_eq!(an.funcs.iter().copied().collect::<Vec<_>>(), [0x10_1000, 0x10_1018]);
     assert_eq!([an.body_size(0x10_1000), an.body_size(0x10_1018)], [24, 8]);
@@ -581,7 +589,13 @@ fn discover_functions_ppc32be() {
         addr: 0x10_1000,
         data: words.iter().flat_map(|w| w.to_be_bytes()).collect(),
     };
-    let img = Image { sections: vec![text], entry: Some(0x10_1000), ppc: true, ..Image::default() };
+    let img = Image {
+        sections: vec![text],
+        entry: Some(0x10_1000),
+        lang: &ghidra_rs::lang::ppc::PPC32BE,
+        format: ghidra_rs::analysis::Format::Elf,
+        ..Image::default()
+    };
     assert_eq!(img.read_u32(0x10_1000), Some(0x9421_fff0));
     let an = Analysis::run(&img, &sl, &[], false).unwrap();
     assert_eq!(an.funcs.iter().copied().collect::<Vec<_>>(), [0x10_1000, 0x10_1020, 0x10_1030]);
@@ -601,11 +615,11 @@ fn load_elf_ppc32be_header() {
     h.extend(0x5c00u32.to_be_bytes()); // e_entry
     h.extend([0; 12]); // e_phoff, e_shoff, e_flags
     h.extend([0, 52, 0, 32, 0, 0, 0, 40, 0, 0, 0, 0]); // sizes and counts
-    let img = Image::from_elf_ppc32(&h).unwrap();
-    assert!(img.ppc);
+    let img = Image::from_elf(&h).unwrap();
+    assert_eq!(img.lang.id, "PowerPC:BE:32:default");
     assert_eq!((img.entry, img.elf_adjust), (Some(0x1_5c00), 0x1_0000));
     h[5] = 1;
-    assert!(Image::from_elf_ppc32(&h).is_err());
+    assert!(Image::from_elf(&h).is_err());
 }
 
 // ARM (step 1): a Thumb entry (the loader's TMode mark), a `bl` to Thumb code and a `blx` to ARM
@@ -633,12 +647,12 @@ fn discover_functions_arm() {
     let img = Image {
         sections: vec![text],
         entry: Some(0x1_0000),
-        elf64: true,
-        arm: true,
-        arm_tmode: vec![(0x1_0000, true)],
+        lang: &ghidra_rs::lang::arm::ARM,
+        format: ghidra_rs::analysis::Format::Elf,
+        context_marks: vec![(0x1_0000, "TMode", 1)],
         ..Image::default()
     };
-    img.arm_context(&mut sl).unwrap();
+    img.program_context(&mut sl).unwrap();
     let an = Analysis::run(&img, &sl, &[], false).unwrap();
     assert_eq!(an.funcs.iter().copied().collect::<Vec<_>>(), [0x1_0000, 0x1_0010, 0x1_0020]);
     assert_eq!([an.body_size(0x1_0000), an.body_size(0x1_0010), an.body_size(0x1_0020)], [12, 4, 8]);

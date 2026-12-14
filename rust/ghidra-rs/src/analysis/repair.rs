@@ -172,7 +172,7 @@ impl Analysis {
         let mut out = HashSet::new();
         for sec in img.sections.iter().filter(|s| !s.exec && s.name != "Headers") {
             for (o, b) in sec.data.as_chunks::<4>().0.iter().enumerate() {
-                let t = if img.ppc { u32::from_be_bytes(*b) } else { u32::from_le_bytes(*b) };
+                let t = if img.lang.big_endian { u32::from_be_bytes(*b) } else { u32::from_le_bytes(*b) };
                 if self.is_code(img, t) && !self.table_slots.contains_key(&(sec.addr + 4 * o as u32)) {
                     out.insert(t);
                 }

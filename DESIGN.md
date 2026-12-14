@@ -358,10 +358,13 @@ Ghidra 1:1", the idea until 2026-12-05.
   Superseded: the open question "where does `--abi-callers` take Java's order of discovery from".
 - 2026-12-14: The goal widens to all of Java Ghidra's processors, loaders and analyzers for
   headless use, done in waves of parallel agents. The bar per processor: decoding and p-code
-  identical to the C++ SLEIGH engine, and analysis measured against Java 12.3. Loaders and
-  analyzers are ported faithfully and measured against Java. User's decision. Superseded:
+  identical to the C++ SLEIGH engine, analysis measured against Java 12.3, and the decompiler
+  checked against the C++ reference (`decomp_dbg`). Loaders and analyzers are ported faithfully
+  and measured against Java. The notes of each item go in one file, `docs/ports/<item>.md`;
+  `rust/README.md` keeps the status table and links. User's decision. Superseded:
   "Breadth is picked by real work" (2026-11-13) and "(b) more processors and file formats, when
-  a second game asks for them" (2026-11-14).
+  a second game asks for them" (2026-11-14). Superseded (same day): the bar as first written
+  here, decoding and analysis without the decompiler.
 
 ## Milestones
 
