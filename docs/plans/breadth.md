@@ -10,17 +10,27 @@ on master `bf2913e187`; the source line numbers below are that commit's.
 
 | | In the tree | Ported | In part | Not ported | Not headless-relevant | Not that kind of class |
 |---|---|---|---|---|---|---|
-| Processor families (`Ghidra/Processors/`) | 39 (202 language ids, 150 `.slaspec` files) | 0 | 5 (6 ids) | 32 | 2 (`DATA`, `Toy`) | |
-| Loaders (`*Loader.java`) | 62 | 0 | 4 | 28 | 3 | 27: 5 abstract bases, the `Loader` interface, 21 that load no program |
+| Processor families (`Ghidra/Processors/`) | 39 (202 language ids, 150 `.slaspec` files) | 0 | 6 (12 ids) | 31 | 2 (`DATA`, `Toy`) | |
+| Loaders (`*Loader.java`) | 62 | 0 | 7 | 25 | 3 | 27: 5 abstract bases, the `Loader` interface, 21 that load no program |
 | Analyzers (`*Analyzer.java`) | 142 | 6 | 26 | 94 | 6 | 10: bases, interfaces, a driver, a JIT helper |
 
-- **Processors.** No family is complete: x86, MIPS, AARCH64, ARM and PowerPC each have one or two
-  language ids in. x86 and MIPS (on a PSP PRX) have decode, analysis and the decompiler measured;
-  AARCH64, ARM and PowerPC stop before the decompiler.
+- **Processors.** Updated after wave 1. No family is complete: x86, MIPS, AARCH64, ARM, PowerPC
+  and RISCV are in part, with load, decode and analysis. The 12 ids: the 6 of section 1.3, plus
+  `MIPS:BE:32:default` and `MIPS:LE:64:default` (`../ports/mips-elf.md`), `PowerPC:LE:64:A2ALT`
+  and `PowerPC:BE:64:A2ALT` (`../ports/ppc64.md`), `RISCV:LE:64:default` and
+  `RISCV:LE:32:default` (`../ports/riscv.md`). The decompiler runs on x86, MIPS (a PSP PRX),
+  AArch64 (`../ports/aarch64.md`), ARM (`../ports/arm.md`) and PowerPC 32 BE (`../ports/ppc.md`);
+  not on MIPS ELF, PowerPC 64 or RISC-V (each note says so). Hexagon and Atmel avr8 decode only,
+  through the engine (`../ports/sleigh-engine.md`), and are counted as not ported.
+  Superseded: "x86, MIPS, AARCH64, ARM and PowerPC each have one or two language ids in", and
+  "AARCH64, ARM and PowerPC stop before the decompiler" (`../ports/aarch64.md`, `arm.md`,
+  `ppc.md`).
 - **Loaders.** The brief counted 57; the tree has **62** files named `*Loader.java` under
   `Ghidra/**/src/main` (one more, `SkeletonLoader`, is a template in `GhidraBuild/`). 35 are
-  concrete program loaders. ELF and PE are in part, Mach-O in `disasm` only, `.gdt` through its
-  own reader.
+  concrete program loaders. ELF, PE, Mach-O (first slice: x86-64 and arm64 executables and
+  objects, no chained fixups; `../ports/macho.md`), Raw Binary, Intel HEX and Motorola HEX
+  (`../ports/raw-hex.md`) are in part, `.gdt` through its own reader. Superseded: "Mach-O in
+  `disasm` only" (`../ports/macho.md`).
 - **Analyzers.** 142 as counted (`SkeletonAnalyzer` in `GhidraBuild/` is the 143rd, a template).
   Of the 94 not ported, 29 annotate a container, firmware or file-system format (its structures
   laid down as data), and 4 are prototypes Java itself hides by default.
@@ -32,25 +42,26 @@ in scope: a proxy for size, not a time estimate, and the Rust port can be smalle
 
 | Wave | Theme | Java lines in scope | Largest item | Items with no test input on this machine |
 |---|---|---|---|---|
-| 1 | **Done.** engine gaps, analysis layout, raw and Mach-O loaders, big-endian decompiler, three ELF targets | about 29,000 | Mach-O (about 21,000) | none |
+| 1 | **Done except item 2** (the `analysis.rs` split and 64-bit addresses). engine gaps, analysis layout, raw and Mach-O loaders, big-endian decompiler, three ELF targets | about 29,000 | Mach-O (about 21,000) | none |
 | 2 | the generic analyzers, PE, five more ELF targets | about 17,000 | constant propagation (about 4,200) | none |
-| 3 | **Done.** processor analyzers for the targets that are in, Hexagon, 16-bit x86 | about 9,000 | Hexagon (about 3,100) | DOS `MZ` |
-| 4 | **Done.** microcontrollers and embedded ELF | about 9,000 | PIC 12 to 18 (about 3,000) | 12 families and 6 parts of families (4.4) |
-| 5 | **Done.** debug info, compilers, language runtimes | about 166,000 | PDB (about 92,000) | Swift; linked Objective-C images |
-| 6 | **Done.** old loaders, Dalvik, JVM | about 68,000 | DEX and Android (about 32,000) | NE, OMF, SOM, a.out, DEX |
-| 7 | **Done.** format annotators, interop loaders, leftovers | about 52,000 | crash dumps (about 14,600) | most Apple and Android images, the dyld cache, crash dumps |
+| 3 | processor analyzers for the targets that are in, Hexagon, 16-bit x86 | about 9,000 | Hexagon (about 3,100) | DOS `MZ` |
+| 4 | microcontrollers and embedded ELF | about 9,000 | PIC 12 to 18 (about 3,000) | 12 families and 6 parts of families (4.4) |
+| 5 | debug info, compilers, language runtimes | about 166,000 | PDB (about 92,000) | Swift; linked Objective-C images |
+| 6 | old loaders, Dalvik, JVM | about 68,000 | DEX and Android (about 32,000) | NE, OMF, SOM, a.out, DEX |
+| 7 | format annotators, interop loaders, leftovers | about 52,000 | crash dumps (about 14,600) | most Apple and Android images, the dyld cache, crash dumps |
 
 Waves 1 and 2 are a firm proposal. Waves 3 to 7 are the queue in order and should be cut again
 when the wave before reports.
 
-**Open decisions for the user** (section 4 says where each bites):
+**Decisions for the user** (section 4 says where each bites; all three decided):
 
-1. Whether wave 1 may split `rust/ghidra-rs/src/analysis.rs` (5,761 lines) into one module per
-   analyzer and loader. Without it, eight agents cannot work on analysis at once.
-2. Whether the decompiler on each new processor is part of the waves. It is outside the three
-   lists, but four analyzers run it.
-3. Where wave agents write their notes: eight branches that each append a section to
-   `rust/README.md` will conflict at merge.
+1. Decided (2026-12-14): yes, split. Whether wave 1 may split `rust/ghidra-rs/src/analysis.rs`
+   (5,761 lines) into one module per analyzer and loader. Without it, eight agents cannot work
+   on analysis at once.
+2. Decided (2026-12-14): per processor. Whether the decompiler on each new processor is part of
+   the waves. It is outside the three lists, but four analyzers run it.
+3. Decided (2026-12-14): in `docs/ports/<item>.md`. Where wave agents write their notes: eight
+   branches that each append a section to `rust/README.md` will conflict at merge.
 
 ## How this was measured
 
