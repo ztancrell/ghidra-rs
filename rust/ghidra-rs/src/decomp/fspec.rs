@@ -240,8 +240,8 @@ pub(crate) struct ParamList {
 }
 
 /// Port of `ModelRule` (modelrules.cc) as far as the specs read here need it: a
-/// `<datatype name="any">` filter (`SizeRestrictedFilter`, `minsize`/`maxsize`) and one action.
-/// Other filters, qualifiers, preconditions and side effects fail to decode.
+/// `<datatype>` filter (its `minsize`/`maxsize` kept, the filter itself never evaluated), one
+/// action and side effects that are decoded only. Qualifiers and preconditions fail to decode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ModelRule {
     pub(crate) minsize: u32,
@@ -262,24 +262,51 @@ pub(crate) enum AssignAction {
     /// `<join_dual_class/>` (`MultiSlotDualAssign`, little endian): tiles from `base` registers,
     /// floating-point parts from `alt` ones
     JoinDualClass { base: TypeClass, alt: TypeClass, consume_from_stack: bool },
+    /// `<join/>` (`MultiSlotAssign`, little endian): tiles from the registers of `class`
+    Join { class: TypeClass },
+    /// `<join_per_primitive/>` (`MultiMemberAssign`): a register of `class` for each primitive
+    /// member; None without a `storage` attribute (`isRecursive`)
+    JoinPerPrimitive { class: Option<TypeClass> },
+    /// `<consume/>` (`ConsumeAs`): one register of `class`
+    Consume { class: TypeClass },
 }
 
 impl AssignAction {
     /// `canAffectFillinOutput` (`fillinOutputActive`, set by the constructors of GotoStack,
-    /// MultiSlotDualAssign and the others with a `fillinOutputMap`, modelrules.cc:765-776, 1288-1292)
+    /// MultiSlotAssign, MultiMemberAssign, MultiSlotDualAssign and ConsumeAs, modelrules.cc:
+    /// 765-776, 902, 924, 1106, 1288-1292, 1480)
     fn affects_fillin_output(self) -> bool {
-        matches!(self, AssignAction::GotoStack | AssignAction::JoinDualClass { .. })
+        !matches!(self, AssignAction::ConvertToPointer | AssignAction::HiddenReturn { .. })
     }
 }
 
 impl ModelRule {
-    /// Port of `ModelRule::decode` (modelrules.cc:1820-1853) for the forms above.
+    /// Port of `ModelRule::decode` (modelrules.cc:1820-1853) for the forms above: the filter,
+    /// the action, then side effects.
     fn decode(el: &Element, list: &ParamList) -> Result<ModelRule> {
-        let [filter, action] = &el.kids[..] else {
-            return err("<rule>: qualifiers, preconditions and side effects are not supported");
+        let [filter, action, effects @ ..] = &el.kids[..] else {
+            return err("<rule>: needs a data-type filter and an action");
         };
-        if filter.name != "datatype" || filter.attr("name") != Some("any") {
+        // DatatypeFilter::decodeFilter: `any`, `homogeneous-float-aggregate`, else a metatype.
+        // Only the name is checked: no filter is evaluated here, since storage is never assigned
+        // by a rule (`locked.rs` refuses a locked prototype of a model with rules) and
+        // `fillinOutputMap` reads the action alone
+        let known = ["any", "homogeneous-float-aggregate", "float", "struct", "union"];
+        if filter.name != "datatype" || !filter.attr("name").is_some_and(|n| known.contains(&n)) {
             return err(format!("<rule>: the data-type filter {:?} is not supported", filter.attr("name")));
+        }
+        // AssignAction::decodeSideeffect: a side effect uses up resources where storage is
+        // assigned, so only its decoding is ported (ConsumeExtra::initializeEntries)
+        for e in effects {
+            match e.name.as_str() {
+                "consume_extra" => {
+                    let class = TypeClass::parse(e.attr("storage").unwrap_or("general"))?;
+                    if list.tiles(class).is_empty() {
+                        return err("Could not find matching resources for action: consume_extra");
+                    }
+                }
+                n => return err(format!("<rule>: the side effect <{n}> is not supported")),
+            }
         }
         if filter.attr("sizes").is_some() {
             return err("<rule>: <datatype sizes=...> is not supported");
@@ -332,6 +359,39 @@ impl ModelRule {
                 }
                 a
             }
+            // MultiSlotAssign::decode and initializeEntries (modelrules.cc:931-945, 1050-1084),
+            // little endian. `align`, `stackspill` and `backfill` matter only where storage is
+            // assigned.
+            // lean: initializeEntries' test for a stack entry (consumeFromStack, the default of
+            // an input list) is left out: the list's kind is not known here. Upgrade: with it
+            "join" => {
+                let mut class = TypeClass::General;
+                for n in action.attr_names() {
+                    match n {
+                        "reversesignif" | "reversejustify" if !action.flag(n) => {}
+                        "storage" => class = TypeClass::parse(action.attr(n).unwrap_or_default())?,
+                        "align" | "stackspill" | "backfill" => {}
+                        _ => return err(format!("<join {n}=...> is not supported")),
+                    }
+                }
+                if list.tiles(class).is_empty() {
+                    return err("Could not find matching resources for action: join");
+                }
+                AssignAction::Join { class }
+            }
+            // MultiMemberAssign::decode (modelrules.cc:1197-1211)
+            "join_per_primitive" => {
+                let mut class = None;
+                for n in action.attr_names() {
+                    match n {
+                        "storage" => class = Some(TypeClass::parse(action.attr(n).unwrap_or_default())?),
+                        _ => return err(format!("<join_per_primitive {n}=...> is not supported")),
+                    }
+                }
+                AssignAction::JoinPerPrimitive { class }
+            }
+            // ConsumeAs::decode (modelrules.cc:1510-1516)
+            "consume" => AssignAction::Consume { class: TypeClass::parse(action.req("storage")?)? },
             n => return err(format!("<rule>: the action <{n}> is not supported")),
         };
         Ok(ModelRule { minsize, maxsize, action })
@@ -1280,7 +1340,8 @@ impl ParamList {
     }
 
     /// `AssignAction::fillinOutputMap` of a rule's action: GotoStack (modelrules.cc:790-805),
-    /// MultiSlotDualAssign little endian (modelrules.cc:1386-1442), else none (`false`).
+    /// MultiSlotDualAssign little endian (modelrules.cc:1386-1442), MultiSlotAssign,
+    /// MultiMemberAssign and ConsumeAs, else none (`false`).
     fn rule_fillin_output(&self, action: AssignAction, active: &ParamActive) -> bool {
         let entries = active.trials.iter().map_while(|t| t.entry.map(|e| (t, e)));
         match action {
@@ -1322,6 +1383,75 @@ impl ParamList {
                     return false;
                 }
                 count != 0
+            }
+            // MultiSlotAssign::fillinOutputMap (modelrules.cc:998-1048), little endian: the
+            // trials are consecutive registers of the class from its first; one may be partial,
+            // the last, holding the least significant bytes
+            AssignAction::Join { class } => {
+                let (mut count, mut cur_group, mut partial) = (0, -1i64, None);
+                for (i, (t, e)) in entries.enumerate() {
+                    if self.entries[e].class != class {
+                        return false;
+                    }
+                    if count == 0 {
+                        if !self.first_in_class(e) {
+                            return false;
+                        }
+                    } else if self.group(e) as i64 != cur_group + 1 {
+                        return false;
+                    }
+                    cur_group = self.group(e) as i64;
+                    if t.size as i32 != self.entries[e].size {
+                        if partial.is_some() {
+                            return false;
+                        }
+                        partial = Some(i);
+                    }
+                    count += 1;
+                }
+                if partial.is_some_and(|p| p != count - 1 || active.trials[p].offset != 0) {
+                    return false;
+                }
+                count != 0
+            }
+            // MultiMemberAssign::fillinOutputMap (modelrules.cc:1164-1195): consecutive
+            // registers of the class from its first, each trial justified
+            AssignAction::JoinPerPrimitive { class } => {
+                let Some(class) = class else { return false };
+                let (mut count, mut cur_group) = (0, -1i64);
+                for (t, e) in entries {
+                    if self.entries[e].class != class {
+                        return false;
+                    }
+                    if count == 0 {
+                        if !self.first_in_class(e) {
+                            return false;
+                        }
+                    } else if self.group(e) as i64 != cur_group + 1 {
+                        return false;
+                    }
+                    cur_group = self.group(e) as i64;
+                    if t.offset != 0 {
+                        return false;
+                    }
+                    count += 1;
+                }
+                count != 0
+            }
+            // ConsumeAs::fillinOutputMap (modelrules.cc:1489-1508): one justified trial in the
+            // first register of the class
+            AssignAction::Consume { class } => {
+                let mut count = 0;
+                for (t, e) in entries {
+                    if self.entries[e].class != class || !self.first_in_class(e) {
+                        return false;
+                    }
+                    count += 1;
+                    if count > 1 || t.offset != 0 {
+                        return false;
+                    }
+                }
+                count > 0
             }
             AssignAction::ConvertToPointer | AssignAction::HiddenReturn { .. } => false,
         }

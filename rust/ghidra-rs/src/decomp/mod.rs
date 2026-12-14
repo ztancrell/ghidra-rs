@@ -160,6 +160,9 @@ pub struct Arch {
     /// the `<incidentalcopy>` registers (space, offset, size): varnodes starting in them are
     /// `incidental_copy` (`Database::setPropertyRange`)
     pub(crate) incidental: Vec<(u32, u64, u32)>,
+    /// the `<volatile>` ranges of the processor spec (space, first, last): a varnode starting
+    /// in one is volatile (`Database::setPropertyRange`)
+    pub(crate) volatile: Vec<(u32, u64, u64)>,
     /// the laned register records by whole size, smallest first (`Architecture::lanerecords`)
     pub(crate) laned: Vec<transform::LanedRegister>,
     /// ram ranges `[start, end)` with the `readonly` property: the loader's read-only sections
@@ -245,7 +248,19 @@ impl Arch {
             .collect::<Result<_>>()?;
         // `parseProcessorConfig` (the `.pspec` user ops), then `parseCompilerConfig`
         let mut userops = userop::UserOps::default();
+        let mut volatile = Vec::new();
         for el in &sleigh.userop_specs {
+            // Architecture::decodeVolatile: the ranges with the `volatil` property.
+            // lean: the user ops of a volatile read and write (UserOpManage::decodeVolatile) are
+            // not made; `varnode_props` stops at a volatile varnode. Upgrade: with replaceVolatile
+            if el.name == "volatile" {
+                for r in el.kids_named("range") {
+                    let first = if r.attr("first").is_some() { r.int("first")? as u64 } else { 0 };
+                    let last = if r.attr("last").is_some() { r.int("last")? as u64 } else { u64::MAX };
+                    volatile.push((names.space(r.req("space")?)?, first, last));
+                }
+                continue;
+            }
             userops.decode(el, &sleigh, &names)?;
         }
         let spec = CompilerSpec::parse(cspec, &sleigh, &names, &mut userops)?;
@@ -274,6 +289,7 @@ impl Arch {
             registers,
             tracked,
             incidental,
+            volatile,
             laned,
             readonly,
             externrefs: HashMap::new(),
