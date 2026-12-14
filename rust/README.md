@@ -22,7 +22,7 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | Milestone | State | Measured |
 |-----------|-------|----------|
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
-| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-07, desktop, branch `own-gap` on master `9af12022f8`, "The own-facts gap on master `9af12022f8`"): 442 / 499 (88.6%) with Java's function list and 265 / 499 (53.1%) with plain discovery (after master `4c6e25c532` merged) (with `--exports`, "The loader's purge of an import"). Superseded (2026-12-06): 425 / 499 (85.2%) with Java's function list on master `f86c2fdf00` (branch `own-silent`), 423 / 499 (84.8%) on branch `m3-rest` with master `a0dd7ff5e3`; the two together are not measured at this merge. With plain discovery 255 / 499 (51.1%) on both. Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
+| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-07, desktop, branch `own-gap` on master `9af12022f8`, "The own-facts gap on master `9af12022f8`"): 452 / 499 (90.6%) with Java's function list (2026-12-09, branch `own-gap-both` on master `30db070b4e`: the suspect-constant rule, the zero read from memory and a register's own symbol for no value, "Both rules together"; Superseded: 447 / 499 (89.6%) on branch `own-gap2` alone, "The suspect-constant rule", and 447 / 499 on branch `own-gap3` alone, "The zero read from memory, and the two open groups traced"; 442 / 499 (88.6%), 2026-12-07) and 265 / 499 (53.1%) with plain discovery (not rerun with these rules) (after master `4c6e25c532` merged) (with `--exports`, "The loader's purge of an import"). Superseded (2026-12-06): 425 / 499 (85.2%) with Java's function list on master `f86c2fdf00` (branch `own-silent`), 423 / 499 (84.8%) on branch `m3-rest` with master `a0dd7ff5e3`; the two together are not measured at this merge. With plain discovery 255 / 499 (51.1%) on both. Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
 | 3. Decompiler | most stages ported | M500 with Java's facts on branch `m3-loud5` with master `57b9fda692` merged (desktop, 2026-12-07, `d0dc9d1579`, "Java-facts gap, the float-extension join"): 487 / 499 (97.6%; loud 3, silent 9) against the Java C captured on the Mac; Superseded: 484 / 499 (loud 6, silent 9), branch `m3-rest` with master `a0dd7ff5e3` merged (desktop, 2026-12-06, "`m3-rest` brought up to master"), the code of master `57b9fda692`; 480 / 499 (loud 10, silent 9), master `a0dd7ff5e3` before `m3-rest`; 489 / 499, 0 silent, against an earlier capture not on the desktop now; branch `m3-rest` 493 / 499 (2026-11-25), against that earlier capture too; branch `m3-loud6` (from `m3-rest` with master merged in) 494 / 499 and branch `m3-loud5` (from `m3-loud6`) 496 / 499 (MacBook, 2026-12-04), against that earlier capture too |
 | 4. More processors, project DB | in part | MIPS-1, -2, -5 done; on the retail SOCOM `BOOT.BIN` (2026-12-09): MIPS-3 13,592 / 13,593 of Java's functions, 13,559 with Java's body (switch tables by pattern), MIPS-4 first step 499 / 500 (99.8%) `print C` identical (Superseded: the beta's 11,398 / 11,399 and 497 / 500); AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 2 (2026-12-06): `analyze` finds 258 / 439 of Java 12.3's functions on it, 0 extra (no pattern search, PLT thunks or switch recovery yet: "AArch64, step 2"), decompiler not started (Superseded: "analysis and decompiler not started"); ARM (32-bit) not started; project store in part |
 
@@ -9431,9 +9431,9 @@ Checks (desktop, `heavy-run`, on this tree with every `.sla` built by `build-sla
 | cause | functions | examples | Java analyzer or class | state |
 |---|---|---|---|---|
 | not traced: the prototype, a call's arguments or the flow differ in the C | 10 | 0x410b50, 0x429b80, 0x565180, 0x6b0260, 0x78ecb0, 0x798f50, 0x4b8e50, 0x4ceea0, 0x62e650, 0x5d9cb0 | a callee's record or an override (inferred) | open |
-| the function's own stack variables, `local_` against `Stack_` | 8 | 0x4324b0, 0x48b8c0, 0x53dcf0, 0x544cf0, 0x559790, 0x6b21e0, 0x6c3cb0, 0x446c10 (loud before the purge fix) | `FunctionStackAnalysisCmd`, `NewFunctionStackAnalysisCmd`; not traced | open |
-| a `DAT_` label Java has at a constant (`DAT_9fe1234a`, outside every block, 4) | 7 | 0x7709e0, 0x78f700, 0x799060, 0x79ff80, 0x72fcc0, 0x40ffb0, 0x751740 | not traced; `ConstantPropagationContextEvaluator.evaluateConstant` (`ConstantPropagationContextEvaluator.java:158-179`) lets such a constant through, where the reference is made is not found | open |
-| the size of a `DAT_`, `undefined` against `undefined4`, both ways | 7 | 0x4296b0, 0x46a4a0, 0x4c0070, 0x4e8580, 0x4ec930; 0x407aa0, 0x5c0a40 | `ConstantPropagationContextEvaluator.createData`; the own size is read from one instruction (`Exporter::accesses`), Java's from the propagator across instructions; the rule is not traced | open |
+| the function's own stack variables, `local_` against `Stack_` | 8 | 0x4324b0, 0x48b8c0, 0x53dcf0, 0x544cf0, 0x559790, 0x6b21e0, 0x6c3cb0, 0x446c10 (loud before the purge fix) | `FunctionStackAnalysisCmd`, `NewFunctionStackAnalysisCmd`; not traced | open. Superseded (2026-12-09): 0x4324b0 is traced, "The zero read from memory, and the two open groups traced" |
+| a `DAT_` label Java has at a constant (`DAT_9fe1234a`, outside every block, 4) | 7 | 0x7709e0, 0x78f700, 0x799060, 0x79ff80, 0x72fcc0, 0x40ffb0, 0x751740 | `SymbolicPropogator`'s LOAD and STORE through a constant that is not suspect (`SymbolicPropogator.java:927-962`, `makeReference` java:2696), ported on branch `own-gap2` ("The suspect-constant rule" below). Superseded: "not traced; `ConstantPropagationContextEvaluator.evaluateConstant` (java:158-179) lets such a constant through, where the reference is made is not found" | closed for 0x7709e0, 0x78f700, 0x799060, 0x79ff80 and 0x72fcc0 (2026-12-09); open for 0x40ffb0 and 0x751740 |
+| the size of a `DAT_`, `undefined` against `undefined4`, both ways | 7 | 0x4296b0, 0x46a4a0, 0x4c0070, 0x4e8580, 0x4ec930; 0x407aa0, 0x5c0a40 | `ConstantPropagationContextEvaluator.createData`; the own size is read from one instruction (`Exporter::accesses`), Java's from the propagator across instructions; the rule is not traced | closed for 0x4296b0, 0x46a4a0, 0x4c0070, 0x4e8580 (2026-12-09, branch `own-gap3`, merged on `own-gap-both`); 2 more traced, "The zero read from memory, and the two open groups traced" |
 | a `CALL_RETURN` flow override Java has | 3 | 0x41d5f0, 0x4ec780, 0x4f0370 | `FindNoReturnFunctionsAnalyzer`, `SharedReturnAnalyzer` | open |
 | `DAT_0040fb97` in a code block; `PTR_DAT_` against `PTR_LAB_`; an indirect jump Java keeps | 3 | 0x40ff50, 0x42c340, 0x4f15d0 | not traced | open |
 | `__alloca_probe`, here `__chkstk` (the callee 0x9ee940) | 2 | 0x40e770, 0x6c71e0 | traced, not ported: the labelled pattern of `Ghidra/Processors/x86/data/patterns/x86win_patterns.xml:94-97` (`<funcstart label="__alloca_probe"/>`); `FunctionStartAnalyzer.setFunctionLabel` (`Ghidra/Features/BytePatterns/src/main/java/ghidra/app/analyzers/FunctionStartAnalyzer.java:338-366`) makes the label primary, and Function ID adds `__chkstk` as a second label (`ApplyFidEntriesCommand.addSymbolToFunction`, java:479-483). `start_hits_x86` of `analysis.rs` does not search the seven labelled patterns (`lean:` there) | open |
@@ -9441,6 +9441,35 @@ Checks (desktop, `heavy-run`, on this tree with every `.sla` built by `build-sla
 | `switchD_02326780::switchdataD_00403060`, here `thunk_FUN_02561db0` | 1 | 0x403060 | not traced | open |
 | loud: a callee Function ID names with a C++ name (`GMatrix2D::TransformByInverse` at 0x75fcb0) | 1 | 0x7a54b0 | `FidAnalyzer`, then `DemangledFunction.applyTo`: the namespace and the prototype of the mangling are not derived | open |
 | a `DAT_` the own facts have and Java does not (`&DAT_01286c50 + iVar12`, Java `iVar12 + 0x1286c50`) | 1 | 0x4891e0 (loud before the purge fix) | not traced | open |
+
+**The suspect-constant rule (branch `own-gap2` on master `30db070b4e`, 2026-12-09).** Java
+labels an address outside every memory block where a LOAD or STORE goes through a constant
+that is not suspect: `SymbolicPropogator` hands `makeReference` `knownReference =
+!isSuspectConstant` (`SymbolicPropogator.java:927-962`), and `makeReference` checks that
+memory holds the target only where the reference is not known (java:2696). A constant is
+suspect where it is a 0 or -1 read from a register (`VarnodeContext.java:466-471`);
+`VarnodeContext`'s `add`, `subtract`, `and`, `or` and `left` carry the mark (java:1446, 1680,
+1541, 1597, 1630), every other operation makes a plain constant, and an AND whose second
+operand is suspect has no value. Address 0 gets no reference (java:2670), nor does one within
+4 of either end of the space unless the instruction is one p-code op
+(`ConstantPropagationContextEvaluator.java:206-215`). The walk of `analysis.rs` keeps the mark
+with each value (`Mark`), and `factsout.rs` writes the `DAT_` label record of one byte.
+
+| row (desktop, `heavy-run`, `rust/target/og2/m.sh`) | master `30db070b4e` | `own-gap2` |
+|---|---|---|
+| own facts, Java's function list, M500 | 442 / 499 (loud 5, silent 52) | 447 / 499 (loud 5, silent 47) |
+| `data` equal / different / missing / extra, Java's list | 234,339 / 9,600 / 27,563 / 6,028 | 234,751 / 9,600 / 27,151 / 6,057 |
+| `data` records outside every block: Java's 1,538 | 0 | 441: 412 equal, 29 extra; 1,126 of Java's missing |
+
+Gained: 0x7709e0, 0x78f700, 0x799060, 0x79ff80, 0x72fcc0. Lost: none; the `func`, `body`,
+`label` and `extref` rows are unchanged. Of Java's 1,126 missing records, 798 are at
+0x10000000-0x10ffffff, 291 from 0x11000000 up to the TEB, 15 between the image's end and
+0x10000000 and 22 below the image; which reference makes them is not traced (a direct memory
+operand makes a known reference too, `SymbolicPropogator.java:904-912`, and is not ported). The
+29 extra (9, 8 and 12 below the image) are not traced. lean: a 4-byte value is kept masked, so
+only 0 reads as suspect at that size, where Java's `long` may hold -1. Plain discovery, M8 and
+the store row are not rerun. Superseded by this: "**What is left** is 45 functions" above and
+below counts these five.
 
 ### `own-gap` on master `4c6e25c532`, and the labelled start patterns (branch `own-gap`, 2026-12-07)
 
@@ -9560,12 +9589,109 @@ Against the `label` run no function moved in any row. Checks (desktop, `heavy-ru
 tree): `cargo test --release -p ghidra-rs` 242 passed, 0 failed in 14 result lines; `cargo fmt
 --check` and `cargo clippy --release --all-targets -- -D warnings` clean with the alias.
 
+Superseded (2026-12-09, branch `own-gap3`): 40, "The zero read from memory, and the two open groups traced".
+
 **What is left** is 45 functions (`rust/target/own-gap-2026-12-08/final/gap.txt`): the 43 of the table of "C
 names the demangler leaves" without its `__alloca_probe` row, and 0x494400 and 0x75ff90,
 which Java's facts gained with `m3-loud5` (0x75ff90 is loud here: "not derived" at the function
 itself; 0x494400 is not read). In that table's "not traced" row, 0x565180, 0x6b0260,
 0x78ecb0, 0x798f50 and 0x62e650 are the extra CALL_RETURN above, and 0x429b80 was gained by
 the reverted port too.
+
+### The zero read from memory, and the two open groups traced (branch `own-gap3`, 2026-12-09)
+
+Merged on branch `own-gap-both` ("Both rules together"). Superseded: "Not merged: the branch is `own-gap3` off master `db9cf6ccae`."
+
+**Ported: a zero read from the image is no value** (`analysis.rs`, the `mem` closure of
+`decode_ops`). `VarnodeContext.getValue` returns null for a zero it reads from program memory:
+"Don't trust zero values loaded out of memory, even if it is read-only memory"
+(`Ghidra/Features/Base/src/main/java/ghidra/program/util/VarnodeContext.java:581-584`). The
+walk took the zero as a constant, so an index register loaded from a zeroed global made a
+table's base a folded address, and the LOAD or STORE through it sized the `DAT_` there
+(`fold.data`, read in `factsout.rs` by the loop after "SymbolicPropogator's LOAD and STORE").
+Traced on 0x4e8580: `MOV ECX,[0x1174d18]` (the image holds 0), `LEA EAX,[ECX + ECX*8]`,
+`LEA EAX,[EAX*4 + 0x16e41f0]`, `MOV [EAX],EBX` sized `DAT_016e41f0` 4 here; Java leaves it
+`undefined`. The same on 0x4ec930 (`[0xed2b00]` and `[0xed2b04]` hold 0, `DAT_00ed29fc`).
+
+| row (desktop, `heavy-run`, `rust/target/og3/zero`) | before (`own-gap2/rust/target/og2/base`) | now |
+|---|---|---|
+| own facts, Java's list, M500 | 442 / 499 (5, 52) | 447 / 499 (5, 47) |
+| `func` equal / different, Java's list | 42,387 / 2,590 | 42,391 / 2,586 |
+| `data` equal / different / missing / extra, Java's list | 234,339 / 9,600 / 27,563 / 6,028 | 234,411 / 9,399 / 27,692 / 5,838 |
+| `string` equal / missing / extra, Java's list | 24,027 / 483 / 29 | 24,026 / 484 / 30 |
+| `undef` equal / different, Java's list | 55,854 / 455 | 55,858 / 454 |
+| `wref` extra, Java's list | 4 | 1 |
+
+Gained: 0x4296b0, 0x46a4a0, 0x4c0070, 0x4e8580 (the `DAT_` size group) and 0x4b8e50 (the "not
+traced" row). Lost: none. One `string` record went from equal to missing; which one was not
+looked at. Not run: the plain rows, Java's-facts rows, M8, the full test suite (the 14
+`analysis::` tests pass; `cargo fmt --check` and `cargo clippy --release --all-targets -- -D
+warnings` are clean). No test of the rule itself was added.
+
+**The `DAT_` size group, what is left (3 of 7).**
+
+- 0x4ec930: `DAT_00ed29fc` is equal now; the C still differs at `DAT_00ed2900`, `undefined4` in
+  Java and `undefined` here (the other direction). Not traced.
+- 0x5c0a40 (`DAT_00ed9f80`): traced, not ported. `factsout.rs` gives a sized `DAT_` one byte
+  when another reference target lies inside it (`None if sized >= 1 && a + sized <= next`, in
+  the data loop of `write`); here 0xed9f81 and 0xed9f82 are targets. Java's `createData`
+  (`ConstantPropagationContextEvaluator.java:292-362`) asks only whether the data at the address
+  is undefined and makes it with `CLEAR_ALL_UNDEFINED_CONFLICT_DATA`; the references inside
+  become offcut and get no record. A port needs the order Java made the data in: a later
+  `createData` at 0xed9f81 would find no data starting there (`getDataAt` is null) and do
+  nothing, an earlier one would be cleared.
+- 0x407aa0 (`DAT_0256f9a0`, `DAT_0256f9a4`): the only instruction naming 0x256f9a4 is the direct
+  write `MOV dword ptr [0x256f9a4],0x1ca` at 0x636c93 (a far chunk of 0x407aa0), which sizes
+  nothing in either. Java's 4 bytes come from a LOAD or STORE through a computed address the
+  walk does not fold; the instruction is not found.
+
+**The stack variable group (8), one traced.** 0x4324b0: Java has `local_c` (-0xc, 4 bytes) from
+`MOV [ESP + 0x30],ESI` at 0x432575; the own facts stop at `CALL EBX` (0x432540), where EBX was
+loaded from the import slot 0xb05128. Java: a read of memory that has an external reference
+gives the external address (`VarnodeContext.java:539-544`), CALLIND takes it as the target
+(`SymbolicPropogator.java:1024-1026`) and `handleFunctionSideEffects`
+(`SymbolicPropogator.java:1106`, `1684`) applies that function's purge. Here the walk knows the
+purge of a call through a slot only when the call instruction names the slot (`through` in
+`decode_ops`, `analysis.rs`); a register holds the slot's raw bytes, `computed` finds no code
+there, and ESP becomes a new symbol. Not ported: the walk's `Val` would need an external
+value, and `Val` is being changed on `own-gap2`. The other seven (0x48b8c0, 0x53dcf0, 0x544cf0,
+0x559790, 0x6b21e0, 0x6c3cb0, 0x446c10) are not traced; five of them have variables Java
+lacks, the other direction, so this cause is not theirs.
+
+**What is left** is 40 functions: the 45 of the section above without the five gained.
+
+
+### Both rules together (branch `own-gap-both`, 2026-12-09)
+
+`own-gap-both` is `own-gap2` with `own-gap3` merged. In the `mem` closure of `decode_ops` both
+of `VarnodeContext.getValue`'s rules apply: a zero loaded from the image is no value
+(`Image::loaded_value`, test `zero_loaded_from_memory_is_no_value`), and a non-zero one is a
+computed value that is not suspect. A register set to no value now gets a symbol of its own,
+named for the register and the instruction, as `VarnodeContext.putValue` makes a
+`REG-<address>` space for a bad value (`VarnodeContext.java:927-929, 961-972`); 4-byte
+registers only (`lean:` there).
+
+M500, own facts with Java's function list (desktop, `target/og2/m.sh`): 452 / 499 (loud 5,
+silent 42). Gained against 442 / 499: 0x4296b0, 0x46a4a0, 0x4b8e50, 0x4c0070, 0x4e8580,
+0x72fcc0, 0x7709e0, 0x78f700, 0x799060, 0x79ff80. Lost: none. The register symbol alone
+changes no M500 function.
+
+| facts-diff, Java's list | `own-gap2` | both rules | both rules and the register symbol |
+|---|---|---|---|
+| `func` equal / different | 42,387 / 2,590 | 42,391 / 2,586 | 42,398 / 2,579 |
+| `data` equal / different / missing / extra | 234,751 / 9,600 / 27,151 / 6,057 | 234,823 / 9,399 / 27,280 / 5,858 | 234,891 / 9,391 / 27,220 / 5,870 |
+| `label` equal / missing | 206,603 / 10,395 | 206,603 / 10,395 | 206,631 / 10,367 |
+| `string` equal / missing / extra | 24,027 / 483 / 29 | 24,026 / 484 / 30 | 24,026 / 483 / 29 |
+
+**The zero rule's `data` and `string` records.** The zero rule drops 129 `data` records
+ghidra-rs had (both on `own-gap3` against master, and on both rules against `own-gap2`). 116
+were already different: ghidra-rs sized them from the access (`undefined1`, `undefined4`,
+`undefined8`; 0x11be480, 0x2163d14, 0xed2b35) where Java has an unsized `undefined`. 13 were
+equal (`undefined4` at 0x1276b6c, 0x1277374, 0x1277b7c; the string at 0xbb711d). ghidra-rs
+reached them only through an address built on a zero read from the image, which Java does not
+use: those references were right by accident. Java still labels the addresses by another
+path, not traced. The register symbol brings back 4 of the 129 and the string at 0xbb711d
+(`string` missing back to 483); 125 stay open.
 
 ## MIPS32 and the PSP (MIPS-1, branch `mips-m1`, 2026-11-26)
 

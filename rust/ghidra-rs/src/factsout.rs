@@ -1752,9 +1752,21 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     }
     // SymbolicPropogator's LOAD and STORE through an address a register holds: a reference to
     // the memory, of the bytes moved, where constant propagation ran
+    //
+    // Outside every memory block a known reference still gets its label (`outside`): Java
+    // checks that memory holds the target only where the address is a suspect constant
+    // (SymbolicPropogator.makeReference, java:2696)
+    let mut outside: BTreeSet<u32> = BTreeSet::new();
     for &f in an.bodies.keys().filter(|&&f| auto(f)) {
         an.flow_walk(img, sl, &mut p, f, false, &mut |_, fold| {
-            for &(x, size, write) in fold.data.iter().filter(|d| img.block_of(d.0).is_some()) {
+            for &(x, size, write, known) in &fold.data {
+                if img.block_of(x).is_none() {
+                    // the TEB block (PE) is memory
+                    if known && (img.elf64 || !(TEB.0..=TEB.0 + (TEB.1 - 1)).contains(&x)) {
+                        outside.insert(x);
+                    }
+                    continue;
+                }
                 let t = targets.entry(x).or_default();
                 t.refs += 1;
                 if (1..=8).contains(&size) {
@@ -2189,8 +2201,19 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
                                                    // the RTTI analyzer's vftables: it runs before the Reference analyzer (priority 599), so
                                                    // what that one would define over a vftable is not made
     let rtti = if img.elf64 || img.mips { BTreeMap::new() } else { vftable_data(img, an) };
-    let addrs: BTreeSet<u32> = targets.keys().chain(defs.keys()).chain(rtti.keys()).copied().collect();
+    let addrs: BTreeSet<u32> = targets.keys().chain(defs.keys()).chain(rtti.keys()).chain(&outside).copied().collect();
     for &a in &addrs {
+        if outside.contains(&a) {
+            // no data is made outside memory (`createPointedToData`,
+            // ConstantPropagationContextEvaluator.java:254): the reference's label alone
+            writeln!(
+                out,
+                "data\t{a:x}\t1\t<doc id=\"0x0\"><mapsym><labelsym id=\"0x0\" name=\"DAT_{a:08x}\" typelock=\"true\" \
+                 namelock=\"true\" merge=\"false\" cat=\"-1\"/><addr space=\"ram\" offset=\"0x{a:x}\" size=\"1\"/>\
+                 <rangelist/></mapsym></doc>"
+            )?;
+            continue;
+        }
         match rtti.get(&a) {
             Some(Ok((name, count, ns))) => {
                 let (size, ty) = match *count {
