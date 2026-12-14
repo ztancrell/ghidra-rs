@@ -1,12 +1,14 @@
-//! AArch64: AARCH64:LE:64:v8A of AARCH64.ldefs, the language of a little-endian AArch64 ELF.
+//! AArch64: AARCH64:LE:64:v8A of AARCH64.ldefs, the language of a little-endian AArch64 ELF, and
+//! AARCH64:LE:64:AppleSilicon of AppleSilicon.ldefs, the language of an arm64 Mach-O file.
 
-use super::{CallRules, Language, StartSearch};
+use super::{CallRules, Language, Pspec, StartSearch};
 use crate::analysis::elf::{ElfMachine, Reloc, RelocCx, Table, Tables};
 use crate::analysis::hooks;
 use crate::analysis::Image;
 use object::elf;
 
-pub static AARCH64: Language = Language {
+/// The columns of AARCH64:LE:64:v8A, which AARCH64:LE:64:AppleSilicon takes over
+const V8A: Language = Language {
     id: "AARCH64:LE:64:v8A",
     desc: "Generic ARM64 v8.5-A LE instructions, LE data, missing some 8.5 vector",
     sla: "../../Ghidra/Processors/AARCH64/data/languages/AARCH64.sla",
@@ -32,6 +34,32 @@ pub static AARCH64: Language = Language {
     switch_table: Some(hooks::aarch64_switch),
     switch_history: true,
     ..Language::BASE
+};
+
+pub static AARCH64: Language = V8A;
+
+/// AARCH64:LE:64:AppleSilicon (AppleSilicon.ldefs), the language Java's opinion file gives an
+/// arm64 Mach-O file (AARCH64.opinion, loader "Mac OS X Mach-O", primary 16777228): its own
+/// `.sla` (the AMX instructions), AARCH64.pspec and the compiler spec `default`,
+/// AARCH64_apple.cspec. The columns of the analysis are v8A's, measured on ELF files only
+/// (docs/ports/macho.md). It is no ELF's and no architecture's language: an arm64 ELF and any
+/// other arm64 file `disasm` takes are v8A's.
+pub static AARCH64_APPLE: Language = Language {
+    id: "AARCH64:LE:64:AppleSilicon",
+    desc: "AppleSilicon ARM v8.5-A LE instructions, LE data, AMX extensions",
+    sla: "../../Ghidra/Processors/AARCH64/data/languages/AARCH64_AppleSilicon.sla",
+    pspec: Pspec::Named("AARCH64.pspec"),
+    cspec: "AARCH64_apple.cspec",
+    arch: None,
+    elf: None,
+    elf_machine: None,
+    macho_cpu: Some(crate::analysis::macho::CPU_TYPE_ARM64),
+    decompiler: false,
+    stage: "an arm64 Mach-O file (docs/ports/macho.md: loaded and analyzed, no facts)",
+    call_rules: CallRules::Cspec(include_str!(
+        "../../../../Ghidra/Processors/AARCH64/data/languages/AARCH64_apple.cspec"
+    )),
+    ..V8A
 };
 
 /// AARCH64_ElfRelocationHandler (AARCH64_ElfRelocationHandler.java:80-86, 103-113, 389-413):

@@ -2,7 +2,7 @@
 // `ghidra-rs disasm [--pcode]`, so the two outputs can be diffed line by line.
 // Build and use: see rust/README.md ("Verifying against the C++ engine").
 //
-// usage: sleigh_ref <x86-64.sla|x86.sla|mips32le.sla|allegrex.sla|AARCH64.sla|ppc_32_be.sla|ARM8_le.sla> <raw code file> <base address hex> [pcode|text] [<context field>=<default> ...]
+// usage: sleigh_ref <x86-64.sla|x86.sla|mips32le.sla|allegrex.sla|AARCH64.sla|AARCH64_AppleSilicon.sla|ppc_32_be.sla|ARM8_le.sla> <raw code file> <base address hex> [pcode|text] [<context field>=<default> ...]
 #include "sleigh.hh"
 #include "loadimage.hh"
 #include <cstdio>
@@ -87,8 +87,8 @@ int main(int argc, char **argv) {
   bool x64 = strstr(argv[1], "x86-64") != 0;
   // allegrex.sla (allegrex.pspec) is asked first: it has no RELP
   bool allegrex = strstr(argv[1], "allegrex.sla") != 0;
-  // AARCH64.sla (AARCH64.pspec): its four context defaults are all 0
-  bool aarch64 = strstr(argv[1], "AARCH64.sla") != 0;
+  // AARCH64.sla and AARCH64_AppleSilicon.sla (both AARCH64.pspec): its four context defaults are all 0
+  bool aarch64 = strstr(argv[1], "AARCH64.sla") != 0 || strstr(argv[1], "AARCH64_AppleSilicon.sla") != 0;
   // ppc_32_be.sla (ppc_32.pspec): its one context default, linkreg, is 0
   bool ppc = strstr(argv[1], "ppc_32_be.sla") != 0;
   bool mips = !aarch64 && !ppc && (allegrex || strstr(argv[1], "mips") != 0);
