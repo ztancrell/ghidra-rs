@@ -110,6 +110,24 @@ pub const OPCODE_NAMES: [&str; 75] = [
 /// The context stored by address: (value, mask of the bits stored) at each address.
 type CtxPoints = HashMap<u64, (Vec<u32>, Vec<u32>)>;
 
+/// The `<symbol>` elements of a processor spec's `<default_symbols>`, as
+/// `SleighArchitecture::buildSymbols` reads their attributes (sleigh_arch.cc:265-319): the
+/// name, the address as written, the size (0 without one) and whether `volatile` is given.
+fn pspec_default_symbols(root: &crate::xml::Element) -> Result<Vec<(String, String, u32, bool)>> {
+    let Some(list) = root.find("default_symbols") else { return Ok(Vec::new()) };
+    let mut out = Vec::new();
+    for s in list.kids_named("symbol") {
+        let name = s.attr("name").ok_or("Missing name attribute in <symbol> element")?;
+        let address = s.attr("address").ok_or("Missing address attribute in <symbol> element")?;
+        let size = match s.attr("size") {
+            Some(n) => n.parse::<u32>().map_err(|e| format!("<symbol size=\"{n}\">: {e}"))?,
+            None => 0,
+        };
+        out.push((name.to_string(), address.to_string(), size, s.attr("volatile").is_some()));
+    }
+    Ok(out)
+}
+
 /// What a trial decode stored over (`Sleigh::trial_context`): the address and what was there.
 type CtxJournal = Vec<(u64, Option<(Vec<u32>, Vec<u32>)>)>;
 
@@ -338,6 +356,10 @@ pub struct Sleigh {
     /// The console's `set context` regions (`set_context_region`): start, end, the context
     /// word, its mask and the value in place. Every `new_parse` starts with them.
     ctx_regions: Vec<(u64, u64, usize, u32, u32)>,
+    /// the `.pspec` `<default_symbols>`, in the file's order: the name, the `address` attribute
+    /// as written (`ram:0x8`, or `next`), the `size` attribute (0 without one) and whether a
+    /// `volatile` attribute is given. The decompiler makes them symbols (`decomp::Arch::new`)
+    pub default_symbols: Vec<(String, String, u32, bool)>,
     regnames: HashMap<(u32, u64, u32), usize>,
     /// the .pspec `<tracked_set>`: registers with a known value at every address (x86: DF = 0)
     pub tracked: Vec<(String, u32)>,
@@ -979,10 +1001,12 @@ impl Sleigh {
     /// Load a `.sla` with the processor spec `pspec` (a language whose `.pspec` is not named
     /// after its `.sla`, as the 16-bit x86 languages on `x86.sla`); `None`: no processor spec.
     pub fn load_with_pspec(path: &Path, pspec: Option<&Path>) -> Result<Sleigh> {
+        let mut default_symbols = Vec::new();
         let (context, tracked, incidental, laned, userop_specs) = match pspec {
             Some(pspec) => {
                 let text = std::fs::read_to_string(pspec).map_err(|e| format!("{}: {e}", pspec.display()))?;
                 let mut root = crate::xml::parse(&text).map_err(|e| format!("{}: {e}", pspec.display()))?;
+                default_symbols = pspec_default_symbols(&root)?;
                 let incidental = root.find("incidentalcopy").map_or(Ok(Vec::new()), |el| {
                     el.kids_named("register").map(|r| r.req("name").map(str::to_string)).collect::<Result<Vec<_>>>()
                 })?;
@@ -1006,6 +1030,7 @@ impl Sleigh {
         sl.incidental = incidental;
         sl.laned = laned;
         sl.userop_specs = userop_specs;
+        sl.default_symbols = default_symbols;
         Ok(sl)
     }
 
@@ -1168,6 +1193,7 @@ impl Sleigh {
             program_ctx: None,
             ctx_journal: Default::default(),
             ctx_regions: Vec::new(),
+            default_symbols: Vec::new(),
             regnames,
             tracked: Vec::new(),
             incidental: Vec::new(),
