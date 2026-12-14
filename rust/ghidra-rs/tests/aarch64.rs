@@ -57,7 +57,7 @@ fn fde_code_becomes_functions_one_search_at_a_time() {
         exec,
         readonly: true,
         zero_tail: 0,
-        addr,
+        addr: addr.into(),
         data,
     };
     let img = Image {
@@ -66,14 +66,14 @@ fn fde_code_becomes_functions_one_search_at_a_time() {
             section(".eh_frame_hdr", false, hdr, h),
             section(".eh_frame", false, eh, d),
         ],
-        entry: Some(text),
+        entry: Some(text.into()),
         lang: &ghidra_rs::lang::aarch64::AARCH64,
         format: ghidra_rs::analysis::Format::Elf,
         ..Image::default()
     };
     let an = Analysis::run(&img, &sl, &[], false).unwrap();
     assert_eq!(an.insns.len(), 13, "the code at every FDE is disassembled");
-    assert_eq!(an.funcs.iter().copied().collect::<Vec<_>>(), [text, starts[0], starts[1], starts[2]]);
+    assert_eq!(an.funcs.iter().copied().collect::<Vec<_>>(), [text, starts[0], starts[1], starts[2]].map(u64::from));
 }
 
 /// A hand-made function, loaded from a `<binaryimage>` file of arch AARCH64:LE:64:v8A:default
@@ -103,4 +103,42 @@ fn aarch64_print_c() {
         Err(e) => e,
     };
     assert!(stopped.contains("replaceVolatile is not ported"), "{stopped}");
+}
+
+// An image whose code sits above 4 GiB. No loader makes one yet (docs/plans/breadth.md, wave 1
+// item 2), so the image is made by hand: the analysis keeps 64-bit addresses, and finds the
+// entry, the function it calls and the jump inside it there as it does below 4 GiB.
+#[test]
+fn code_above_4_gib_is_analyzed() {
+    let path = Sleigh::aarch64_sla_path();
+    assert!(path.exists(), "{} is missing: run rust/build-sla.sh first", path.display());
+    let sl = Sleigh::load(&path).unwrap();
+    let text = 0x1_0000_0000u64;
+    let words: [u32; 5] = [
+        0x9400_0004, // bl text + 0x10
+        0x1400_0002, // b text + 0xc
+        0xd503_201f, // nop, which nothing reaches
+        0xd65f_03c0, // ret
+        0xd65f_03c0, // ret: the function the entry calls
+    ];
+    let img = Image {
+        sections: vec![Section {
+            name: ".text".into(),
+            exec: true,
+            readonly: true,
+            zero_tail: 0,
+            addr: text,
+            data: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        }],
+        entry: Some(text),
+        lang: &ghidra_rs::lang::aarch64::AARCH64,
+        format: ghidra_rs::analysis::Format::Elf,
+        ..Image::default()
+    };
+    let an = Analysis::run(&img, &sl, &[], false).unwrap();
+    assert_eq!(an.funcs.iter().copied().collect::<Vec<_>>(), [text, text + 0x10]);
+    assert_eq!(an.insns[&text].target, Some(text + 0x10), "the call's target is past 32 bits");
+    assert_eq!(an.insns[&(text + 4)].target, Some(text + 0xc), "and the jump's");
+    assert_eq!(an.bodies[&text], [text, text + 4, text + 0xc], "the body follows the jump");
+    assert!(an.warnings.iter().all(|w| !w.contains("32 bits")), "{:?}", an.warnings);
 }

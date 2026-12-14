@@ -16,15 +16,15 @@ fn io(e: std::io::Error) -> String {
 }
 
 /// `toAddr(String)`: hex, `0x` optional.
-fn to_addr(s: &str) -> Res<u32> {
+fn to_addr(s: &str) -> Res<u64> {
     let hex = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
-    u32::from_str_radix(hex, 16).map_err(|e| format!("address `{s}`: {e}"))
+    u32::from_str_radix(hex, 16).map(u64::from).map_err(|e| format!("address `{s}`: {e}"))
 }
 
 /// `Long.decode` of an address. Java reads a leading `0` as octal, which is an error here.
-fn decode(s: &str) -> Res<u32> {
+fn decode(s: &str) -> Res<u64> {
     let n = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        Some(hex) => u32::from_str_radix(hex, 16),
+        Some(hex) => u32::from_str_radix(hex, 16).map(u64::from),
         None if s.len() > 1 && s.starts_with('0') => return Err(format!("address `{s}`: octal is not ported")),
         None => s.parse(),
     };
@@ -33,12 +33,12 @@ fn decode(s: &str) -> Res<u32> {
 
 /// The end of the initialized block Ghidra makes of a section (the raw data; the rest of the
 /// virtual size is an uninitialized block of the same name, which `getBlock(name)` never returns).
-fn init_end(s: &Section) -> u32 {
-    s.addr + s.data.len() as u32 - s.zero_tail.min(s.data.len() as u32)
+fn init_end(s: &Section) -> u64 {
+    s.addr + s.data.len() as u64 - u64::from(s.zero_tail).min(s.data.len() as u64)
 }
 
 /// `getMemory().getBlock(".text")`, as (first, end).
-fn text_block(p: &Project) -> Res<(u32, u32)> {
+fn text_block(p: &Project) -> Res<(u64, u64)> {
     let s = p.img.section(".text").ok_or("no .text block")?;
     Ok((s.addr, init_end(s)))
 }
@@ -48,7 +48,7 @@ fn text_block(p: &Project) -> Res<(u32, u32)> {
 /// `GHIDRA_RS_SHARED=lowest` it is the store's rule instead (`Project::function_containing`: the
 /// lowest entry), and each such answer is a `shared` line on stderr. A function without an
 /// instruction at its entry is Java's function of one undefined byte.
-fn owner(p: &Project, a: u32) -> Res<Option<u32>> {
+fn owner(p: &Project, a: u64) -> Res<Option<u64>> {
     let Some(s) = p.insn_containing(a) else { return Ok(p.an.funcs.contains(&a).then_some(a)) };
     match p.owners_at(s) {
         [] => Ok(None),
@@ -69,10 +69,10 @@ fn owner(p: &Project, a: u32) -> Res<Option<u32>> {
 
 /// `getBody().getAddressRanges()`: the instructions of the body, joined. One byte where no
 /// instruction is at the entry (Java's function of one undefined byte).
-fn ranges(p: &Project, f: u32) -> Vec<(u32, u32)> {
-    let mut out: Vec<(u32, u32)> = Vec::new();
+fn ranges(p: &Project, f: u64) -> Vec<(u64, u64)> {
+    let mut out: Vec<(u64, u64)> = Vec::new();
     for &a in p.an.bodies.get(&f).map_or(&[][..], |b| b) {
-        let last = a + p.an.insns[&a].len as u32 - 1;
+        let last = a + p.an.insns[&a].len as u64 - 1;
         match out.last_mut() {
             Some(r) if a <= r.1 + 1 => r.1 = r.1.max(last),
             _ => out.push((a, last)),
@@ -85,28 +85,28 @@ fn ranges(p: &Project, f: u32) -> Vec<(u32, u32)> {
 }
 
 /// `getBody().getNumAddresses()`.
-fn size(ranges: &[(u32, u32)]) -> u64 {
-    ranges.iter().map(|r| (r.1 - r.0) as u64 + 1).sum()
+fn size(ranges: &[(u64, u64)]) -> u64 {
+    ranges.iter().map(|r| (r.1 - r.0) + 1).sum()
 }
 
-fn in_body(p: &Project, f: u32, a: u32) -> bool {
+fn in_body(p: &Project, f: u64, a: u64) -> bool {
     p.an.bodies.get(&f).is_some_and(|b| b.binary_search(&a).is_ok())
 }
 
 /// `Instruction.getPrevious()` and `getNext()`: the listing's order.
-fn previous(p: &Project, a: u32) -> Option<u32> {
+fn previous(p: &Project, a: u64) -> Option<u64> {
     p.an.insns.range(..a).next_back().map(|(&b, _)| b)
 }
 
-fn next(p: &Project, a: u32) -> Option<u32> {
+fn next(p: &Project, a: u64) -> Option<u64> {
     p.an.insns.range(a + 1..).next().map(|(&b, _)| b)
 }
 
 /// `Instruction.toString()`.
-fn text(p: &Project, a: u32) -> Res<String> {
+fn text(p: &Project, a: u64) -> Res<String> {
     let sec = p.img.block_of(a).ok_or(format!("no memory at 0x{a:08x}"))?;
     let d =
-        p.sl.disasm(&mut p.sl.new_parse(), a as u64, &sec.data[(a - sec.addr) as usize..])
+        p.sl.disasm(&mut p.sl.new_parse(), a, &sec.data[(a - sec.addr) as usize..])
             .map_err(|e| format!("0x{a:08x}: {e}"))?;
     let branch = matches!(p.an.insns[&a].flow, Flow::Call | Flow::Jump | Flow::CondJump);
     // LEA's `[0x...]` is a scalar to Java (`LEA ECX,[0x25692ee]`), not an address of 8 digits
@@ -117,7 +117,7 @@ fn text(p: &Project, a: u32) -> Res<String> {
     Ok(if body.is_empty() { d.mnemonic } else { format!("{} {body}", d.mnemonic) })
 }
 
-fn hex(f: Option<u32>, none: &str) -> String {
+fn hex(f: Option<u64>, none: &str) -> String {
     f.map_or(none.to_string(), |f| format!("{f:08x}"))
 }
 
@@ -184,7 +184,7 @@ pub fn inspect_boundaries(p: &Project, addresses: &[&str], out: &mut dyn Write) 
 /// `Reference.getReferenceType()` of a reference to code. A flow reference of an instruction
 /// with a CALL_RETURN override is a call terminator. Data references: an immediate is DATA;
 /// whether a memory operand reads, writes or calls through the address is not kept.
-fn ref_type(p: &Project, from: u32, kind: Ref, to: u32) -> Res<&'static str> {
+fn ref_type(p: &Project, from: u64, kind: Ref, to: u64) -> Res<&'static str> {
     let Some(i) = p.an.insns.get(&from) else { return Ok("DATA") }; // a pointer in data
     if kind == Ref::Data {
         if i.code_imms.contains(&to) && !i.refs.contains(&to) {
@@ -214,7 +214,7 @@ pub fn call_contexts(p: &Project, target: &str, out: &mut dyn Write) -> Res<usiz
         if !p.an.insns.contains_key(&from) {
             continue;
         }
-        let inside = |a: u32| own.is_none_or(|f| in_body(p, f, a));
+        let inside = |a: u64| own.is_none_or(|f| in_body(p, f, a));
         let mut a = from;
         for _ in 0..6 {
             match previous(p, a) {
@@ -252,12 +252,12 @@ pub fn audit_recovered_functions(p: &mut Project, csv: &str, remove_empty: bool,
         let body = p.an.bodies.get(&f).cloned().unwrap_or_default();
         let (mut covered, mut wrapper_flows) = (0u64, 0u64);
         for &a in &body {
-            let wrapper = |d: &u32| p.img.block_of(*d).is_some_and(|s| s.name == ".securom" || s.name.starts_with('S'));
+            let wrapper = |d: &u64| p.img.block_of(*d).is_some_and(|s| s.name == ".securom" || s.name.starts_with('S'));
             wrapper_flows += p.flows(a).iter().filter(|d| wrapper(d)).count() as u64;
             covered += p.an.insns[&a].len as u64; // every byte of a body's instruction is in the body
         }
         let r = ranges(p, f);
-        let inside = |&(lo, hi): &(u32, u32)| (hi.min(text_hi - 1) as u64 + 1).saturating_sub(lo.max(text_lo) as u64);
+        let inside = |&(lo, hi): &(u64, u64)| (hi.min(text_hi - 1) + 1).saturating_sub(lo.max(text_lo));
         let size = size(&r);
         let outside = size - r.iter().map(inside).sum::<u64>();
         let mut status = "retained";
@@ -281,9 +281,9 @@ pub fn audit_recovered_functions(p: &mut Project, csv: &str, remove_empty: bool,
 #[derive(Default)]
 pub struct Facts {
     /// `Function.getName()` by entry
-    pub names: HashMap<u32, String>,
+    pub names: HashMap<u64, String>,
     /// defined string data: (address, length, its characters when a raw read gives the value)
-    pub strings: Vec<(u32, u32, Option<u32>)>,
+    pub strings: Vec<(u64, u64, Option<u64>)>,
 }
 
 impl Facts {
@@ -293,7 +293,8 @@ impl Facts {
             return Err("not a facts file (first line is not `ghidra-rs-facts <version>`)".into());
         }
         let mut facts = Facts::default();
-        let addr = |s: &str| u32::from_str_radix(s, 16).map_err(|e| format!("facts: address `{s}`: {e}"));
+        let addr =
+            |s: &str| u32::from_str_radix(s, 16).map(u64::from).map_err(|e| format!("facts: address `{s}`: {e}"));
         for line in lines {
             let mut cells = line.splitn(4, '\t');
             match (cells.next(), cells.next(), cells.next(), cells.next()) {
@@ -356,7 +357,7 @@ pub fn library_evidence(p: &Project, markers: &str, facts: &Facts, out: &mut dyn
             continue;
         }
         // a string can run from one block into the next
-        let byte = |b: u32| p.img.block_of(b).map(|s| s.data[(b - s.addr) as usize]);
+        let byte = |b: u64| p.img.block_of(b).map(|s| s.data[(b - s.addr) as usize]);
         let bytes: Option<Vec<u8>> = (a..a + len).map(byte).collect();
         let bytes = &bytes.ok_or(format!("the string at 0x{a:08x} of the facts is not in the image"))?[..];
         for m in &rows {
@@ -397,7 +398,7 @@ pub fn library_evidence(p: &Project, markers: &str, facts: &Facts, out: &mut dyn
 pub fn export_bindings(p: &mut Project, recover: bool, out: &mut dyn Write) -> Res<()> {
     let img = p.img;
     let (text_lo, text_hi) = text_block(p)?;
-    let name = |at: u32| -> Option<String> {
+    let name = |at: u64| -> Option<String> {
         let block = img.block_of(at).filter(|s| at < init_end(s) && !s.exec)?;
         let mut value = String::new();
         for &ch in block.data[(at - block.addr) as usize..(init_end(block) - block.addr) as usize].iter().take(256) {
@@ -416,12 +417,12 @@ pub fn export_bindings(p: &mut Project, recover: bool, out: &mut dyn Write) -> R
     writeln!(out, "table,index,name,function,library").map_err(io)?;
     for section in [".rdata", ".data"] {
         let Some(block) = img.section(section).filter(|s| init_end(s) > s.addr) else { continue };
-        let end = init_end(block) as u64 - 1;
+        let end = init_end(block) - 1;
         let word = |pos: u64| {
-            let o = (pos - block.addr as u64) as usize;
-            u32::from_le_bytes(block.data[o..o + 4].try_into().expect("four bytes"))
+            let o = (pos - block.addr) as usize;
+            u64::from(u32::from_le_bytes(block.data[o..o + 4].try_into().expect("four bytes")))
         };
-        let mut start = (block.addr as u64 + 3) & !3;
+        let mut start = (block.addr + 3) & !3;
         while start + 7 <= end {
             let (mut names, mut targets) = (Vec::new(), Vec::new());
             let mut pos = start;
@@ -509,13 +510,13 @@ pub fn abi_candidates(
             selected.push((f, size, refs));
         }
     }
-    let read = |f: u32| {
+    let read = |f: u64| {
         let dir = std::path::Path::new(c_dir?);
         let c = std::fs::read_to_string(dir.join(format!("0x{f:x}")));
         c.or_else(|_| std::fs::read_to_string(dir.join(format!("0x{f:08x}")))).ok()
     };
     let c: Vec<Option<String>> = selected.iter().map(|s| read(s.0)).collect();
-    let missing: Vec<u32> = selected.iter().zip(&c).filter(|(_, c)| c.is_none()).map(|(s, _)| s.0).collect();
+    let missing: Vec<u64> = selected.iter().zip(&c).filter(|(_, c)| c.is_none()).map(|(s, _)| s.0).collect();
     let (Some(facts), true) = (facts, missing.is_empty()) else {
         missing.iter().for_each(|f| eprintln!("unverified 0x{f:08x}"));
         return Err(format!(

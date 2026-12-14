@@ -30,7 +30,7 @@ const UNDEFINED: (&str, &str) =
 
 /// Where Ghidra's "Windows x86 Thread Environment Block" analyzer puts the TEB of a 32-bit
 /// program (a block of its own) and the value it gives `FS_OFFSET` everywhere.
-const TEB: (u32, u32) = (0xffdf_f000, 0x1000);
+const TEB: (u64, u64) = (0xffdf_f000, 0x1000);
 
 /// A TEB field's data-type, or the element of its array (`ThreadEnvironmentBlock.setupDataTypes`,
 /// java:193-218).
@@ -69,7 +69,7 @@ const TEB_TYPES: [(&str, &str); 3] = [
 /// (`TEBAnalyzer.java:44`): offset, name, data-type and array length (0: no array).
 /// lean: the other Windows versions (an analysis option) and the 64-bit offsets are not ported;
 /// porting them means the `winVersion` conditions of `create` in place of this table.
-const TEB_FIELDS: [(u32, &str, E, u32); 86] = [
+const TEB_FIELDS: [(u64, &str, E, u64); 86] = [
     (0x0, "ExceptionList", E::Ptr, 0),
     (0x4, "StackBase", E::Ptr, 0),
     (0x8, "StackLimit", E::Ptr, 0),
@@ -160,7 +160,7 @@ const TEB_FIELDS: [(u32, &str, E, u32); 86] = [
 
 /// The TEB's data as `LayDownFlat.addEntry` creates it (java:162-179): address, size, name and
 /// data-type of each field.
-fn teb_fields() -> impl Iterator<Item = (u32, u32, &'static str, String)> {
+fn teb_fields() -> impl Iterator<Item = (u64, u64, &'static str, String)> {
     TEB_FIELDS.iter().map(|&(off, name, elem, n)| {
         let (size, ty) = match elem {
             E::Ptr => (4, "<type name=\"\" metatype=\"ptr\" size=\"4\"><void/></type>".to_string()),
@@ -193,7 +193,7 @@ fn teb_fields() -> impl Iterator<Item = (u32, u32, &'static str, String)> {
 }
 
 /// `DecompileCallback.MAX_FUNCTION_OFFCUT`
-const MAX_FUNCTION_OFFCUT: u32 = 8;
+const MAX_FUNCTION_OFFCUT: u64 = 8;
 
 /// What an `underived` record names: a part of the facts Java Ghidra has and this analysis
 /// does not derive. The loader fails when a decompile reads it.
@@ -266,9 +266,9 @@ struct Func {
     /// a locked model (`__fastcall` of a `@name@4` symbol)
     model: Option<&'static str>,
     /// the import slot whose prototype a thunk takes
-    import: Option<u32>,
+    import: Option<u64>,
     /// the function a thunk jumps to
-    thunked: Option<u32>,
+    thunked: Option<u64>,
     underived: bool,
     /// ELF: the names of its namespaces, the outermost first
     ns: Vec<String>,
@@ -351,9 +351,9 @@ fn ensure_name_length(name: &str) -> String {
 /// namespace (java:627-638). `None`: a name the demangler port does not convert.
 // lean: "already has" goes by the order of the vftables' addresses, where Java has the order
 // its RTTI analyzer reaches the descriptors in. Upgrade: the analyzer's own order (RttiAnalyzer).
-fn vftable_namespaces(types: &BTreeMap<u32, (u32, String)>) -> BTreeMap<u32, Option<Vec<String>>> {
+fn vftable_namespaces(types: &BTreeMap<u64, (u64, String)>) -> BTreeMap<u64, Option<Vec<String>>> {
     let ctx = crate::mdmang::Context { arch: 32, is_function: false };
-    let mut owner: HashMap<Vec<String>, u32> = HashMap::new();
+    let mut owner: HashMap<Vec<String>, u64> = HashMap::new();
     let mut out = BTreeMap::new();
     for (&table, (td, name)) in types {
         let path = match crate::mdmang::microsoft_demangle_type(name, ctx) {
@@ -376,7 +376,7 @@ fn vftable_namespaces(types: &BTreeMap<u32, (u32, String)>) -> BTreeMap<u32, Opt
 
 /// A record of `vftable_data`: the symbol, the pointers of its array (0: a lone pointer) and the
 /// namespace of the class.
-type VfData = (&'static str, u32, Vec<String>);
+type VfData = (&'static str, u64, Vec<String>);
 
 /// The data the RTTI analyzer lays down at the vftables (`CreateVfTableBackgroundCmd`,
 /// CreateVfTableBackgroundCmd.java:139-240): at each vftable with pointers (`Analysis::vf_slots`,
@@ -392,11 +392,11 @@ type VfData = (&'static str, u32, Vec<String>);
 // a table's terminator (createTableTerminator) and the plate comments are not made, and a
 // symbol already at the address is not looked at (there is none without a PDB).
 // Upgrade: the RttiAnalyzer's models, one record kind each.
-fn vftable_data(img: &Image, an: &Analysis) -> BTreeMap<u32, Result<VfData, ()>> {
+fn vftable_data(img: &Image, an: &Analysis) -> BTreeMap<u64, Result<VfData, ()>> {
     let types = crate::scripts::vftable_types(img);
     let mut out = BTreeMap::new();
     for (table, ns) in vftable_namespaces(&types) {
-        let count = (0u32..).take_while(|i| an.vf_slots.contains_key(&(table + 4 * i))).count() as u32;
+        let count = (0u64..).take_while(|i| an.vf_slots.contains_key(&(table + 4 * i))).count() as u64;
         match ns {
             _ if count == 0 => {}
             Some(ns) => {
@@ -416,27 +416,27 @@ fn vftable_data(img: &Image, an: &Analysis) -> BTreeMap<u32, Result<VfData, ()>>
 #[derive(Clone, Copy, Default)]
 struct Target {
     /// bytes of the last read or write with a size (constant propagation's `createData`)
-    size: u32,
+    size: u64,
     /// a write among the first 100 references (`MappedEntry.getMutabilityOfAddress`)
     write: bool,
-    refs: u32,
+    refs: u64,
     /// of `refs`, the memory operands of a computed jump or call through them (`JMP [slot]`:
     /// Ghidra's INDIRECTION reference, neither a read nor a write)
-    indirect: u32,
+    indirect: u64,
 }
 
 /// Data the Reference analyzer defines at a reference target.
 #[derive(Clone)]
 enum Def {
     /// a pointer and its value
-    Ptr(u32),
+    Ptr(u64),
     /// a string: its bytes with the terminator, UTF-16 or not, and `s_<text>` for its name
-    Str { len: u32, wide: bool, label: String },
+    Str { len: u64, wide: bool, label: String },
 }
 
 impl Def {
     /// its bytes: a pointer is `ptr` bytes (4, or 8 on x86-64)
-    fn len(&self, ptr: u32) -> u32 {
+    fn len(&self, ptr: u64) -> u64 {
         match self {
             Def::Ptr(_) => ptr,
             Def::Str { len, .. } => *len,
@@ -446,10 +446,10 @@ impl Def {
 
 /// `OperandReferenceAnalyzer.getStringLength` with its defaults: the characters before the
 /// terminator, 5 or more of 0x20..0x7e, tab, CR and LF, within 1000 bytes.
-fn ascii_len(bytes: &[u8]) -> Option<u32> {
+fn ascii_len(bytes: &[u8]) -> Option<u64> {
     let window = &bytes[..bytes.len().min(1000)];
     let n = window.iter().position(|&b| !matches!(b, 0x20..=0x7e | 9 | 10 | 13))?;
-    (window[n] == 0 && n >= 5).then_some(n as u32)
+    (window[n] == 0 && n >= 5).then_some(n as u64)
 }
 
 /// `StringDataInstance.makeStringLabel`: the displayable characters, a run of others as one
@@ -477,26 +477,26 @@ struct Exporter<'a> {
     an: &'a Analysis,
     sl: &'a Sleigh,
     protos: &'a Protos,
-    funcs: BTreeMap<u32, Func>,
+    funcs: BTreeMap<u64, Func>,
     /// body ranges of every function: first -> (last, entry)
-    ranges: BTreeMap<u32, (u32, u32)>,
+    ranges: BTreeMap<u64, (u64, u64)>,
     /// the `<callfixup>` of the compiler spec by target name
     fixups: HashMap<String, String>,
-    underived: BTreeSet<(u32, Underived)>,
+    underived: BTreeSet<(u64, Underived)>,
     /// ids of the `type` records the written records refer to
     types: BTreeSet<String>,
     core: HashMap<String, String>,
     /// the size of a pointer: 4, or 8 on ELF x86-64
-    ptr: u32,
+    ptr: u64,
     /// ELF: the `type` records of the DWARF import (`Inputs::dwarf_types`)
     dwarf_types: &'a HashMap<String, Result<String, String>>,
     /// the ids of those records that are not written or refer to one, directly or not
     /// (`bad_types`)
     dwarf_bad: HashMap<String, String>,
     /// the ids of the namespaces the written records are in, by path (the global one is 0)
-    ns_ids: HashMap<Vec<String>, u32>,
+    ns_ids: HashMap<Vec<String>, u64>,
     /// of `ns_ids`, the ones a record is in: Java writes an `ns` record for these
-    ns_used: BTreeSet<u32>,
+    ns_used: BTreeSet<u64>,
 }
 
 /// `name="..." ... id="0x..."` of every type in the core types.
@@ -585,20 +585,20 @@ pub fn call_fixups(
 }
 
 impl Exporter<'_> {
-    fn writable(&self, a: u32) -> bool {
+    fn writable(&self, a: u64) -> bool {
         (!self.img.is_elf() && a >= TEB.0) || self.img.block_of(a).is_some_and(|s| !s.readonly && s.name != "Headers")
     }
 
     /// The body range holding `a`: (first, last, entry).
-    fn range_at(&self, a: u32) -> Option<(u32, u32, u32)> {
+    fn range_at(&self, a: u64) -> Option<(u64, u64, u64)> {
         let (&first, &(last, entry)) = self.ranges.range(..=a).next_back()?;
         (a <= last).then_some((first, last, entry))
     }
 
     /// The instruction holding `a` and whether `a` is its first byte.
-    fn insn_at(&self, a: u32) -> Option<(u32, bool)> {
+    fn insn_at(&self, a: u64) -> Option<(u64, bool)> {
         let (&start, i) = self.an.insns.range(..=a).next_back()?;
-        (a < start + i.len as u32).then_some((start, a == start))
+        (a < start + i.len as u64).then_some((start, a == start))
     }
 
     fn typeref(&self, name: &str) -> String {
@@ -606,7 +606,7 @@ impl Exporter<'_> {
     }
 
     /// The function's symbol size: its first range from the entry on, at most 8 bytes.
-    fn func_size(&self, f: u32) -> u32 {
+    fn func_size(&self, f: u64) -> u64 {
         self.range_at(f).map_or(1, |(_, last, _)| (last - f + 1).clamp(1, MAX_FUNCTION_OFFCUT))
     }
 
@@ -615,8 +615,8 @@ impl Exporter<'_> {
     fn function_xml(
         &mut self,
         f: &Func,
-        addr: u32,
-        size: u32,
+        addr: u64,
+        size: u64,
         purge: Option<u32>,
         noreturn: bool,
         locals: &str,
@@ -669,7 +669,7 @@ impl Exporter<'_> {
         // without a purge, the default model's extrapop: x86win.cspec's "unknown", x86-64-gcc.cspec's
         // 8 (FunctionPrototype; the callee purge analyzer does not run on x86-64)
         let extrapop = match purge {
-            Some(p) => (p + self.ptr).to_string(),
+            Some(p) => (u64::from(p) + self.ptr).to_string(),
             None if self.img.is_elf() => "8".to_string(),
             None => "unknown".to_string(),
         };
@@ -759,9 +759,9 @@ impl Exporter<'_> {
     }
 
     /// The id of the namespace `path` names (0: the global one), kept for its `ns` record.
-    fn ns_id(&mut self, path: &[String]) -> u32 {
+    fn ns_id(&mut self, path: &[String]) -> u64 {
         for n in 1..=path.len() {
-            let next = self.ns_ids.len() as u32 + 1;
+            let next = self.ns_ids.len() as u64 + 1;
             self.ns_ids.entry(path[..n].to_vec()).or_insert(next);
         }
         let id = self.ns_ids.get(path).copied().unwrap_or(0);
@@ -772,7 +772,7 @@ impl Exporter<'_> {
     }
 
     /// `<doc>` of a data symbol.
-    fn symbol_xml(&self, name: &str, addr: u32, size: u32, ty: &str) -> String {
+    fn symbol_xml(&self, name: &str, addr: u64, size: u64, ty: &str) -> String {
         let ro = if self.writable(addr) { "" } else { " readonly=\"true\"" };
         format!(
             "<doc id=\"0x0\"><mapsym><symbol id=\"0x0\" name=\"{}\" typelock=\"true\" namelock=\"true\"{ro} \
@@ -784,10 +784,10 @@ impl Exporter<'_> {
 
     /// The constant addresses an instruction reads or writes, with the size of each access:
     /// what `SymbolicPropogator` hands `evaluateReference` for a LOAD or STORE.
-    fn accesses(&self, p: &mut Parse, a: u32) -> Vec<(u32, u32, bool)> {
+    fn accesses(&self, p: &mut Parse, a: u64) -> Vec<(u64, u64, bool)> {
         let mut out = Vec::new();
         let Some(sec) = self.img.block_of(a) else { return out };
-        if self.sl.decode(p, a as u64, &sec.data[(a - sec.addr) as usize..]).is_err() {
+        if self.sl.decode(p, a, &sec.data[(a - sec.addr) as usize..]).is_err() {
             return out;
         }
         let Ok(ops) = self.sl.pcode(p) else { return out };
@@ -803,10 +803,10 @@ impl Exporter<'_> {
             // sizes (those cases of `SymbolicPropogator.applyPcode` make the reference with the
             // input varnode); a direct write only counts as a write
             if let Some(v) = op.ins.first().filter(|v| matches!(op.opc, 1 | 17 | 18) && v.space == code) {
-                out.push((v.offset as u32, v.size, false));
+                out.push(((v.offset as u32).into(), v.size.into(), false));
             }
             if let Some(o) = op.out.as_ref().filter(|o| o.space == code) {
-                out.push((o.offset as u32, 0, true));
+                out.push(((o.offset as u32).into(), 0, true));
             }
             match (op.opc, op.out.as_ref()) {
                 (1, Some(o)) if o.space == uniq => {
@@ -819,8 +819,12 @@ impl Exporter<'_> {
                         consts.insert(o.offset, x.wrapping_add(y) & 0xffff_ffff);
                     }
                 }
-                (2, Some(o)) => out.extend(cv(&op.ins[1], &consts).map(|c| (c as u32, o.size, false))),
-                (3, None) => out.extend(cv(&op.ins[1], &consts).map(|c| (c as u32, op.ins[2].size, true))),
+                (2, Some(o)) => {
+                    out.extend(cv(&op.ins[1], &consts).map(|c| (u64::from(c as u32), o.size.into(), false)))
+                }
+                (3, None) => {
+                    out.extend(cv(&op.ins[1], &consts).map(|c| (u64::from(c as u32), op.ins[2].size.into(), true)))
+                }
                 _ => {}
             }
         }
@@ -837,14 +841,14 @@ impl Exporter<'_> {
     // its pseudo-disassembler whether a string in an executable block is code; here every
     // reference of the instructions counts from the start and no string is made in an
     // executable block
-    fn reference_data(&self, targets: &mut BTreeMap<u32, Target>, code_refs: &BTreeSet<u32>) -> BTreeMap<u32, Def> {
+    fn reference_data(&self, targets: &mut BTreeMap<u64, Target>, code_refs: &BTreeSet<u64>) -> BTreeMap<u64, Def> {
         let (img, an) = (self.img, self.an);
-        let mut defs: BTreeMap<u32, Def> = an.table_slots.iter().map(|(&s, &p)| (s, Def::Ptr(p))).collect();
-        let mut refs: BTreeSet<u32> = targets.keys().chain(code_refs).copied().collect();
-        let mut queue: std::collections::VecDeque<u32> = targets.keys().copied().collect();
+        let mut defs: BTreeMap<u64, Def> = an.table_slots.iter().map(|(&s, &p)| (s, Def::Ptr(p))).collect();
+        let mut refs: BTreeSet<u64> = targets.keys().chain(code_refs).copied().collect();
+        let mut queue: std::collections::VecDeque<u64> = targets.keys().copied().collect();
         let mut checked = HashSet::new();
         // the defined data holding `a`: its first address
-        let holding = |defs: &BTreeMap<u32, Def>, a: u32| {
+        let holding = |defs: &BTreeMap<u64, Def>, a: u64| {
             defs.range(..=a).next_back().filter(|(&s, d)| a < s + d.len(self.ptr)).map(|(&s, _)| s)
         };
         while let Some(t) = queue.pop_front() {
@@ -868,8 +872,8 @@ impl Exporter<'_> {
                 continue;
             }
             let bytes = &sec.data[(t - sec.addr) as usize..];
-            let within = |refs: &BTreeSet<u32>, len: u32| refs.range(t + 1..t.saturating_add(len)).next().is_some();
-            let free = |defs: &BTreeMap<u32, Def>, len: u32| {
+            let within = |refs: &BTreeSet<u64>, len: u64| refs.range(t + 1..t.saturating_add(len)).next().is_some();
+            let free = |defs: &BTreeMap<u64, Def>, len: u64| {
                 len as usize <= bytes.len()
                     && defs.range(t..t + len).next().is_none()
                     && an.insns.range(t..t + len).next().is_none()
@@ -881,9 +885,9 @@ impl Exporter<'_> {
                 }
                 continue;
             }
-            let wide = |a: u32| {
+            let wide = |a: u64| {
                 (0..1000u32).find_map(|i| {
-                    let o = (a.checked_sub(sec.addr)? + 2 * i) as usize;
+                    let o = (a.checked_sub(sec.addr)? + 2 * u64::from(i)) as usize;
                     match u16::from_le_bytes([*sec.data.get(o)?, *sec.data.get(o + 1)?]) {
                         0 => Some(Some(i)),
                         9 | 10 | 13 | 0x20..=0x7e => None,
@@ -892,15 +896,20 @@ impl Exporter<'_> {
                 })?
             };
             if let Some(n) = wide(t).filter(|&n| n > 3 && wide(t.wrapping_sub(8)).is_none_or(|m| m <= n + 2)) {
-                if !within(&refs, n) {
-                    if free(&defs, 2 * (n + 1)) {
+                if !within(&refs, n.into()) {
+                    if free(&defs, (2 * (n + 1)).into()) {
                         let chars = bytes[..2 * n as usize].chunks(2).map(|c| c[0] as char);
-                        defs.insert(t, Def::Str { len: 2 * (n + 1), wide: true, label: string_label("u_", chars) });
+                        defs.insert(
+                            t,
+                            Def::Str { len: (2 * (n + 1)).into(), wide: true, label: string_label("u_", chars) },
+                        );
                     }
                     continue;
                 }
             }
-            let Some(v) = img.read_u32(t).filter(|&v| v >= 4096 && img.block_of(v).is_some()) else { continue };
+            let Some(v) = img.read_u32(t).map(u64::from).filter(|&v| v >= 4096 && img.block_of(v).is_some()) else {
+                continue;
+            };
             // the code unit at the value starts there; an instruction something falls into
             // must be a function's entry, any other must not lie inside another function
             let lands = match self.insn_at(v) {
@@ -909,7 +918,7 @@ impl Exporter<'_> {
                     if an
                         .insns
                         .range(v.saturating_sub(15)..v)
-                        .any(|(&s, i)| s + i.len as u32 == v && i.falls_through()) =>
+                        .any(|(&s, i)| s + i.len as u64 == v && i.falls_through()) =>
                 {
                     an.funcs.contains(&v)
                 }
@@ -936,25 +945,25 @@ impl Exporter<'_> {
     // ponytail: the listing is this analysis's (Ghidra's loader and RTTI structures are not
     // derived, so a string inside one is found here and not in Java); f64 `log10` is Rust's,
     // which can differ from Java's in the last bit of a score at its threshold
-    fn ascii_strings(&self, defs: &mut BTreeMap<u32, Def>, model: &crate::strings::Model) {
+    fn ascii_strings(&self, defs: &mut BTreeMap<u64, Def>, model: &crate::strings::Model) {
         let (img, an) = (self.img, self.an);
-        let slots: BTreeSet<u32> = img.imports.keys().copied().collect();
+        let slots: BTreeSet<u64> = img.imports.keys().copied().collect();
         // the first instruction or defined data that overlaps `first..=last`
-        let defined = |defs: &BTreeMap<u32, Def>, first: u32, last: u32| -> Option<u32> {
-            let ins = an.insns.range(..=last).next_back().filter(|(&a, i)| a + i.len as u32 > first).map(|(&a, _)| a);
+        let defined = |defs: &BTreeMap<u64, Def>, first: u64, last: u64| -> Option<u64> {
+            let ins = an.insns.range(..=last).next_back().filter(|(&a, i)| a + i.len as u64 > first).map(|(&a, _)| a);
             let def = defs.range(..=last).next_back().filter(|(&a, d)| a + d.len(self.ptr) > first).map(|(&a, _)| a);
             let slot = slots.range(..=last).next_back().filter(|&&a| a + 4 > first).copied();
             ins.or(def).or(slot)
         };
         // the ranges of initialized memory: sections that follow one another without a gap
-        let mut runs: Vec<(u32, Vec<u8>)> = Vec::new();
+        let mut runs: Vec<(u64, Vec<u8>)> = Vec::new();
         let mut sections: Vec<&crate::analysis::Section> = img.sections.iter().collect();
         sections.sort_by_key(|s| s.addr);
         let mut open = false;
         for s in sections {
             let init = &s.data[..s.data.len() - (s.zero_tail as usize).min(s.data.len())];
             match runs.last_mut() {
-                Some((base, bytes)) if open && *base + bytes.len() as u32 == s.addr => bytes.extend(init),
+                Some((base, bytes)) if open && *base + bytes.len() as u64 == s.addr => bytes.extend(init),
                 _ => runs.push((s.addr, init.to_vec())),
             }
             open = s.zero_tail == 0;
@@ -963,11 +972,11 @@ impl Exporter<'_> {
             let mut found = Vec::new();
             crate::strings::search(bytes, &mut |f| found.push(f));
             for f in found {
-                let (start, wide) = (base + f.offset as u32, f.wide);
-                let end = start + f.len as u32 - 1;
+                let (start, wide) = (base + f.offset as u64, f.wide);
+                let end = start + f.len as u64 - 1;
                 let step = if wide { 2 } else { 1 };
                 let chars: Vec<u8> = bytes[f.offset..f.offset + f.len - step].iter().step_by(step).copied().collect();
-                if !model.accepts(&chars) || img.block_of(start).is_none_or(|s| end >= s.addr + s.data.len() as u32) {
+                if !model.accepts(&chars) || img.block_of(start).is_none_or(|s| end >= s.addr + s.data.len() as u64) {
                     continue;
                 }
                 if defined(defs, start, end).is_some() {
@@ -981,14 +990,15 @@ impl Exporter<'_> {
                         continue;
                     }
                 }
-                let mut len = f.len as u32;
-                let pad = (crate::strings::END_ALIGNMENT - (end + 1) % crate::strings::END_ALIGNMENT)
-                    % crate::strings::END_ALIGNMENT;
-                let zero = |a: u32| img.block_of(a).is_some_and(|s| s.data[(a - s.addr) as usize] == 0);
+                let mut len = f.len as u64;
+                let pad = (u64::from(crate::strings::END_ALIGNMENT)
+                    - (end + 1) % u64::from(crate::strings::END_ALIGNMENT))
+                    % u64::from(crate::strings::END_ALIGNMENT);
+                let zero = |a: u64| img.block_of(a).is_some_and(|s| s.data[(a - s.addr) as usize] == 0);
                 if pad > 0 && (end + 1..=end + pad).all(zero) && defined(defs, end + 1, end + pad).is_none() {
                     len += pad;
                 }
-                let taken: Vec<u32> = defs.range(start..start + len).map(|(&a, _)| a).collect();
+                let taken: Vec<u64> = defs.range(start..start + len).map(|(&a, _)| a).collect();
                 taken.iter().for_each(|a| {
                     defs.remove(a);
                 });
@@ -1016,22 +1026,22 @@ impl Exporter<'_> {
     /// already walked made a stack reference its first walk did not, or an operand indexes a stack
     /// address with a register the walk does not know (not derived then). `an` is the analysis
     /// the Stack analyzer ran on (`Inputs::analyzed`, else this one).
-    fn locals(&self, p: &mut Parse, an: &Analysis, f: u32) -> (String, bool) {
+    fn locals(&self, p: &mut Parse, an: &Analysis, f: u64) -> (String, bool) {
         const PREFIXES: [u8; 10] = [0x66, 0x67, 0xf2, 0xf3, 0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65];
         let (rs, list) = self.sl.registers();
         // x86-64: RSP and 8-byte registers (RAX 0, RCX 8, ..., RDI 0x38; R8-R15 from 0x80)
         let (x64, w) = (self.ptr == 8, self.ptr);
         let sp_name = if x64 { "RSP" } else { "ESP" };
-        let sp = list.iter().find(|r| r.0 == sp_name).map_or(4 * w as u64, |r| r.1);
+        let sp = list.iter().find(|r| r.0 == sp_name).map_or(4 * w, |r| r.1);
         // offset -> (bytes, of no data-type)
         type Vars = BTreeMap<i32, (u32, bool)>;
         // the stack references of each instruction at its first walk; every reference in walk
         // order, with whether a jump-table case's walk past visited code made it and its first
         // walk did not
-        let (mut first, mut log) = (HashMap::<u32, Vec<(i32, u32)>>::new(), Vec::new());
+        let (mut first, mut log) = (HashMap::<u64, Vec<(i32, u32)>>::new(), Vec::new());
         // the offset of the stack reference on each operand (instruction, operand index), as
         // Instruction.getPrimaryReference finds it; the operand objects come from a parse of its own
-        let mut op_refs: HashMap<(u32, usize), i32> = HashMap::new();
+        let mut op_refs: HashMap<(u64, usize), i32> = HashMap::new();
         let mut fp = self.sl.new_parse();
         fp.fid = true;
         // an indexed stack operand without a reference (below)
@@ -1079,7 +1089,7 @@ impl Exporter<'_> {
             // x86-64: a REX prefix, before the opcode
             let rex = op.first().copied().filter(|b| x64 && (0x40..=0x4f).contains(b));
             let op = &op[rex.is_some() as usize..];
-            let reg = |r: u64| fold.stack_offset(rs, sp, w, r);
+            let reg = |r: u64| fold.stack_offset(rs, sp, w as u32, r);
             let modrm = op.get(1).map_or(0, |m| (m >> 3) & 7);
             let first_op = op.first().copied().unwrap_or(0);
             // a return is terminal: evaluateSymbolicReference makes no reference there
@@ -1094,7 +1104,7 @@ impl Exporter<'_> {
             let mut refs = Vec::new();
             let mut ops = Vec::new();
             if !fold.stack.is_empty() || x64 {
-                ops = match self.sl.decode(&mut fp, u64::from(a), bytes) {
+                ops = match self.sl.decode(&mut fp, a, bytes) {
                     Ok(_) => self.sl.fid_parts(&fp).ops,
                     Err(_) => Vec::new(),
                 };
@@ -1115,7 +1125,7 @@ impl Exporter<'_> {
             if op.first() == Some(&0x8d) && !bytes[..bytes.len() - op.len()].contains(&0x66) {
                 let at = match rex.filter(|r| r & 4 != 0) {
                     Some(_) => 0x80 + 8 * modrm as u64,
-                    None => w as u64 * modrm as u64,
+                    None => w * modrm as u64,
                 };
                 if let Some(d) = reg(at) {
                     refs.push((0, d as i32, fold.mem_size));
@@ -1221,12 +1231,12 @@ fn plate_comment(fid: Option<&Option<String>>, raw: Option<&str>) -> Result<Opti
 }
 
 /// The names of the functions: an export's, Function ID's, a thunk's, or `FUN_<address>`.
-fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u32, Applied>, protos: &Protos) -> BTreeMap<u32, Func> {
-    let mut exports: HashMap<u32, &str> = img.exports.iter().map(|(a, n)| (*a, n.as_str())).collect();
+fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u64, Applied>, protos: &Protos) -> BTreeMap<u64, Func> {
+    let mut exports: HashMap<u64, &str> = img.exports.iter().map(|(a, n)| (*a, n.as_str())).collect();
     // ELF: the symbol tables name every function, local ones too (ElfProgramBuilder), ahead of
     // the names of the entries
     exports.extend(img.elf_funcs.iter().map(|(a, n)| (*a, n.as_str())));
-    let mut funcs: BTreeMap<u32, Func> = BTreeMap::new();
+    let mut funcs: BTreeMap<u64, Func> = BTreeMap::new();
     for &f in &an.funcs {
         let mut func = Func { name: format!("FUN_{f:08x}"), ..Func::default() };
         let raw = exports.get(&f).copied().or_else(|| fid.get(&f).map(|a| a.name.as_str()));
@@ -1240,7 +1250,7 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u32, Applied>, prot
                 (Flow::JumpInd, _, Some(s)) if img.imports.contains_key(&s) => func.import = Some(s),
                 // through a pointer that holds a function's entry (SecuROM's slots)
                 (Flow::JumpInd, _, Some(s)) => {
-                    func.thunked = img.read_u32(s).filter(|t| *t != f && an.funcs.contains(t))
+                    func.thunked = img.read_u32(s).map(u64::from).filter(|t| *t != f && an.funcs.contains(t))
                 }
                 _ => {}
             }
@@ -1257,7 +1267,7 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u32, Applied>, prot
     }
     // a thunk takes the name of the function at the end of its chain, `thunk_` before a
     // default one
-    let entries: Vec<u32> = funcs.keys().copied().collect();
+    let entries: Vec<u64> = funcs.keys().copied().collect();
     for f in entries {
         let (mut t, mut hops) = (f, 0);
         while let Some(next) = funcs[&t].thunked.filter(|_| hops < 16) {
@@ -1289,7 +1299,7 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u32, Applied>, prot
 /// Java's CALL_RETURN flow override at the instruction `i` of function `f`: a jump to another
 /// function is a call followed by a return (Ghidra's Shared Return Calls analyzer; a thunk's
 /// jump is not), and so is a call of a function that does not return (the no-return analyzers).
-fn call_return(an: &Analysis, funcs: &BTreeMap<u32, Func>, f: Option<u32>, i: &Ins) -> bool {
+fn call_return(an: &Analysis, funcs: &BTreeMap<u64, Func>, f: Option<u64>, i: &Ins) -> bool {
     if f.and_then(|f| funcs.get(&f)).is_some_and(|x| x.thunked.is_some() || x.import.is_some()) {
         return false;
     }
@@ -1302,7 +1312,7 @@ fn call_return(an: &Analysis, funcs: &BTreeMap<u32, Func>, f: Option<u32>, i: &I
 }
 
 /// The function each instruction belongs to: the lowest entry whose body has it.
-fn owners(an: &Analysis) -> HashMap<u32, u32> {
+fn owners(an: &Analysis) -> HashMap<u64, u64> {
     let mut owner = HashMap::new();
     for (&f, body) in &an.bodies {
         for &a in body {
@@ -1314,7 +1324,7 @@ fn owners(an: &Analysis) -> HashMap<u32, u32> {
 
 /// The instructions `export` writes an `override ... CALL_RETURN` record for, for the
 /// decompiler prelude (`console::prelude`).
-pub fn call_returns(img: &Image, an: &Analysis, fid: &BTreeMap<u32, Applied>) -> BTreeSet<u32> {
+pub fn call_returns(img: &Image, an: &Analysis, fid: &BTreeMap<u64, Applied>) -> BTreeSet<u64> {
     let funcs = name_functions(img, an, fid, &Protos::default());
     let owner = owners(an);
     an.insns.iter().filter(|(a, i)| call_return(an, &funcs, owner.get(a).copied(), i)).map(|(&a, _)| a).collect()
@@ -1341,14 +1351,14 @@ fn valid_name(name: &str) -> &str {
 /// demangler comes later), so its whole name is its valid name.
 fn archive_applied<'a>(
     archive: &'a HashSet<String>,
-    symbols: &[(u32, &str)],
-    dwarf: &BTreeMap<u32, DwarfFunc>,
-) -> HashMap<u32, Option<&'a str>> {
-    let mut by_valid: HashMap<&str, Vec<u32>> = HashMap::new();
+    symbols: &[(u64, &str)],
+    dwarf: &BTreeMap<u64, DwarfFunc>,
+) -> HashMap<u64, Option<&'a str>> {
+    let mut by_valid: HashMap<&str, Vec<u64>> = HashMap::new();
     for &(a, n) in symbols {
         by_valid.entry(valid_name(n)).or_default().push(a);
     }
-    let mut out: HashMap<u32, Option<&str>> = HashMap::new();
+    let mut out: HashMap<u64, Option<&str>> = HashMap::new();
     for def in archive {
         let (at, sure) = match by_valid.get(def.as_str()) {
             Some(at) => (at, true),
@@ -1427,7 +1437,7 @@ impl Exports {
 /// The purge the loader gave the external function of an import slot (`Exports::purge`).
 /// `Err`: not derived, without the libraries' tables (`--exports`) or where `purge` is not
 /// ported.
-fn loader_purge(img: &Image, exports: Option<&Exports>, slot: u32) -> Result<Option<u32>, ()> {
+fn loader_purge(img: &Image, exports: Option<&Exports>, slot: u64) -> Result<Option<u32>, ()> {
     let (Some(exports), Some((library, name))) = (exports, img.imports.get(&slot)) else { return Err(()) };
     exports.purge(library, name)
 }
@@ -1438,7 +1448,7 @@ pub struct Inputs<'a> {
     /// prototype
     pub exports: Option<&'a Exports>,
     /// Function ID's names
-    pub fid: &'a BTreeMap<u32, Applied>,
+    pub fid: &'a BTreeMap<u64, Applied>,
     /// the prototypes of Ghidra's data-type archives, for the imports
     pub protos: Option<&'a Protos>,
     /// the analysis without seeds, where seeds were given: Ghidra's auto-analysis worked on its
@@ -1448,13 +1458,13 @@ pub struct Inputs<'a> {
     pub analyzed: Option<&'a Analysis>,
     /// the purges X86 Function Callee Purge set in auto-analysis (`Analysis::callee_purges` of
     /// the run without seeds, where seeds were given): Ghidra's purge of each function
-    pub purges: &'a HashMap<u32, u32>,
+    pub purges: &'a HashMap<u64, u32>,
     /// the text of the compiler spec (its call fixups)
     pub cspec: &'a str,
     /// the trigram model of Ghidra's ASCII Strings analyzer; without it that analyzer does not run
     pub strings: Option<&'a crate::strings::Model>,
     /// ELF: the functions the DWARF importer (`crate::dwarf`) gives a signature, by entry
-    pub dwarf: &'a BTreeMap<u32, DwarfFunc>,
+    pub dwarf: &'a BTreeMap<u64, DwarfFunc>,
     /// ELF: the `type` records of the data types the DWARF prototypes name, by id
     /// (`crate::dwarf::pcode::facts`); `Err`: a data type that is not ported
     pub dwarf_types: &'a HashMap<String, Result<String, String>>,
@@ -1571,7 +1581,7 @@ fn dwarf_signature<'a>(
 /// is; the prototype's for an import of the archive; else the purge
 /// X86 Function Callee Purge gave the function at its turn (`Inputs::purges`), which only a
 /// function of auto-analysis has. A thunk has its target's.
-pub fn call_purges(img: &Image, an: &Analysis, inputs: &Inputs) -> HashMap<u32, u32> {
+pub fn call_purges(img: &Image, an: &Analysis, inputs: &Inputs) -> HashMap<u64, u32> {
     let none = Protos::default();
     let protos = inputs.protos.unwrap_or(&none);
     // the prototype of the function itself comes after its symbols
@@ -1621,18 +1631,18 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         underived: BTreeSet::new(),
         types: BTreeSet::new(),
         core: core_ids(if img.is_elf() { CORE_TYPES64 } else { CORE_TYPES }),
-        ptr: img.ptr_size(),
+        ptr: img.ptr_size().into(),
         dwarf_types,
         dwarf_bad: bad_types(dwarf_types),
         ns_ids: HashMap::new(),
         ns_used: BTreeSet::new(),
     };
     // bodies as ranges; where bodies overlap the lowest entry keeps the bytes
-    let mut body_ranges: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
+    let mut body_ranges: BTreeMap<u64, Vec<(u64, u64)>> = BTreeMap::new();
     for (&f, body) in &an.bodies {
-        let mut v: Vec<(u32, u32)> = Vec::new();
+        let mut v: Vec<(u64, u64)> = Vec::new();
         for &a in body {
-            let end = a + an.insns[&a].len as u32 - 1;
+            let end = a + an.insns[&a].len as u64 - 1;
             match v.last_mut() {
                 Some(r) if r.1 + 1 == a => r.1 = end,
                 _ => v.push((a, end)),
@@ -1648,9 +1658,9 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     // unit that holds the call site's last address (markEndOfTry: getCodeUnitContaining), here
     // the instruction of the finished analysis, else the address itself (an undefined byte)
     let unit = |a: u64| {
-        let Ok(a32) = u32::try_from(a) else { return a };
+        let a32 = a;
         match an.insns.range(..=a32).next_back() {
-            Some((&s, i)) if a32 - s < u32::from(i.len) => u64::from(s),
+            Some((&s, i)) if a32 - s < u64::from(i.len) => s,
             _ => a,
         }
     };
@@ -1665,19 +1675,19 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     // 0x2c153fd after `CALL AssertFailed` at 0x2c153e0); when Java learned it is not ported
     // ponytail: every such flow, not only the code ClearFlowAndRepairCmd clears (code with a
     // reference from outside it stays)
-    let mut after_noreturn: HashSet<u32> = HashSet::new();
+    let mut after_noreturn: HashSet<u64> = HashSet::new();
     for (&a, i) in &an.insns {
         if i.flow != Flow::Call || !i.target.is_some_and(|t| an.noreturn.contains(&t)) {
             continue;
         }
-        let mut todo = vec![a + u32::from(i.len)];
+        let mut todo = vec![a + u64::from(i.len)];
         while let Some(x) = todo.pop() {
             let Some(j) = an.insns.get(&x) else { continue };
             if an.funcs.contains(&x) || !after_noreturn.insert(x) {
                 continue;
             }
             if j.falls_through() && !(j.flow == Flow::Call && j.target.is_some_and(|t| an.noreturn.contains(&t))) {
-                todo.push(x + u32::from(j.len));
+                todo.push(x + u64::from(j.len));
             }
             if matches!(j.flow, Flow::Jump | Flow::CondJump) {
                 todo.extend(j.target);
@@ -1687,7 +1697,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     let mut pre0: BTreeMap<u64, String> = BTreeMap::new();
     for (at, s) in dwarf_pre {
         let at = unit(*at);
-        let s = s.as_ref().filter(|_| !u32::try_from(at).is_ok_and(|a| after_noreturn.contains(&a)));
+        let s = s.as_ref().filter(|_| !after_noreturn.contains(&at));
         match s {
             None => {
                 dwarf_unknown.insert(at);
@@ -1710,11 +1720,11 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     writeln!(out, "coretypes\t{}", (if img.is_elf() { CORE_TYPES64 } else { CORE_TYPES }).trim_end())?;
 
     // every address something refers to, in the order of the functions and their instructions
-    let mut targets: BTreeMap<u32, Target> = BTreeMap::new();
-    let mut code_refs: BTreeSet<u32> = BTreeSet::new();
+    let mut targets: BTreeMap<u64, Target> = BTreeMap::new();
+    let mut code_refs: BTreeSet<u64> = BTreeSet::new();
     let mut p = sl.new_parse();
     // the functions Ghidra's analyzers worked on: every one, or the ones found without the seeds
-    let auto = |f: u32| analyzed.is_none_or(|s| s.funcs.contains(&f));
+    let auto = |f: u64| analyzed.is_none_or(|s| s.funcs.contains(&f));
     // the analysis the Stack analyzer ran on, and its thunks (NewFunctionStackAnalysisCmd skips
     // a thunk): a script that set a body or removed a thunk's target afterwards changed no
     // stack variable and made none
@@ -1736,7 +1746,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         for &r in &i.refs {
             let t = targets.entry(r).or_default();
             t.refs += 1;
-            t.indirect += u32::from(i.slot == Some(r) && matches!(i.flow, Flow::JumpInd | Flow::CallInd));
+            t.indirect += u64::from(i.slot == Some(r) && matches!(i.flow, Flow::JumpInd | Flow::CallInd));
             for &(_, size, write) in sized.iter().filter(|x| x.0 == r) {
                 if (1..=8).contains(&size) {
                     t.size = size;
@@ -1756,7 +1766,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     // Outside every memory block a known reference still gets its label (`outside`): Java
     // checks that memory holds the target only where the address is a suspect constant
     // (SymbolicPropogator.makeReference, java:2696)
-    let mut outside: BTreeSet<u32> = BTreeSet::new();
+    let mut outside: BTreeSet<u64> = BTreeSet::new();
     for &f in an.bodies.keys().filter(|&&f| auto(f)) {
         an.flow_walk(img, sl, &mut p, f, false, &mut |_, fold| {
             for &(x, size, write, known) in &fold.data {
@@ -1770,13 +1780,13 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
                 let t = targets.entry(x).or_default();
                 t.refs += 1;
                 if (1..=8).contains(&size) {
-                    t.size = size;
+                    t.size = size.into();
                 }
                 t.write |= write && t.refs <= 100;
             }
         });
     }
-    let mut cases: HashSet<u32> = HashSet::new();
+    let mut cases: HashSet<u64> = HashSet::new();
     for c in an.tables.values() {
         cases.extend(c.iter().copied());
     }
@@ -1787,7 +1797,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
 
     // memory blocks, and the addresses of the read-only ones that are written
     for s in &img.sections {
-        let last = s.addr + s.data.len() as u32 - 1;
+        let last = s.addr + s.data.len() as u64 - 1;
         writeln!(out, "block\t{:x}\t{last:x}\t{}", s.addr, if ex.writable(s.addr) { "w" } else { "r" })?;
     }
     // the TEB block is the Windows x86 Thread Environment Block analyzer's (PE only)
@@ -1807,22 +1817,19 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     // functions
     let (_, regs) = sl.registers();
     let mut sets: Vec<(u64, u32, u64)> = Vec::new();
-    for (name, val) in sl
-        .tracked
-        .iter()
-        .map(|(n, v)| (n.as_str(), *v as u64))
-        .chain((!img.is_elf()).then_some(("FS_OFFSET", TEB.0 as u64)))
+    for (name, val) in
+        sl.tracked.iter().map(|(n, v)| (n.as_str(), *v as u64)).chain((!img.is_elf()).then_some(("FS_OFFSET", TEB.0)))
     {
         if let Some(r) = regs.iter().find(|r| r.0 == name) {
             sets.push((r.1, r.2, val));
         }
     }
     sets.sort();
-    let exports: HashMap<u32, &str> = img.exports.iter().map(|(a, n)| (*a, n.as_str())).collect();
+    let exports: HashMap<u64, &str> = img.exports.iter().map(|(a, n)| (*a, n.as_str())).collect();
     // ELF: the function definitions of Java's archive the Apply Data Archives analyzer applies,
     // by address, looked up among every symbol Java has when it runs: the symbol tables', the
     // entries' and the EXTERNAL block's
-    let symbols: Vec<(u32, &str)> = (img.elf_symbols.iter())
+    let symbols: Vec<(u64, &str)> = (img.elf_symbols.iter())
         .chain(&img.exports)
         .chain(&img.elf_funcs)
         .map(|(a, n)| (*a, n.as_str()))
@@ -1832,7 +1839,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     // the definition whose prototype the record of the function at `a` takes, or `Err` where
     // Java's is not derived: a definition `export_elf64` leaves out, or one on a function with
     // a call fixup
-    let archived = |ex: &Exporter, a: Option<u32>, name: &str| match a.map(|a| applied.get(&a)) {
+    let archived = |ex: &Exporter, a: Option<u64>, name: &str| match a.map(|a| applied.get(&a)) {
         Some(Some(Some(def))) if ex.protos.by_name.contains_key(*def) && fixup_of(&ex.fixups, name).is_none() => {
             Ok(Some(*def))
         }
@@ -1840,7 +1847,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         _ => Err(()),
     };
     // ELF: every symbol name at an address (the Demangler analyzer works on each)
-    let mut names_at: HashMap<u32, Vec<&str>> = HashMap::new();
+    let mut names_at: HashMap<u64, Vec<&str>> = HashMap::new();
     if img.is_elf() {
         for &(a, n) in &symbols {
             let v = names_at.entry(a).or_default();
@@ -1849,7 +1856,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
             }
         }
     }
-    let entries: Vec<u32> = an.funcs.iter().copied().filter(|f| an.bodies.contains_key(f)).collect();
+    let entries: Vec<u64> = an.funcs.iter().copied().filter(|f| an.bodies.contains_key(f)).collect();
     for (n, &f) in entries.iter().enumerate() {
         let func = ex.funcs[&f].clone();
         let end = func.thunked.unwrap_or(f);
@@ -2052,10 +2059,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         // the exception tables not read: no function's comments are known
         let plate = if (img.is_elf() && eh_sites.is_none()) || pic_miss { Err(()) } else { plate };
         // a DWARF comment whose text is not known in the body
-        let plate = match body_ranges[&f]
-            .iter()
-            .any(|&(a, b)| dwarf_unknown.range(u64::from(a)..=u64::from(b)).next().is_some())
-        {
+        let plate = match body_ranges[&f].iter().any(|&(a, b)| dwarf_unknown.range(a..=b).next().is_some()) {
             true => Err(()),
             false => plate,
         };
@@ -2070,10 +2074,10 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         };
         match plate {
             Ok(header) => {
-                let mut x = header.map(|t| item("header", u64::from(f), &t)).unwrap_or_default();
+                let mut x = header.map(|t| item("header", f, &t)).unwrap_or_default();
                 for (kind, map) in [("user2", &eh_pre), ("user3", &eh_post)] {
                     for &(first, last) in &body_ranges[&f] {
-                        for (&at, text) in map.range(u64::from(first)..=u64::from(last)) {
+                        for (&at, text) in map.range(first..=last) {
                             x.push_str(&item(kind, at, text));
                         }
                     }
@@ -2089,7 +2093,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     }
 
     // imports: the pointer and the function Java hangs on it
-    let mut slots: Vec<(&u32, &(String, String))> = img.imports.iter().collect();
+    let mut slots: Vec<(&u64, &(String, String))> = img.imports.iter().collect();
     slots.sort();
     for (&slot, (_, raw)) in slots {
         if img.is_elf() {
@@ -2161,7 +2165,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     // `.got*` block, holding what the relocations wrote (an EXTERNAL entry for an import)
     if img.is_elf() {
         for s in img.sections.iter().filter(|s| s.name.starts_with(".got") && s.zero_tail == 0) {
-            for a in (s.addr..s.addr + s.data.len() as u32 / 8 * 8).step_by(8) {
+            for a in (s.addr..s.addr + s.data.len() as u64 / 8 * 8).step_by(8) {
                 let v = img.read_ptr(a).unwrap_or(0);
                 defs.insert(a, Def::Ptr(v));
             }
@@ -2196,12 +2200,12 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     // data symbols: what the references define, and a plain symbol at every other reference
     let undefined = ex.typeref("undefined");
     let pointer = format!("<type name=\"\" metatype=\"ptr\" size=\"{}\">{undefined}</type>", ex.ptr);
-    let mut covered = 0u32; // the end of the data symbol before
-    let mut defined: Vec<(u32, u32)> = Vec::new(); // instructions and data with a data-type
+    let mut covered = 0u64; // the end of the data symbol before
+    let mut defined: Vec<(u64, u64)> = Vec::new(); // instructions and data with a data-type
                                                    // the RTTI analyzer's vftables: it runs before the Reference analyzer (priority 599), so
                                                    // what that one would define over a vftable is not made
     let rtti = if img.format != crate::analysis::Format::Pe { BTreeMap::new() } else { vftable_data(img, an) };
-    let addrs: BTreeSet<u32> = targets.keys().chain(defs.keys()).chain(rtti.keys()).chain(&outside).copied().collect();
+    let addrs: BTreeSet<u64> = targets.keys().chain(defs.keys()).chain(rtti.keys()).chain(&outside).copied().collect();
     for &a in &addrs {
         if outside.contains(&a) {
             // no data is made outside memory (`createPointedToData`,
@@ -2244,7 +2248,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
             continue; // code: its label is written above
         }
         // room up to the next reference or defined data
-        let next = addrs.range(a + 1..).next().copied().unwrap_or(u32::MAX);
+        let next = addrs.range(a + 1..).next().copied().unwrap_or(u32::MAX.into());
         let sized = targets.get(&a).map_or(0, |t| t.size);
         let def = defs.get(&a).filter(|d| rtti.range(a + 1..a.saturating_add(d.len(ex.ptr))).next().is_none());
         let (name, size, ty) = match def {
@@ -2312,11 +2316,11 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
 
     // the undefined bytes of the blocks that are not writable: Java gives each one without a
     // symbol a read-only `UNK_` symbol of one byte
-    defined.extend(an.insns.iter().map(|(&a, i)| (a, a + i.len as u32)));
+    defined.extend(an.insns.iter().map(|(&a, i)| (a, a + i.len as u64)));
     defined.extend(img.imports.keys().map(|&s| (s, s + ex.ptr)));
     defined.sort_unstable();
     for s in img.sections.iter().filter(|s| !ex.writable(s.addr)) {
-        let end = s.addr + s.data.len() as u32;
+        let end = s.addr + s.data.len() as u64;
         let mut at = s.addr;
         let lo = defined.partition_point(|d| d.1 <= s.addr);
         for &(first, last) in defined[lo..].iter().take_while(|d| d.0 < end).chain([&(end, end)]) {
@@ -2335,7 +2339,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     }
 
     // the namespaces of the records (`getNamespacePath`: the global one, then each by its id)
-    let mut spaces: Vec<(&Vec<String>, &u32)> = ex.ns_ids.iter().collect();
+    let mut spaces: Vec<(&Vec<String>, &u64)> = ex.ns_ids.iter().collect();
     spaces.sort_by_key(|s| s.1);
     for (path, id) in spaces.into_iter().filter(|s| ex.ns_used.contains(s.1)) {
         let mut x = "<parent><val/>".to_string();
@@ -2366,7 +2370,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
 
 /// The part of a pointer's name that names what it points to: the label there without its
 /// address (`SymbolUtilities.getDynamicName`: `PTR_FUN_`, `PTR_DAT_`, `PTR_LAB_`, `PTR_PTR_`).
-fn pointee_name(ex: &Exporter, defs: &BTreeMap<u32, Def>, to: u32) -> String {
+fn pointee_name(ex: &Exporter, defs: &BTreeMap<u64, Def>, to: u64) -> String {
     if let Some(f) = ex.funcs.get(&to).filter(|_| ex.an.bodies.contains_key(&to)) {
         return if f.name.ends_with(&format!("_{to:08x}")) {
             f.name[..f.name.len() - 9].to_string()
@@ -2426,7 +2430,7 @@ mod tests {
     /// of the same name, and the name itself where it is no class or struct.
     #[test]
     fn vftable_namespaces_as_the_type_descriptor_model_makes_them() {
-        let td = |a: u32, n: &str| (a, n.to_string());
+        let td = |a: u64, n: &str| (a, n.to_string());
         let types = BTreeMap::from([
             (0x1000, td(0x9000, ".?AVhkpEntityListener@@")),
             (0x1020, td(0x9000, ".?AVhkpEntityListener@@")),
@@ -2434,7 +2438,7 @@ mod tests {
             (0x1060, td(0x9200, ".?AUNode@?$list@H@std@@")),
         ]);
         let ns = vftable_namespaces(&types);
-        let path = |t: u32| ns[&t].clone().unwrap_or_default().join("::");
+        let path = |t: u64| ns[&t].clone().unwrap_or_default().join("::");
         assert_eq!(path(0x1000), "hkpEntityListener");
         assert_eq!(path(0x1020), "hkpEntityListener");
         assert_eq!(path(0x1040), "hkpEntityListener_00009100");
@@ -2457,7 +2461,7 @@ mod tests {
         assert_eq!(at("SpareBytes1"), None);
         // in the order of the addresses, none over the one after it or the block's end
         assert!(fields.windows(2).all(|w| w[0].0 + w[0].1 <= w[1].0));
-        assert!(fields.last().is_some_and(|f| u64::from(f.0) + u64::from(f.1) <= u64::from(TEB.0) + u64::from(TEB.1)));
+        assert!(fields.last().is_some_and(|f| f.0 + f.1 <= TEB.0 + TEB.1));
     }
 
     #[test]

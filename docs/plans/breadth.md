@@ -42,7 +42,7 @@ in scope: a proxy for size, not a time estimate, and the Rust port can be smalle
 
 | Wave | Theme | Java lines in scope | Largest item | Items with no test input on this machine |
 |---|---|---|---|---|
-| 1 | **Done except item 2** (the `analysis.rs` split and 64-bit addresses). engine gaps, analysis layout, raw and Mach-O loaders, big-endian decompiler, three ELF targets | about 29,000 | Mach-O (about 21,000) | none |
+| 1 | **Done** (item 2, the `analysis.rs` split and the 64-bit addresses, landed last). Superseded: "Done except item 2". engine gaps, analysis layout, raw and Mach-O loaders, big-endian decompiler, three ELF targets | about 29,000 | Mach-O (about 21,000) | none |
 | 2 | the generic analyzers, PE, five more ELF targets | about 17,000 | constant propagation (about 4,200) | none |
 | 3 | processor analyzers for the targets that are in, Hexagon, 16-bit x86 | about 9,000 | Hexagon (about 3,100) | DOS `MZ` |
 | 4 | microcontrollers and embedded ELF | about 9,000 | PIC 12 to 18 (about 3,000) | 12 families and 6 parts of families (4.4) |
@@ -106,7 +106,7 @@ when the wave before reports.
 | Word-addressed space (`wordsize` other than 1) | not handled as far as `grep` shows: `sla.rs` and `sleigh.rs` never mention a word size. Superseded (2026-12-14, `w1-engine`): ported, `Space::word_size` and `Sleigh::wrap`, measured on Toy `wordSize2` and avr8 | Atmel avr8 (`code`), CP1600, PIC (`CODE`, `rom`, `HWSTACK`), Toy `wordSize2`; NDS32 and RISCV for the `csreg` space only |
 | More than one ram space | decode: not checked. Analysis: `Image` is one flat space (`analysis.rs:27-57`) | 8048, 8051, 8085, Atmel, BPF, eBPF, JVM, Loongarch, M8C, NDS32, PIC, RISCV, V850, Z80 |
 | Segmented addresses (`<segmented_address>`, the `segment()` op) | the decompiler has `<segmentop>` (`decomp/userop.rs`, `decomp/rules/segment.rs`); the analysis has no segment model | x86 Real Mode and Protected Mode; HCS12 (21 lines); Z80 (13 lines) |
-| Addresses wider than 32 bits in the analysis | `Image` keeps addresses as `u32` (`entry`, `exports`, `elf_funcs`) | any 64-bit image mapped above 4 GiB |
+| Addresses wider than 32 bits in the analysis | **Done in the analysis** (wave 1 item 2): `Image` and `Analysis` keep `u64` addresses. Superseded: "`Image` keeps addresses as `u32` (`entry`, `exports`, `elf_funcs`)". Open: no loader makes an image above 4 GiB yet (4.1) | any 64-bit image mapped above 4 GiB |
 | Big endian | decode yes; analysis through the flag `Image::ppc`; the decompiler stops loudly (README, "PowerPC, step 1") | 68000, 8051, CP1600, HCS08, HCS12, JVM, M8C, MC6800, PA-RISC, Sparc, SuperH, and every BE id |
 | Stack that grows up (`growth="positive"`) | the decompiler refuses it: `decomp/cspec.rs:155` | 8048, 8051, CP1600, M8C, PA-RISC, PIC, Toy `posStack` |
 | `cpool`, `newobject` and Java-side p-code injection (`dynamic="true"`) | `sleigh.rs:99` names the `CPOOLREF` op; no port of `ConstantPoolJava`, `ConstantPoolDex` or `PcodeInjectLibrary*` (no hit in `src`) | Dalvik, JVM |
@@ -530,7 +530,7 @@ Ground rules proposed for every wave:
 | # | Item | Why now | Owns | Check and input | Java lines |
 |---|---|---|---|---|---|
 | 1 | SLEIGH engine gaps: `crossbuild`, `inst_next2`, flowref and flowdest, word-addressed spaces, `<truncate_space>` | every later decode item assumes a complete engine; unblocks Hexagon, avr8, PIC, CP1600, Toy and 18 ids | `sleigh.rs`, `sla.rs` | text and p-code identical to `sleigh_ref.cc` on Toy's 13 specs, a clang Hexagon object, a clang AVR object and a `MIPS:LE:64:64-32addr` sweep | none: the reference is the C++ engine |
-| 2 | Split `analysis.rs` into a module per analyzer and loader; widen its addresses to 64 bits | from wave 2 on several agents work on analysis at once; an image above 4 GiB does not fit `u32` | `analysis.rs`, `analysis/` (no other wave-1 item touches them) | every existing test passes and the `tools/bars.sh` summaries do not change | none: 5,761 Rust lines moved |
+| 2 | **Done.** Split `analysis.rs` into a module per analyzer and loader; widen its addresses to 64 bits | from wave 2 on several agents work on analysis at once; an image above 4 GiB does not fit `u32` | `analysis.rs`, `analysis/` (no other wave-1 item touches them) | every existing test passes and the `tools/bars.sh` summaries do not change | none: 5,761 Rust lines moved |
 | 3 | Raw Binary, Intel HEX and Motorola S-record loaders: a language and a base address on the command line, the `.pspec`'s default memory blocks and symbols | the way in for the families with no ELF input (wave 4) | new `loaders/raw.rs`, `loaders/hex.rs` | `objcopy -O binary`, `-O ihex` and `-O srec` of an ELF that already loads: the same bytes at the same addresses, and Java's import of the same three files | 1,166 |
 | 4 | Mach-O loader, first slice: x86-64 and arm64 executables and objects | the third main format, `disasm` only today | new `loaders/macho.rs` | Go `darwin/amd64` and `darwin/arm64` builds and clang Mach-O objects against Java's import | 21,051 for the whole format: more than one run, so the slice is segments, symbols, entry points and the fixups of those two machines |
 | 5 | The decompiler on big-endian code | PowerPC BE is in and decompiled (`../ports/ppc.md`; Superseded: "cannot be decompiled"); MIPS BE, Sparc, 68000 and PA-RISC wait on it | `decomp/` | `decomp_dbg` on functions of Debian ports powerpc `ls` | none: the reference is the C++ decompiler |
@@ -555,7 +555,22 @@ Ground rules proposed for every wave:
   - 7: `../ports/ppc64.md`, in `rust/ghidra-rs/src/lang/ppc.rs`;
   - 8: `../ports/riscv.md`, in `rust/ghidra-rs/src/lang/riscv.rs`.
 - **Item 5 is done by `../ports/ppc.md`** (PowerPC step 3, the decompiler on big-endian code).
-  Item 2 is open.
+- **Item 2 is done (2026-12-14)**, in two commits. Superseded: "Item 2 is open."
+  - The split: `rust/ghidra-rs/src/analysis.rs` keeps what the analyzers share, and each loader
+    and each analyzer is a file under `analysis/` (the map: `rust/README.md`, "Layout").
+  - The addresses: `Image`, `Ins`, `Analysis`, the queue, and what the console, the MCP server,
+    the scripts and the facts take from them are `u64`. A test analyzes code at 0x100000000
+    (`code_above_4_gib_is_analyzed`, `rust/ghidra-rs/tests/aarch64.rs`).
+  - Left as it was, each a follow-up, because lifting it changes measured output or needs a
+    handler widened first:
+    - `Image::from_elf` refuses a file with an address past 32 bits (a MIPS n64 executable that
+      is not a PIE among them): `RelocCx`, `Reloc` and the handlers of `lang/` keep `u32`;
+    - `Image::from_macho` moves an image linked past 4 GiB down to 0x10000000;
+    - the raw and the hex loaders refuse a block past 32 bits;
+    - a flow, a pointer or a folded address past 32 bits that leaves the image is refused as
+      before (`Image::in_reach`), where Java keeps a reference outside memory;
+    - the console, the MCP server and the scripts parse an address of at most 32 bits;
+    - `--abi-callers` and the data accesses of the facts cut a constant to 32 bits, as before.
 
 ### 4.2 Wave 2
 
@@ -687,6 +702,8 @@ Noticed, and left alone (outside the brief):
   recorded there in this checkout.
 - `Image` (`analysis.rs:27`) has one boolean per target and `u32` addresses; the queue's own
   comment (`analysis.rs:1677`) says three of its tasks are "Not Java's analyzers".
+  Superseded (2026-12-14): `Image` (`analysis/image.rs`) keeps `u64` addresses, and the processor
+  registry (`lang.rs`) stands where the booleans were.
 - Two class names occur twice in Base: `PefAnalyzer` (two packages) and `FunctionAnalyzer` (a
   class and an interface).
 - `rust/README.md`'s "Status" heading is dated 2026-12-06 and holds entries of 2026-12-14.

@@ -11,9 +11,9 @@ use std::collections::{BTreeSet, HashMap};
 pub(crate) fn x86_switch(
     an: &mut Analysis,
     img: &Image,
-    at: u32,
-    _before: &[u32],
-    recent: &[u32],
+    at: u64,
+    _before: &[u64],
+    recent: &[u64],
 ) -> Option<SwitchTable> {
     an.switch_table(img, at, recent).map(|(table, cases)| SwitchTable { table, cases, width: img.ptr_size() })
 }
@@ -23,9 +23,9 @@ pub(crate) fn x86_switch(
 pub(crate) fn x86_64_switch(
     an: &mut Analysis,
     img: &Image,
-    at: u32,
-    before: &[u32],
-    recent: &[u32],
+    at: u64,
+    before: &[u64],
+    recent: &[u64],
 ) -> Option<SwitchTable> {
     x86_switch(an, img, at, before, recent).or_else(|| match an.pic_switch_table(img, at, &[before, recent].concat()) {
         Some(Ok((table, cases))) => Some(SwitchTable { table, cases, width: 4 }),
@@ -42,9 +42,9 @@ pub(crate) fn x86_64_switch(
 pub(crate) fn mips_switch(
     an: &mut Analysis,
     img: &Image,
-    at: u32,
-    before: &[u32],
-    recent: &[u32],
+    at: u64,
+    before: &[u64],
+    recent: &[u64],
 ) -> Option<SwitchTable> {
     match an.mips_switch_table(img, at, before, recent) {
         Some((table, cases)) => Some(SwitchTable { table, cases, width: 4 }),
@@ -60,9 +60,9 @@ pub(crate) fn mips_switch(
 pub(crate) fn aarch64_switch(
     an: &mut Analysis,
     img: &Image,
-    at: u32,
-    before: &[u32],
-    recent: &[u32],
+    at: u64,
+    before: &[u64],
+    recent: &[u64],
 ) -> Option<SwitchTable> {
     match an.aarch64_switch_table(img, at, &[before, recent].concat()) {
         Some(Ok((table, cases, width))) => Some(SwitchTable { table, cases, width }),
@@ -75,12 +75,12 @@ pub(crate) fn aarch64_switch(
 }
 
 /// AARCH64 ELF PLT Thunks (`Analysis::plt_thunks`).
-pub(crate) fn aarch64_plt_thunks(an: &mut Analysis, img: &Image) -> Result<BTreeSet<u32>, String> {
+pub(crate) fn aarch64_plt_thunks(an: &mut Analysis, img: &Image) -> Result<BTreeSet<u64>, String> {
     an.plt_thunks(img)
 }
 
 /// The GOT slot of an AArch64 PLT stub (`Analysis::plt_slot`).
-pub(crate) fn aarch64_plt_slot(img: &Image, f: u32) -> Option<u32> {
+pub(crate) fn aarch64_plt_slot(img: &Image, f: u64) -> Option<u64> {
     Analysis::plt_slot(img, f)
 }
 
@@ -91,11 +91,11 @@ pub(crate) struct DecompSwitch {
     /// could not be made, and no table is recovered)
     arch: Option<Option<Box<crate::decomp::Arch>>>,
     /// where the FDEs start (GCC Exception Handlers disassembles each function from there)
-    starts: Option<BTreeSet<u32>>,
+    starts: Option<BTreeSet<u64>>,
     /// the jump tables of each function decompiled: indirect jump, cases
-    tables: HashMap<u32, HashMap<u32, Vec<u32>>>,
+    tables: HashMap<u64, HashMap<u64, Vec<u64>>>,
     /// the functions the decompiler gave no tables for, with its error
-    failed: Vec<(u32, String)>,
+    failed: Vec<(u64, String)>,
 }
 
 impl DecompSwitch {
@@ -145,14 +145,12 @@ fn decomp_arch(img: &Image) -> Result<crate::decomp::Arch, String> {
 pub(crate) fn decompiler_switch(
     an: &mut Analysis,
     img: &Image,
-    at: u32,
-    _before: &[u32],
-    _recent: &[u32],
+    at: u64,
+    _before: &[u64],
+    _recent: &[u64],
 ) -> Option<SwitchTable> {
     let state = &mut an.decomp_switch;
-    let starts = state.starts.get_or_insert_with(|| {
-        crate::gccexcept::frames(img).starts.iter().filter_map(|&s| u32::try_from(s).ok()).collect()
-    });
+    let starts = state.starts.get_or_insert_with(|| crate::gccexcept::frames(img).starts.iter().copied().collect());
     let start = *starts.range(..=at).next_back()?;
     if !state.tables.contains_key(&start) {
         if state.arch.is_none() {
@@ -163,21 +161,17 @@ pub(crate) fn decompiler_switch(
             state.arch = Some(made.ok().map(Box::new));
         }
         let arch = state.arch.as_mut().and_then(|a| a.as_deref_mut())?;
-        let found = crate::decomp::jump_tables(arch, u64::from(start)).unwrap_or_else(|e| {
+        let found = crate::decomp::jump_tables(arch, start).unwrap_or_else(|e| {
             state.failed.push((start, e.to_string()));
             Vec::new()
         });
-        let narrow = |(jump, cases): (u64, Vec<u64>)| {
-            let cases: Option<Vec<u32>> = cases.into_iter().map(|c| u32::try_from(c).ok()).collect();
-            Some((u32::try_from(jump).ok()?, cases?))
-        };
-        state.tables.insert(start, found.into_iter().filter_map(narrow).collect());
+        state.tables.insert(start, found.into_iter().collect());
     }
     let cases = state.tables.get(&start)?.get(&at)?.clone();
     // a table of code addresses only
-    let code = |c: &u32| {
-        c.is_multiple_of(img.lang.insn_align)
-            && img.sections.iter().any(|s| s.exec && (s.addr..s.addr + s.data.len() as u32).contains(c))
+    let code = |c: &u64| {
+        c.is_multiple_of(img.lang.insn_align.into())
+            && img.sections.iter().any(|s| s.exec && (s.addr..s.addr + s.data.len() as u64).contains(c))
     };
     (!cases.is_empty() && cases.iter().all(code)).then_some(SwitchTable { table: 0, cases, width: img.ptr_size() })
 }

@@ -48,7 +48,7 @@ pub struct Analyzer<T> {
 
 struct Scheduler<T> {
     analyzer: Analyzer<T>,
-    added: BTreeSet<u32>,
+    added: BTreeSet<u64>,
     scheduled: bool,
 }
 
@@ -71,7 +71,7 @@ impl<T: Copy> Manager<T> {
 
     /// `AnalysisTaskList.notifyAdded` for the analyzers of `kind`: each adds `addrs` to its set
     /// and is queued unless it is already (`AnalysisScheduler.added`, `schedule`).
-    pub fn notify(&mut self, kind: Kind, addrs: &BTreeSet<u32>) {
+    pub fn notify(&mut self, kind: Kind, addrs: &BTreeSet<u64>) {
         if addrs.is_empty() {
             return;
         }
@@ -86,7 +86,7 @@ impl<T: Copy> Manager<T> {
 
     /// The next task (`getNextTask`, `PriorityQueue.removeFirst`) and the set it analyzes
     /// (`AnalysisScheduler.runAnalyzer` takes the set and clears it).
-    pub fn next_task(&mut self) -> Option<(T, BTreeSet<u32>)> {
+    pub fn next_task(&mut self) -> Option<(T, BTreeSet<u64>)> {
         let mut first = self.queue.first_entry()?;
         let i = first.get_mut().pop_front()?;
         if first.get().is_empty() {
@@ -111,7 +111,7 @@ mod tests {
             a("B", Kind::Byte, priority::DATA_TYPE_PROPOGATION - 1, 2),
             a("A", Kind::Byte, priority::BLOCK_ANALYSIS, 3),
         ]);
-        let set = |v: &[u32]| v.iter().copied().collect::<BTreeSet<u32>>();
+        let set = |v: &[u64]| v.iter().copied().collect::<BTreeSet<u64>>();
         m.notify(Kind::Byte, &set(&[0x400000]));
         assert_eq!(m.next_task().map(|t| t.0), Some(3));
         // functions found by A: the purge (500) runs before B (899)

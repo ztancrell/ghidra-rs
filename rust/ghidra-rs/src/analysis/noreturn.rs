@@ -37,13 +37,13 @@ impl Analysis {
     // call-fixup exception
     pub(super) fn find_noreturn(
         &mut self,
-        changed: &mut BTreeSet<u32>,
-        seen: &mut HashSet<u32>,
-        int3: &dyn Fn(u32) -> bool,
-    ) -> BTreeSet<u32> {
+        changed: &mut BTreeSet<u64>,
+        seen: &mut HashSet<u64>,
+        int3: &dyn Fn(u64) -> bool,
+    ) -> BTreeSet<u64> {
         // the references the analyzer reads: calls (with computed ones) and reads or writes
-        let mut calls_to: HashMap<u32, Vec<u32>> = HashMap::new();
-        let mut data_to: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut calls_to: HashMap<u64, Vec<u64>> = HashMap::new();
+        let mut data_to: HashMap<u64, Vec<u64>> = HashMap::new();
         for (&a, i) in &self.insns {
             if let Some(t) = self.call_flows(i) {
                 calls_to.entry(t).or_default().push(a);
@@ -52,7 +52,7 @@ impl Analysis {
                 data_to.entry(t).or_default().push(a);
             }
         }
-        let set: Vec<u32> = self.insns.keys().copied().filter(|a| !seen.contains(a)).collect();
+        let set: Vec<u64> = self.insns.keys().copied().filter(|a| !seen.contains(a)).collect();
         seen.extend(&set);
         let mut found = BTreeSet::new();
         for _ in 0..2 {
@@ -63,8 +63,8 @@ impl Analysis {
         if found.is_empty() {
             return found;
         }
-        let ends: HashSet<u32> = found.iter().map(|&t| self.thunked_end(t)).collect();
-        let marked: Vec<u32> =
+        let ends: HashSet<u64> = found.iter().map(|&t| self.thunked_end(t)).collect();
+        let marked: Vec<u64> =
             self.bodies.keys().chain(&found).copied().filter(|&f| ends.contains(&self.thunked_end(f))).collect();
         // setNoFallThru on the calls of the addresses found; the calls of the other addresses
         // marked (FunctionDB's flag is the thunked function's) keep their fallthrough
@@ -78,7 +78,7 @@ impl Analysis {
         }
         self.noreturn.extend(&marked);
         // fixCallingFunctionBody: the functions holding a call of an address found
-        let callers: BTreeSet<u32> = found
+        let callers: BTreeSet<u64> = found
             .iter()
             .flat_map(|t| calls_to.get(t).into_iter().flatten())
             .filter_map(|a| self.body_owner.get(a).copied())
@@ -91,7 +91,7 @@ impl Analysis {
 
     /// The call targets of an instruction (Instruction.getFlows, getAllFlows): the direct one,
     /// or the computed one of an indirect call.
-    fn call_flows(&self, i: &Ins) -> Option<u32> {
+    fn call_flows(&self, i: &Ins) -> Option<u64> {
         match i.flow {
             Flow::Call => i.target,
             Flow::CallInd => i.computed,
@@ -100,7 +100,7 @@ impl Analysis {
     }
 
     /// A function that does not return: marked, or a thunk of one (Function.hasNoReturn).
-    pub fn is_noreturn(&self, f: u32) -> bool {
+    pub fn is_noreturn(&self, f: u64) -> bool {
         let t = self.thunked_end(f);
         // an ELF's PLT thunk of a non-returning import: x86-64's by its one jump, and the thunks
         // the PLT hooks made (`ext_thunks`: AArch64, ARM)
@@ -112,7 +112,7 @@ impl Analysis {
     /// A function of one `JMP [slot]` through a non-returning import's slot: Ghidra makes it a
     /// thunk of the external function (CreateThunkFunctionCmd.getThunkedExternalFunction),
     /// whose no-return flag it takes. ELF only (a PLT entry); the PE path keeps its rule.
-    fn import_thunk_noreturn(&self, f: u32) -> bool {
+    fn import_thunk_noreturn(&self, f: u64) -> bool {
         self.slot_thunk(f).is_some_and(|s| self.noreturn.contains(&s))
     }
 
@@ -120,11 +120,11 @@ impl Analysis {
     /// under the threshold.
     fn detect_noreturn(
         &self,
-        set: &[u32],
-        calls_to: &HashMap<u32, Vec<u32>>,
-        data_to: &HashMap<u32, Vec<u32>>,
-        found: &mut BTreeSet<u32>,
-        int3: &dyn Fn(u32) -> bool,
+        set: &[u64],
+        calls_to: &HashMap<u64, Vec<u64>>,
+        data_to: &HashMap<u64, Vec<u64>>,
+        found: &mut BTreeSet<u64>,
+        int3: &dyn Fn(u64) -> bool,
     ) -> bool {
         const THRESHOLD: usize = 3;
         let mut checked = HashSet::new();
@@ -174,24 +174,24 @@ impl Analysis {
     /// or it is an INT3.
     fn noreturn_indicators(
         &self,
-        call: u32,
-        data_to: &HashMap<u32, Vec<u32>>,
-        calls_to: &HashMap<u32, Vec<u32>>,
-        int3: &dyn Fn(u32) -> bool,
+        call: u64,
+        data_to: &HashMap<u64, Vec<u64>>,
+        calls_to: &HashMap<u64, Vec<u64>>,
+        int3: &dyn Fn(u64) -> bool,
     ) -> bool {
         // getFallThrough is null under a CALL_RETURN override: nothing to check
         if self.call_return(call, &self.insns[&call]) {
             return false;
         }
         let caller = self.body_owner.get(&call).copied();
-        let mut fall = call + self.insns[&call].len as u32;
+        let mut fall = call + self.insns[&call].len as u64;
         let next = self.bodies.range(fall..).next().map(|(&f, _)| f);
         loop {
             if next == Some(fall) {
                 return true;
             }
             let Some(i) = self.insns.get(&fall) else { return true };
-            if next.is_some_and(|n| n < fall + i.len as u32) {
+            if next.is_some_and(|n| n < fall + i.len as u64) {
                 return true;
             }
             let data = data_to.get(&fall).into_iter().flatten().any(|&from| match caller {
@@ -204,15 +204,15 @@ impl Analysis {
             if i.flow != Flow::Fall {
                 return false;
             }
-            fall += i.len as u32;
+            fall += i.len as u64;
         }
     }
 
     /// targetOnlyCallsNoReturn: every path from `t` (SimpleBlockModel's blocks, calls not
     /// followed, computed jumps followed as their COMPUTED_JUMP destinations: switch cases and a
     /// computed target) ends in a call or jump to a non-returning function.
-    fn only_calls_noreturn(&self, t: u32, found: &BTreeSet<u32>) -> bool {
-        let nr = |d: u32| found.contains(&d) || self.is_noreturn(d);
+    fn only_calls_noreturn(&self, t: u64, found: &BTreeSet<u64>) -> bool {
+        let nr = |d: u64| found.contains(&d) || self.is_noreturn(d);
         let mut todo = vec![t];
         let mut visited = HashSet::new();
         let mut hit = false;
@@ -226,10 +226,10 @@ impl Analysis {
                 if i.flow != Flow::Fall {
                     break i;
                 }
-                a += i.len as u32;
+                a += i.len as u64;
             };
             let ret = self.call_return(a, i);
-            let fall = a + i.len as u32;
+            let fall = a + i.len as u64;
             match i.flow {
                 Flow::Return => return false,
                 Flow::Call | Flow::Jump => {
@@ -300,7 +300,7 @@ mod tests {
     fn noreturn_takes_three_call_sites_of_evidence() {
         // calls of 0x40 followed by a function (0x11, 0x21) and by no instruction (0x31);
         // 0x50 is a thunk of 0x40
-        let calls = |n: u32| {
+        let calls = |n: u64| {
             // 0x60 calls the thunk 0x50 before the mark: it keeps its fallthrough (setNoFallThru
             // overrides only the calls of 0x40)
             let mut v = vec![

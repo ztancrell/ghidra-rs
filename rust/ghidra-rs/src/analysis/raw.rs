@@ -209,12 +209,12 @@ fn build(
             continue;
         };
         // an entry point in a block is a start of the analysis, under the first name it has
-        if entry && img.block_of(addr).is_some() && img.exports.iter().all(|x| x.0 != addr) {
-            img.exports.push((addr, name.clone()));
+        if entry && img.block_of(addr.into()).is_some() && img.exports.iter().all(|x| x.0 != addr.into()) {
+            img.exports.push((addr.into(), name.clone()));
         }
         img.labels.push(Label { addr, name, entry });
     }
-    img.entry = entry.and_then(|e| u32::try_from(e).ok());
+    img.entry = entry.and_then(|e| u32::try_from(e).ok()).map(u64::from);
     Ok((img, log))
 }
 
@@ -251,21 +251,22 @@ fn binary(opts: &Options, data: &[u8], max: u64, log: &mut Vec<String>) -> Resul
     Ok(Block { addr: base, data: data[at..at + length as usize].to_vec(), rwx: true })
 }
 
-/// A block as a section of the image, whose addresses are 32 bits.
+/// A block as a section of the image. One that ends past 32 bits is refused still: the analysis
+/// takes 64-bit addresses, this loader was left as it was.
 fn section(name: &str, addr: u64, data: Vec<u8>, rwx: bool) -> Result<Section, String> {
     let fits = u32::try_from(addr).ok().filter(|a| u64::from(*a) + data.len() as u64 <= 1 << 32);
     let at = fits.ok_or(format!(
         "the block at {addr:#x}, {:#x} bytes, ends past 32 bits (an image keeps 32-bit addresses)",
         data.len()
     ))?;
-    Ok(Section { name: name.to_string(), exec: rwx, readonly: !rwx, zero_tail: 0, addr: at, data })
+    Ok(Section { name: name.to_string(), exec: rwx, readonly: !rwx, zero_tail: 0, addr: at.into(), data })
 }
 
 /// Add a block as Java's Memory does: none where a block is (MemoryConflictException, which the
 /// loaders report and go on).
 fn add_block(img: &mut Image, s: Section, log: &mut Vec<String>) {
-    let end = |s: &Section| u64::from(s.addr) + s.data.len() as u64;
-    if img.sections.iter().any(|o| u64::from(s.addr) < end(o) && u64::from(o.addr) < end(&s)) {
+    let end = |s: &Section| s.addr + s.data.len() as u64;
+    if img.sections.iter().any(|o| s.addr < end(o) && o.addr < end(&s)) {
         log.push(format!(
             "the block {} at {:#x}, {:#x} bytes, is not made: a block is there",
             s.name,
@@ -425,7 +426,7 @@ mod tests {
         build(opts, loader, data, <&Language>::default(), ("ram", 4), spec.then_some(&root))
     }
 
-    type Shape<'a> = Vec<(&'a str, u32, usize, bool, bool, u32)>;
+    type Shape<'a> = Vec<(&'a str, u64, usize, bool, bool, u32)>;
 
     fn shape(img: &Image) -> Shape<'_> {
         img.sections.iter().map(|s| (s.name.as_str(), s.addr, s.data.len(), s.exec, s.readonly, s.zero_tail)).collect()

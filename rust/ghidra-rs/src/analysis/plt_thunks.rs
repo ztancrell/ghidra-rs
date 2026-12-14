@@ -11,15 +11,15 @@ impl Analysis {
     /// The slot a PLT entry at or right after `f` jumps through: `adrp x16, page` then
     /// `ldr x17, [x16, #off]` among its first instructions (the value AARCH64PltThunkAnalyzer's
     /// propagation has in x17 at the `br x17` is this slot's word).
-    pub(super) fn plt_slot(img: &Image, f: u32) -> Option<u32> {
+    pub(super) fn plt_slot(img: &Image, f: u64) -> Option<u64> {
         (0..3).map(|k| f + 4 * k).find_map(|a| {
             let (adrp, ldr) = (img.read_u32(a)?, img.read_u32(a + 4)?);
             if adrp & 0x9f00_001f != 0x9000_0010 || ldr & 0xffc0_03ff != 0xf940_0211 {
                 return None;
             }
             let imm = i64::from((adrp >> 5 & 0x7_ffff) << 2 | adrp >> 29 & 3);
-            let page = (i64::from(a) & !0xfff) + ((imm << 43 >> 43) << 12);
-            u32::try_from(page + i64::from(ldr >> 10 & 0xfff) * 8).ok()
+            let page = ((a as i64) & !0xfff) + ((imm << 43 >> 43) << 12);
+            u64::try_from(page + i64::from(ldr >> 10 & 0xfff) * 8).ok().filter(|&s| img.in_reach(s))
         })
     }
 
@@ -31,17 +31,17 @@ impl Analysis {
     // SymbolicPropogator over the four instructions; only a slot that is an import makes a
     // thunk (Java: any destination in memory, made a function first), the others are counted.
     // Upgrade: the fold's value of x17 at the `br`, and createDestinationFunction
-    pub(super) fn plt_thunks(&mut self, img: &Image) -> Result<BTreeSet<u32>, String> {
+    pub(super) fn plt_thunks(&mut self, img: &Image) -> Result<BTreeSet<u64>, String> {
         let mut made = BTreeSet::new();
         let Some(plt) = img.section(".plt") else { return Ok(made) };
         let sets = start_patterns(AARCH64_PLT_PATTERNS)?;
         let mut unresolved = 0;
         for o in (0..plt.data.len()).step_by(4) {
-            let a = plt.addr + o as u32;
+            let a = plt.addr + o as u64;
             if self.body_owner.contains_key(&a) || !sets.iter().any(|s| s.hit(&plt.data, o)) {
                 continue;
             }
-            let body: Vec<u32> = (0..4).map(|k| a + 4 * k).collect();
+            let body: Vec<u64> = (0..4).map(|k| a + 4 * k).collect();
             let slot = Self::plt_slot(img, a).filter(|s| img.imports.contains_key(s));
             match slot.filter(|_| body.iter().all(|b| self.insns.contains_key(b))) {
                 Some(slot) => {
@@ -66,7 +66,7 @@ impl Analysis {
     // lean: applied when CreateFunctionCmd makes the function; Java applies it in the search at
     // 402 to a function there already, and in FunctionStartFuncAnalyzer (498) to one made
     // later. The slot is `plt_slot`'s, as in `plt_thunks`
-    pub(super) fn pattern_thunk(&mut self, img: &Image, sets: &[StartSet], f: u32) {
+    pub(super) fn pattern_thunk(&mut self, img: &Image, sets: &[StartSet], f: u64) {
         let Some(s) = img.block_of(f) else { return };
         if !sets.iter().any(|x| x.act.thunk && x.hit(&s.data, (f - s.addr) as usize)) {
             return;

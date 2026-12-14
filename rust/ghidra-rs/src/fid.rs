@@ -81,10 +81,10 @@ fn skipped(b: &[u8]) -> bool {
 /// memory reference). The image has no relocations to check (mercs2 has none), so
 /// `hasRelocation` is never true.
 pub struct HashInsn<'a> {
-    pub addr: u32,
+    pub addr: u64,
     pub bytes: &'a [u8],
     pub call: bool,
-    pub addresses: [&'a [u32]; 2],
+    pub addresses: [&'a [u64]; 2],
 }
 
 /// MessageDigestFidHasher.hash over a function's instructions in address order.
@@ -108,7 +108,7 @@ pub fn hash(sl: &Sleigh, insns: &[HashInsn]) -> Option<Quad> {
             calls += 1;
         }
         let mut buf = i.bytes.to_vec();
-        match sl.decode(&mut p, i.addr as u64, i.bytes).map(|_| sl.fid_parts(&p)) {
+        match sl.decode(&mut p, i.addr, i.bytes).map(|_| sl.fid_parts(&p)) {
             Ok(parts) => {
                 for (k, op) in parts.ops.iter().enumerate() {
                     let mut su = (k as i32 + 1).wrapping_mul(7777);
@@ -116,7 +116,7 @@ pub fn hash(sl: &Sleigh, insns: &[HashInsn]) -> Option<Quad> {
                     for o in &op.objs {
                         match *o {
                             FidObj::Scalar(v) => {
-                                let address = i.addresses.iter().any(|s| s.contains(&(v as u32)));
+                                let address = i.addresses.iter().any(|s| s.contains(&u64::from(v as u32)));
                                 let val = if op.scalar {
                                     if address {
                                         FEEDDEAD as i64
@@ -540,7 +540,7 @@ fn plate_comment(kind: &str, names: &[String], versions: &HashMap<&str, Versions
 
 /// [`apply`] with the [`default_files`] databases, and the number of databases read. None on
 /// x86-64 or MIPS: the databases are x86:LE:32's (Function ID on x86-64 is not ported).
-pub fn apply_default(img: &Image, an: &Analysis, sl: &Sleigh) -> Result<(BTreeMap<u32, Applied>, usize), String> {
+pub fn apply_default(img: &Image, an: &Analysis, sl: &Sleigh) -> Result<(BTreeMap<u64, Applied>, usize), String> {
     if !img.lang.fid {
         return Ok((BTreeMap::new(), 0));
     }
@@ -552,7 +552,7 @@ pub fn apply_default(img: &Image, an: &Analysis, sl: &Sleigh) -> Result<(BTreeMa
 /// return the functions it marks, with the name it gives them. Exported functions keep their
 /// names (hasUserOrImportedSymbols) and are not marked.
 /// `Err` where the demangled base of a `FID_conflict:` name is not ported.
-pub fn apply(img: &Image, an: &Analysis, sl: &Sleigh, dbs: &[FidDb]) -> Result<BTreeMap<u32, Applied>, String> {
+pub fn apply(img: &Image, an: &Analysis, sl: &Sleigh, dbs: &[FidDb]) -> Result<BTreeMap<u64, Applied>, String> {
     let quads = hashes(img, an, sl);
     let mut owner = HashMap::new();
     for (&f, body) in &an.bodies {
@@ -561,8 +561,8 @@ pub fn apply(img: &Image, an: &Analysis, sl: &Sleigh, dbs: &[FidDb]) -> Result<B
         }
     }
     // children (unique call targets) and parents (unique calling functions)
-    let mut kids: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut parents: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let mut kids: HashMap<u64, Vec<u64>> = HashMap::new();
+    let mut parents: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
     for (&f, body) in &an.bodies {
         let mut seen = HashSet::new();
         for a in body {
@@ -578,7 +578,7 @@ pub fn apply(img: &Image, an: &Analysis, sl: &Sleigh, dbs: &[FidDb]) -> Result<B
             parents.entry(t).or_default().insert(f);
         }
     }
-    let exports: HashSet<u32> = img.exports.iter().map(|e| e.0).collect();
+    let exports: HashSet<u64> = img.exports.iter().map(|e| e.0).collect();
     let mut primary: HashSet<String> = img.exports.iter().map(|e| e.1.clone()).collect();
     let mut multi: HashSet<String> = HashSet::new();
     let mut out = BTreeMap::new();
@@ -665,7 +665,7 @@ pub fn apply(img: &Image, an: &Analysis, sl: &Sleigh, dbs: &[FidDb]) -> Result<B
 }
 
 /// The FID hash of every function (None for those under 4 code units).
-pub fn hashes(img: &Image, an: &Analysis, sl: &Sleigh) -> HashMap<u32, Quad> {
+pub fn hashes(img: &Image, an: &Analysis, sl: &Sleigh) -> HashMap<u64, Quad> {
     let mut out = HashMap::new();
     for (&f, body) in &an.bodies {
         let insns: Vec<HashInsn> = body

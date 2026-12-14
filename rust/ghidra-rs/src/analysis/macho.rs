@@ -1820,7 +1820,7 @@ impl Image {
             true => m.image_base.checked_sub(REBASED).ok_or("an image past 4 GiB with a base below 0x10000000")?,
             false => 0,
         };
-        let moved = |a: u64| a.checked_sub(rebase).and_then(|a| u32::try_from(a).ok());
+        let moved = |a: u64| a.checked_sub(rebase).and_then(|a| u32::try_from(a).ok()).map(u64::from);
         let mut img = Image { lang: m.lang, format: Format::MachO, macho_rebase: rebase, ..Image::default() };
         for b in blocks() {
             let fits = moved(b.start).filter(|_| moved(b.end()).is_some());

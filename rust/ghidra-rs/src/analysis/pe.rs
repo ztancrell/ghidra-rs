@@ -20,7 +20,7 @@ impl Image {
             exec: false,
             readonly: false, // not a section of the file, so not in bfd's list
             zero_tail: 0,
-            addr: base,
+            addr: base.into(),
             data: bytes[..hdr.min(bytes.len())].to_vec(),
         });
         for s in pe.section_table().iter() {
@@ -38,22 +38,23 @@ impl Image {
             let bfd_size = if raw > virt || uninit && raw == 0 { virt } else { raw };
             let zero_tail = virt.saturating_sub(bfd_size);
             let addr = base + s.virtual_address.get(LE);
-            img.sections.push(Section { name, exec, readonly, zero_tail, addr, data });
+            img.sections.push(Section { name, exec, readonly, zero_tail, addr: addr.into(), data });
         }
         let entry = opt.address_of_entry_point();
-        img.entry = (entry != 0).then_some(base + entry);
+        img.entry = (entry != 0).then_some((base + entry).into());
         for x in pe.exports().map_err(|e| e.to_string())? {
-            img.exports.push((x.address() as u32, String::from_utf8_lossy(x.name()).into_owned()));
+            img.exports.push(((x.address() as u32).into(), String::from_utf8_lossy(x.name()).into_owned()));
         }
         // The loader types the export address table as image-base offsets (ibo32): each slot
         // references base + RVA.
         if let Some(d) = pe.data_directory(object::pe::IMAGE_DIRECTORY_ENTRY_EXPORT) {
             let at = base + d.virtual_address.get(LE);
-            img.export_dir = (at, d.size.get(LE));
-            let (n, funcs) = (img.read_u32(at + 0x14).unwrap_or(0), img.read_u32(at + 0x1c).unwrap_or(0));
+            img.export_dir = (at.into(), d.size.get(LE).into());
+            let (n, funcs) =
+                (img.read_u32((at + 0x14).into()).unwrap_or(0), img.read_u32((at + 0x1c).into()).unwrap_or(0));
             for i in 0..n.min(0x10000) {
-                if let Some(rva) = img.read_u32(base + funcs + 4 * i).filter(|&r| r != 0) {
-                    img.eat.push((base + funcs + 4 * i, base + rva));
+                if let Some(rva) = img.read_u32((base + funcs + 4 * i).into()).filter(|&r| r != 0) {
+                    img.eat.push(((base + funcs + 4 * i).into(), (base + rva).into()));
                 }
             }
         }
@@ -64,21 +65,21 @@ impl Image {
         // A zero directory means no imports; otherwise the table ends at an all-zero descriptor.
         let mut d = base + dir;
         while dir != 0 && d < base + dir + 20 * 0x10000 {
-            let f = |i: u32| img.read_u32(d + 4 * i).unwrap_or(0);
+            let f = |i: u32| img.read_u32((d + 4 * i).into()).unwrap_or(0);
             let (orig, name, first) = (f(0), f(3), f(4));
             if name == 0 || first == 0 {
                 break;
             }
-            let lib = img.c_string(base + name).to_uppercase();
+            let lib = img.c_string((base + name).into()).to_uppercase();
             let mut i = 0;
             let names = if orig != 0 { orig } else { first };
-            while let Some(th) = img.read_u32(base + names + 4 * i).filter(|&t| t != 0) {
+            while let Some(th) = img.read_u32((base + names + 4 * i).into()).filter(|&t| t != 0) {
                 let name = if th & 0x8000_0000 != 0 {
                     format!("Ordinal_{}", th & 0xffff)
                 } else {
-                    img.c_string(base + th + 2)
+                    img.c_string((base + th + 2).into())
                 };
-                img.imports.insert(base + first + 4 * i, (lib.clone(), name));
+                img.imports.insert((base + first + 4 * i).into(), (lib.clone(), name));
                 i += 1;
             }
             d += 20;

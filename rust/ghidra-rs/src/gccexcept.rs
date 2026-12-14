@@ -53,8 +53,8 @@ struct Mem<'a> {
 impl Mem<'_> {
     fn byte(&self, a: u64) -> R<u8> {
         let a32 = u32::try_from(a).map_err(|_| Fault::Mem(format!("{a:x}: past 32 bits")))?;
-        let s = self.img.block_of(a32).ok_or_else(|| Fault::Mem(format!("{a:x}: not in memory")))?;
-        Ok(s.data[(a32 - s.addr) as usize])
+        let s = self.img.block_of(a32.into()).ok_or_else(|| Fault::Mem(format!("{a:x}: not in memory")))?;
+        Ok(s.data[(u64::from(a32) - s.addr) as usize])
     }
     fn contains(&self, a: u64) -> bool {
         self.byte(a).is_ok()
@@ -186,7 +186,7 @@ impl Decoder {
             0x10 => val = (at as i64).wrapping_add(val),
             0x20 => {
                 let t = img.section(".text").ok_or_else(|| Fault::Fatal("texrel without a .text block".into()))?;
-                val = i64::from(t.addr).wrapping_add(val);
+                val = (t.addr as i64).wrapping_add(val);
             }
             0x30 => {
                 let b = ctx.eh_block.ok_or_else(|| Fault::Fatal("datarel without an eh block".into()))?;
@@ -208,7 +208,7 @@ impl Decoder {
     fn address(&self, m: &Mem, img: &Image, at: u64, ctx: Ctx) -> R<(u64, u64)> {
         let (mut v, len) = self.decode(m, img, at, ctx)?;
         if self.app == 0 && !self.omit {
-            v = v.wrapping_add(i64::from(img.elf_adjust));
+            v = v.wrapping_add(img.elf_adjust as i64);
         }
         Ok((v as u64, len))
     }
@@ -572,7 +572,7 @@ fn fde(m: &Mem, img: &Image, at: u64, eh: u64, cies: &mut HashMap<u64, Cie>, out
 fn regions(img: &Image, out: &mut Frames) -> R<Vec<Region>> {
     let m = Mem { img };
     let Some(block) = img.section(".eh_frame") else { return Ok(Vec::new()) };
-    let (start, end) = (u64::from(block.addr), u64::from(block.addr) + block.data.len() as u64 - 1);
+    let (start, end) = (block.addr, block.addr + block.data.len() as u64 - 1);
     let mut cies: HashMap<u64, Cie> = HashMap::new();
     let mut regions = Vec::new();
     let mut cur = Some(start);
@@ -629,7 +629,7 @@ pub struct Frames {
 /// the table's encoding, decoded with the block's start as the data base.
 fn frame_header(m: &Mem, img: &Image, out: &mut Frames) -> R<()> {
     let Some(block) = img.section(".eh_frame_hdr") else { return Ok(()) };
-    let start = u64::from(block.addr);
+    let start = block.addr;
     let end = start + block.data.len() as u64 - 1;
     let ctx = Ctx { eh_block: Some(start), func: None };
     let enc = |i: u64| m.byte(start + i).map(i32::from);
@@ -816,7 +816,7 @@ mod tests {
             exec: false,
             readonly: true,
             zero_tail: 0,
-            addr,
+            addr: addr.into(),
             data,
         };
         let sections = vec![section(".eh_frame_hdr", hdr, h), section(".eh_frame", eh, d)];
@@ -865,7 +865,14 @@ mod tests {
             lang: &crate::lang::x86::X86_64,
             format: crate::analysis::Format::Elf,
             sections: vec![
-                Section { name: ".eh_frame".into(), exec: false, readonly: true, zero_tail: 0, addr: eh, data: d },
+                Section {
+                    name: ".eh_frame".into(),
+                    exec: false,
+                    readonly: true,
+                    zero_tail: 0,
+                    addr: eh.into(),
+                    data: d,
+                },
                 Section {
                     name: ".gcc_except_table".into(),
                     exec: false,

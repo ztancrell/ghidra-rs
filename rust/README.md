@@ -76,6 +76,12 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
   - `repair.rs`: Repair Flow Damage. `arm.rs`: what is ARM's and Thumb's own (the start search
     with TMode, the constants, the `tbb`/`tbh` switch).
 
+  Addresses are `u64` throughout (2026-12-14): `Image`, `Ins`, `Analysis`, the queue, and what
+  the console, the MCP server, the scripts and the facts take from them. No loader makes an
+  image above 4 GiB yet (the ELF, raw and hex loaders refuse one, `from_macho` moves it down);
+  what the analysis used to refuse as "past 32 bits" it refuses only where the address leaves
+  the image (`Image::in_reach`).
+
   Superseded (2026-12-14): until wave 1 item 2 of `../docs/plans/breadth.md`, `analysis.rs` held
   all of these but `repair.rs` and `arm.rs`. A section below that names `analysis.rs` for a
   loader or an analyzer means its module in this list.
@@ -6758,7 +6764,7 @@ The loader, `Image::from_elf` (ElfProgramBuilder.load, the parts analysis reads)
   the `.got` blocks read-only (processGOTSections); image base 0x100000 for a shared object or
   PIE whose lowest PT_LOAD of the first 20 program headers is at 0 (ElfHeader.findImageBase,
   ElfLoaderOptionsFactory.IMAGE64_BASE_DEFAULT); every section must end below 4 GiB
-  (`Analysis` keeps `u32` addresses), checked before a `.bss` is allocated, else the load
+  (the ELF loader and its handlers keep 32-bit addresses. Superseded: "`Analysis` keeps `u32` addresses": 64-bit ones since 2026-12-14), checked before a `.bss` is allocated, else the load
   fails; a relocatable object (ET_REL, `.o`) fails as not ported (Java packs its sections,
   ElfProgramBuilder.java:3490-3500);
 - the dynamic relocations of X86_64_ElfRelocationHandler: RELATIVE, RELATIVE64, IRELATIVE and
@@ -6803,7 +6809,7 @@ Analysis on x86-64 (`Analysis::run` with `Image::elf64`):
   constants are 64-bit; offsets from a register's start value stay 32-bit (modulo 2^32); a
   value past 32 bits, a sign-extended disp32 like 0xffffffff80401000 among them, is in no
   block, so it makes no reference, slot, code constant or table (Java makes none outside
-  memory); a direct flow past 32 bits makes no target and is counted in a warning (8-byte
+  memory); a direct flow past 32 bits that leaves the image makes no target and is counted in a warning (`Image::in_reach`. Superseded, 2026-12-14: "a direct flow past 32 bits makes no target") (8-byte
   right shifts are not folded). Superseded: "values stay 32-bit (an 8-byte constant is cut to
   its low half)", the code before this fix;
 - switch tables `JMP qword ptr [reg*8 + table]` (with REX prefixes; a negative disp32 is no
@@ -11222,6 +11228,10 @@ with output sent to `/dev/null`:
 
 ## Limits
 
+- Addresses (2026-12-14): the analysis keeps 64-bit addresses, and no loader makes an image
+  above 4 GiB yet: `Image::from_elf`, the raw and the hex loaders refuse one, `Image::from_macho`
+  moves it below 4 GiB, a PE32 and a PRX are 32-bit formats. A test makes such an image by hand
+  (`code_above_4_gib_is_analyzed`, `ghidra-rs/tests/aarch64.rs`).
 - Two processor families: x86 (`x86-64.sla` and the 32-bit `x86.sla`) and, in `disasm` only,
   little-endian MIPS32 (`mips32le.sla`, stock) and the PSP's Allegrex (`allegrex.sla`, for a
   PRX). A third in `disasm` only (2026-12-05): little-endian AArch64 (`AARCH64.sla`; "AArch64,

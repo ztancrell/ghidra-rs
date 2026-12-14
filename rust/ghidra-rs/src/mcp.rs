@@ -38,7 +38,7 @@ struct Program {
     console: Console,
     an: Analysis,
     /// instruction -> the function whose body holds it
-    owner: HashMap<u32, u32>,
+    owner: HashMap<u64, u64>,
 }
 
 /// Serve requests from `input` until it ends. Only a failed write to `out` is an error.
@@ -144,14 +144,16 @@ fn call(prog: &mut Option<Program>, name: &str, args: &Value) -> Result<String, 
 }
 
 /// The `addr` argument: a hex string (`0x` optional) or a number.
-fn addr_arg(args: &Value, tool: &str) -> Result<u32, String> {
+fn addr_arg(args: &Value, tool: &str) -> Result<u64, String> {
     let bad = || format!("{tool}: addr is required, hex like 0x401000");
     match args.get("addr").ok_or_else(bad)? {
         Value::Str(s) => {
             let s = s.trim();
-            u32::from_str_radix(s.strip_prefix("0x").or(s.strip_prefix("0X")).unwrap_or(s), 16).map_err(|_| bad())
+            u32::from_str_radix(s.strip_prefix("0x").or(s.strip_prefix("0X")).unwrap_or(s), 16)
+                .map(u64::from)
+                .map_err(|_| bad())
         }
-        v => v.as_u64().and_then(|a| u32::try_from(a).ok()).ok_or_else(bad),
+        v => v.as_u64().and_then(|a| u32::try_from(a).ok()).map(u64::from).ok_or_else(bad),
     }
 }
 
@@ -227,20 +229,20 @@ fn open(path: &str, store: Option<&str>) -> Result<(Program, String), String> {
 
 impl Program {
     /// The function's name as the prelude mapped it.
-    fn name(&self, f: u32) -> String {
-        let named = self.console.arch().and_then(|a| a.function_name(u64::from(f)));
+    fn name(&self, f: u64) -> String {
+        let named = self.console.arch().and_then(|a| a.function_name(f));
         named.map_or_else(|| format!("func_0x{f:08x}"), String::from)
     }
 
     /// Bytes of a function's body instructions.
-    fn size(&self, f: u32) -> u64 {
+    fn size(&self, f: u64) -> u64 {
         let body = self.an.bodies.get(&f).into_iter().flatten();
         body.filter_map(|a| self.an.insns.get(a)).map(|i| u64::from(i.len)).sum()
     }
 
     fn functions(&self, filter: &str) -> String {
         let filter = filter.to_lowercase();
-        let hits: Vec<(u32, String)> = (self.an.funcs.iter().map(|&f| (f, self.name(f))))
+        let hits: Vec<(u64, String)> = (self.an.funcs.iter().map(|&f| (f, self.name(f))))
             .filter(|(_, n)| n.to_lowercase().contains(&filter))
             .collect();
         let mut s = String::new();
@@ -257,8 +259,8 @@ impl Program {
     }
 
     /// The console's `load addr`: the function at `a` is its current one.
-    fn select(&mut self, a: u32) -> Result<(), String> {
-        if self.console.arch().and_then(|arch| arch.function_name(u64::from(a))).is_none() {
+    fn select(&mut self, a: u64) -> Result<(), String> {
+        if self.console.arch().and_then(|arch| arch.function_name(a)).is_none() {
             return Err(format!("no function at 0x{a:08x}"));
         }
         let name = self.name(a);
@@ -267,7 +269,7 @@ impl Program {
 
     /// The console's `rename` of the function at `a` or, with `var`, of a variable of it (which
     /// the console finds in the decompiled function); the function's new C.
-    fn rename(&mut self, a: u32, var: Option<&str>, to: &str) -> Result<String, String> {
+    fn rename(&mut self, a: u64, var: Option<&str>, to: &str) -> Result<String, String> {
         let from = match var {
             Some(v) if v == self.name(a) => return Err(format!("rename: {v} is the function, not a variable")),
             Some(v) => {
@@ -283,13 +285,13 @@ impl Program {
     }
 
     /// The console's `retype` on the decompiled function at `a`; the next `decompile` shows it.
-    fn retype(&mut self, a: u32, var: &str, ty: &str) -> Result<String, String> {
+    fn retype(&mut self, a: u64, var: &str, ty: &str) -> Result<String, String> {
         self.decompile(a)?;
         self.edit(a, &format!("retype {var} {ty}"))
     }
 
     /// The console's `comment` at the instruction `a`; the new C of the function holding it.
-    fn comment(&mut self, a: u32, text: &str) -> Result<String, String> {
+    fn comment(&mut self, a: u64, text: &str) -> Result<String, String> {
         let f = *self.owner.get(&a).ok_or(format!("comment: 0x{a:08x} is not an instruction of a function"))?;
         self.edit(f, &format!("comment 0x{a:08x} {text}"))
     }
@@ -297,7 +299,7 @@ impl Program {
     /// Run the edit command `cmd`; the new C of the function at `f`. When that decompile fails
     /// the edit is undone: the store, its file and the function's name and prototype are as
     /// before, and the error is the decompile's.
-    fn edit(&mut self, f: u32, cmd: &str) -> Result<String, String> {
+    fn edit(&mut self, f: u64, cmd: &str) -> Result<String, String> {
         let before = self.console.snapshot(f);
         command(&mut self.console, cmd)?;
         self.decompile(f).or_else(|e| {
@@ -307,7 +309,7 @@ impl Program {
     }
 
     /// The console's `load addr`, `decompile`, `print C`.
-    fn decompile(&mut self, a: u32) -> Result<String, String> {
+    fn decompile(&mut self, a: u64) -> Result<String, String> {
         self.select(a)?;
         let done = command(&mut self.console, "decompile")?;
         if !done.contains("Decompilation complete") {
@@ -319,7 +321,7 @@ impl Program {
 
     /// `n` instructions from `a`: address, mnemonic, operands, and the name of a called or
     /// jumped-to function.
-    fn disasm(&self, a: u32, n: u64) -> Result<String, String> {
+    fn disasm(&self, a: u64, n: u64) -> Result<String, String> {
         let arch = self.console.arch().ok_or("no program loaded")?;
         let (img, sl) = (&arch.image, &arch.sleigh);
         let sec = img.block_of(a).ok_or(format!("0x{a:08x} is not in the image"))?;
@@ -333,7 +335,7 @@ impl Program {
             else {
                 break;
             };
-            match sl.disasm(&mut p, u64::from(at), rest) {
+            match sl.disasm(&mut p, at, rest) {
                 Ok(ins) if ins.len > 0 && ins.len <= rest.len() => {
                     s += &format!("0x{at:08x} {} {}", ins.mnemonic, ins.body);
                     let target = self.an.insns.get(&at).and_then(|i| i.target).filter(|t| self.an.funcs.contains(t));
@@ -341,12 +343,12 @@ impl Program {
                         s += &format!("  ; {}", self.name(t));
                     }
                     s.push('\n');
-                    at = at.wrapping_add(ins.len as u32);
+                    at = at.wrapping_add(ins.len as u64);
                 }
                 r => {
                     let why = r.err().map_or_else(|| "truncated".to_string(), |e| e.to_string());
                     s += &format!("0x{at:08x} (bad: {why})\n");
-                    at = at.wrapping_add(bad_step);
+                    at = at.wrapping_add(bad_step.into());
                 }
             }
         }
@@ -354,7 +356,7 @@ impl Program {
     }
 
     /// The kind of a reference from instruction `i` to `t`.
-    fn kind(i: &crate::analysis::Ins, t: u32) -> &'static str {
+    fn kind(i: &crate::analysis::Ins, t: u64) -> &'static str {
         match i.flow {
             Flow::Call | Flow::CallInd if i.target == Some(t) || i.computed == Some(t) || i.slot == Some(t) => "call",
             Flow::Jump | Flow::CondJump | Flow::JumpInd if i.target == Some(t) || i.computed == Some(t) => "jump",
@@ -363,7 +365,7 @@ impl Program {
     }
 
     /// Every address instruction `i` refers to.
-    fn targets(i: &crate::analysis::Ins) -> impl Iterator<Item = u32> + '_ {
+    fn targets(i: &crate::analysis::Ins) -> impl Iterator<Item = u64> + '_ {
         let flows = i.target.into_iter().chain(i.computed).chain(i.slot);
         let mut seen = Vec::new();
         flows.chain(i.refs.iter().copied()).filter(move |t| {
@@ -375,8 +377,8 @@ impl Program {
 
     /// References to `a` (from any instruction) and from `a` (its body if it is a function
     /// entry, else the instruction there).
-    fn xrefs(&self, a: u32) -> String {
-        let where_ = |x: u32| self.owner.get(&x).map(|&f| format!(" in {}", self.name(f))).unwrap_or_default();
+    fn xrefs(&self, a: u64) -> String {
+        let where_ = |x: u64| self.owner.get(&x).map(|&f| format!(" in {}", self.name(f))).unwrap_or_default();
         let to: Vec<String> = (self.an.insns.iter())
             .filter(|(_, i)| Self::targets(i).any(|t| t == a))
             .map(|(&x, i)| format!("0x{x:08x} {}{}", Self::kind(i, a), where_(x)))
@@ -388,7 +390,7 @@ impl Program {
         let from: Vec<String> = (body.iter().filter_map(|x| Some((*x, self.an.insns.get(x)?))))
             .flat_map(|(x, i)| {
                 // a function's jumps inside its own body are its control flow, not references
-                let inner = move |t: &u32| Self::kind(i, *t) == "jump" && self.owner.get(t) == Some(&a);
+                let inner = move |t: &u64| Self::kind(i, *t) == "jump" && self.owner.get(t) == Some(&a);
                 Self::targets(i).filter(move |t| !inner(t)).map(move |t| {
                     let name = if self.an.funcs.contains(&t) { format!(" {}", self.name(t)) } else { String::new() };
                     format!("0x{x:08x} -> 0x{t:08x} {}{name}", Self::kind(i, t))

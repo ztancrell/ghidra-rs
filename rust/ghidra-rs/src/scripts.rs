@@ -88,7 +88,7 @@ pub fn demangle(sym: &str) -> std::io::Result<String> {
 }
 
 /// RTTI: vftable address -> owning class, from MSVC CompleteObjectLocators.
-pub fn vftables(img: &Image) -> BTreeMap<u32, String> {
+pub fn vftables(img: &Image) -> BTreeMap<u64, String> {
     let class = |name: String| {
         let mangled = name.strip_prefix(".?AV").or_else(|| name.strip_prefix(".?AU"))?;
         Some(qualified(mangled)?.0)
@@ -98,29 +98,29 @@ pub fn vftables(img: &Image) -> BTreeMap<u32, String> {
 
 /// RTTI: vftable address -> the type descriptor (RTTI 0) its CompleteObjectLocator names and
 /// that descriptor's name (`.?AVname@@`), for the descriptors of a class or a struct.
-pub fn vftable_types(img: &Image) -> BTreeMap<u32, (u32, String)> {
+pub fn vftable_types(img: &Image) -> BTreeMap<u64, (u64, String)> {
     let mut out = BTreeMap::new();
     let Some(rdata) = img.section(".rdata") else { return out };
     for o in (0..rdata.data.len().saturating_sub(4)).step_by(4) {
-        let slot = rdata.addr + o as u32;
+        let slot = rdata.addr + o as u64;
         let Some(col) = img.read_u32(slot) else { continue };
-        if img.block_of(col).map(|s| s.name.as_str()) != Some(".rdata") || img.read_u32(col) != Some(0) {
+        if img.block_of(col.into()).map(|s| s.name.as_str()) != Some(".rdata") || img.read_u32(col.into()) != Some(0) {
             continue;
         }
-        let Some(td) = img.read_u32(col + 12) else { continue };
-        let Some(sec) = img.block_of(td + 8) else { continue };
-        let start = (td + 8 - sec.addr) as usize;
+        let Some(td) = img.read_u32((col + 12).into()) else { continue };
+        let Some(sec) = img.block_of((td + 8).into()) else { continue };
+        let start = (u64::from(td) + 8 - sec.addr) as usize;
         let name: Vec<u8> = sec.data[start..].iter().take_while(|&&b| b != 0).take(512).copied().collect();
         let Ok(name) = std::str::from_utf8(&name) else { continue };
         if name.starts_with(".?AV") || name.starts_with(".?AU") {
-            out.insert(slot + 4, (td, name.to_string()));
+            out.insert(slot + 4, (td.into(), name.to_string()));
         }
     }
     out
 }
 
 /// The function whose body holds each instruction (lowest entry wins where bodies overlap).
-pub(crate) fn containing(an: &Analysis) -> HashMap<u32, u32> {
+pub(crate) fn containing(an: &Analysis) -> HashMap<u64, u64> {
     let mut m = HashMap::new();
     for (&f, body) in &an.bodies {
         for &a in body {
@@ -136,7 +136,7 @@ pub(crate) fn containing(an: &Analysis) -> HashMap<u32, u32> {
 pub fn export_functions(
     img: &Image,
     an: &Analysis,
-    fid: &BTreeMap<u32, crate::fid::Applied>,
+    fid: &BTreeMap<u64, crate::fid::Applied>,
     out: &mut dyn Write,
 ) -> std::io::Result<usize> {
     let owner = containing(an);
@@ -148,18 +148,18 @@ pub fn export_functions(
     };
     // vftable slots -> class; a walk stops at the next labelled or referenced slot
     let tables = vftables(img);
-    let mut labelled: HashSet<u32> = an.insns.values().flat_map(|i| i.refs.iter().copied()).collect();
+    let mut labelled: HashSet<u64> = an.insns.values().flat_map(|i| i.refs.iter().copied()).collect();
     labelled.extend(tables.keys().flat_map(|&v| [v, v - 4]));
-    let mut vclass: HashMap<u32, &str> = HashMap::new();
+    let mut vclass: HashMap<u64, &str> = HashMap::new();
     for (&v, cls) in &tables {
         for i in 0..4096u32 {
-            let slot = v + 4 * i;
+            let slot = v + 4 * u64::from(i);
             if i > 0 && labelled.contains(&slot) {
                 break;
             }
             match img.read_u32(slot) {
-                Some(t) if an.is_text(t) => {
-                    vclass.entry(t).or_insert(cls);
+                Some(t) if an.is_text(t.into()) => {
+                    vclass.entry(t.into()).or_insert(cls);
                 }
                 _ => break,
             }
@@ -172,12 +172,12 @@ pub fn export_functions(
             let hits = s.data.windows(m.len()).enumerate().filter(|(_, w)| *w == m.as_bytes());
             for (i, _) in hits {
                 let start = s.data[..i].iter().rposition(|&b| b == 0).map_or(0, |z| z + 1);
-                lua_strings.insert(s.addr + start as u32);
+                lua_strings.insert(s.addr + start as u64);
             }
         }
     }
     let mut lua = HashSet::new();
-    let mut callers: HashMap<u32, HashSet<u32>> = HashMap::new();
+    let mut callers: HashMap<u64, HashSet<u64>> = HashMap::new();
     for (&a, i) in &an.insns {
         let Some(&f) = owner.get(&a) else { continue };
         if i.refs.iter().any(|r| lua_strings.contains(r)) {
@@ -187,7 +187,7 @@ pub fn export_functions(
             callers.entry(t).or_default().insert(f);
         }
     }
-    let exports: HashMap<u32, &str> = img.exports.iter().map(|(a, n)| (*a, n.as_str())).collect();
+    let exports: HashMap<u64, &str> = img.exports.iter().map(|(a, n)| (*a, n.as_str())).collect();
     writeln!(out, "address,size,name,exported,fid,vtable_class,lua,callees,callers,data_refs")?;
     let mut n = 0;
     for (&f, body) in &an.bodies {
@@ -195,7 +195,7 @@ pub fn export_functions(
         if !an.is_text(f) && stub.is_none() {
             continue;
         }
-        let callees: HashSet<u32> = body.iter().filter_map(|a| callee(&an.insns[a])).collect();
+        let callees: HashSet<u64> = body.iter().filter_map(|a| callee(&an.insns[a])).collect();
         // Ghidra's references to code constants (`PUSH offset callback`) are data references too
         let data_refs: usize = body.iter().map(|a| an.insns[a].refs.len() + an.insns[a].code_imms.len()).sum();
         let name = match (exports.get(&f), fid.get(&f)) {
@@ -246,12 +246,12 @@ pub fn export_gaps(img: &Image, an: &Analysis, out: &mut dyn Write) -> std::io::
             o += 1;
         }
         let bytes = &text.data[start..o];
-        let addr = an.text_start + start as u32;
+        let addr = an.text_start + start as u64;
         let class = if bytes.iter().all(|&b| b == 0 || b == 0x90 || b == 0xcc) {
             "padding"
         } else if addr.is_multiple_of(4)
             && bytes.len().is_multiple_of(4)
-            && bytes.chunks(4).all(|c| img.block_of(u32::from_le_bytes(c.try_into().unwrap())).is_some())
+            && bytes.chunks(4).all(|c| img.block_of(u32::from_le_bytes(c.try_into().unwrap()).into()).is_some())
         {
             "table"
         } else {
@@ -281,7 +281,7 @@ pub fn dump_purges(img: &Image, an: &Analysis, out: &mut dyn Write) -> std::io::
         };
         let noreturn = an.is_noreturn(f) || slot.is_some_and(|s| an.noreturn.contains(&s));
         let min = body.first().copied().unwrap_or(f);
-        let max = body.last().map_or(f, |a| a + an.insns[a].len as u32 - 1);
+        let max = body.last().map_or(f, |a| a + an.insns[a].len as u64 - 1);
         let purge = an.callee_purges.get(&f).map_or(i64::from(i32::MAX), |&p| i64::from(p));
         writeln!(out, "{f:08x} {purge} {thunk} {min:08x} {max:08x} {} {noreturn}", an.body_size(f))?;
     }

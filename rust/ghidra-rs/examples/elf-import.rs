@@ -20,7 +20,7 @@ fn main() -> Result<(), String> {
         // a `.bss`: all of it is past the bytes of the file
         let init = s.zero_tail as usize != s.data.len();
         let (end, w, x) =
-            (s.addr + (s.data.len() as u32 - 1), if s.readonly { '-' } else { 'w' }, if s.exec { 'x' } else { '-' });
+            (s.addr + (s.data.len() as u64 - 1), if s.readonly { '-' } else { 'w' }, if s.exec { 'x' } else { '-' });
         let _ = writeln!(
             text,
             "block {:08x} {end:08x} {} r{w}{x} {}",
@@ -29,7 +29,7 @@ fn main() -> Result<(), String> {
             if init { "init" } else { "uninit" }
         );
         for (i, b) in s.data.iter().enumerate().filter(|_| init) {
-            let _ = writeln!(text, "byte {:08x} {b:02x}", s.addr + i as u32);
+            let _ = writeln!(text, "byte {:08x} {b:02x}", s.addr + i as u64);
         }
     }
     if let Some((lo, hi)) = img.external_block {

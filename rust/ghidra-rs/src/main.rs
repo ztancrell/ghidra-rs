@@ -176,14 +176,14 @@ fn run() -> Result<(), String> {
         if !own_sla {
             sla = img.lang.sla_path();
         }
-        let entry = img.entry.filter(|e| img.block_of(*e).is_some()).map(u64::from);
-        let first = img.sections.iter().find(|s| s.zero_tail == 0).map(|s| u64::from(s.addr));
+        let entry = img.entry.filter(|e| img.block_of(*e).is_some());
+        let first = img.sections.iter().find(|s| s.zero_tail == 0).map(|s| s.addr);
         let start = addr.or(entry).or(first).unwrap_or(0);
-        let block = u32::try_from(start).ok().and_then(|a| img.block_of(a));
+        let block = img.block_of(start);
         let block = block.ok_or(format!("{start:#x} is not in any memory block"))?;
         let names = Default::default();
         let count = count.unwrap_or(20);
-        return sweep(img.lang, &sla, &context, &names, &block.data, block.addr.into(), start, None, count, pcode);
+        return sweep(img.lang, &sla, &context, &names, &block.data, block.addr, start, None, count, pcode);
     }
     let file = object::File::parse(&*data).map_err(|e| format!("{path}: {e}"))?;
     // the language of the file, from the processor registry (`lang.rs`), by its architecture and
@@ -549,12 +549,12 @@ fn datatest(args: &[String]) -> Result<(), String> {
 }
 
 /// Function entries of a CSV: the first column of each 0x-prefixed line.
-fn read_seeds(path: &str) -> Result<Vec<u32>, String> {
+fn read_seeds(path: &str) -> Result<Vec<u64>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let lines = text.lines().filter(|l| l.starts_with("0x"));
     let entry = |l: &str| {
         let a = l.split(',').next().unwrap_or("");
-        u32::from_str_radix(&a[2..], 16).map_err(|e| format!("{path}: {a}: {e}"))
+        u32::from_str_radix(&a[2..], 16).map(u64::from).map_err(|e| format!("{path}: {a}: {e}"))
     };
     lines.map(entry).collect()
 }
@@ -625,12 +625,12 @@ fn edit(path: &str, args: &[String], write: bool) -> Result<(), String> {
     let read = |f: &str| std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"));
     let report = |f: &str| std::fs::File::create(f).map(std::io::BufWriter::new).map_err(|e| format!("{f}: {e}"));
     let addr = |p: &store::Project, a: &str| {
-        u32::from_str_radix(a.trim_start_matches("0x"), 16).map_err(|e| format!("{a}: {e}")).and_then(|a| {
-            match p.an.funcs.contains(&a) || command == "create-function" {
+        u32::from_str_radix(a.trim_start_matches("0x"), 16).map(u64::from).map_err(|e| format!("{a}: {e}")).and_then(
+            |a| match p.an.funcs.contains(&a) || command == "create-function" {
                 true => Ok(a),
                 false => Err(format!("no function at 0x{a:08x}")),
-            }
-        })
+            },
+        )
     };
     // the commands of `exports.rs`: the read-only ones end here
     let exported = exports::run(&mut p, command, &rest, facts.as_deref(), write)?;
@@ -732,8 +732,8 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
         for t in text.lines().skip(1).filter_map(|l| l.split(',').nth(1)) {
             let a = u32::from_str_radix(t.trim_start_matches("0x"), 16)
                 .map_err(|e| format!("{}: {t}: {e}", p.display()))?;
-            relocated.insert(a);
-            seeds.push(a);
+            relocated.insert(a.into());
+            seeds.push(a.into());
         }
     }
     let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
@@ -825,7 +825,7 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
         object::File::parse(&*data).is_ok_and(|f| f.section_by_name(".debug_info").is_some())
     };
     type DwarfFacts = (
-        std::collections::BTreeMap<u32, ghidra_rs::factsout::DwarfFunc>,
+        std::collections::BTreeMap<u64, ghidra_rs::factsout::DwarfFunc>,
         std::collections::HashMap<String, Result<String, String>>,
         Vec<(u64, Option<String>)>,
     );
@@ -838,7 +838,7 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
             .into_iter()
             .filter_map(|f| {
                 // the import adds the image base adjustment itself (programBaseAddressFixup)
-                let a = u32::try_from(f.addr).ok()?;
+                let a = u64::from(u32::try_from(f.addr).ok()?);
                 let facts = protos.remove(&f.addr)?;
                 Some((
                     a,
@@ -884,10 +884,10 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
         // Its references also come from code Ghidra decoded outside the function bodies: code
         // reached through code constants. Neither changes --functions or --gaps.
         let text = std::fs::read_to_string(csv).map_err(|e| format!("{csv}: {e}"))?;
-        let entries: Vec<u32> = text
+        let entries: Vec<u64> = text
             .lines()
             .filter(|l| l.split(',').nth(2) != Some("extern"))
-            .filter_map(|l| u32::from_str_radix(l.split(',').next()?.strip_prefix("0x")?, 16).ok())
+            .filter_map(|l| u32::from_str_radix(l.split(',').next()?.strip_prefix("0x")?, 16).ok().map(u64::from))
             .filter(|a| !an.insns.contains_key(a))
             .collect();
         // Java's order of discovery (../DESIGN.md, Decided, 2026-12-09): from a function list

@@ -23,10 +23,10 @@ pub(crate) const ARM_LE_PATTERNS: &str =
 // defined) may hold here a task later, when the code is new no more. Measured on armhf `ls`
 // (docs/ports/arm.md): 274 of Java's 283 functions with the set alone, 281 with the reach.
 // Upgrade: the order of Java's tasks (background commands in the queue), then the set alone
-const SEARCH_REACH: u32 = 32;
+const SEARCH_REACH: u64 = 32;
 
 /// The 16 bits at `a`, a Thumb instruction's half.
-fn half(img: &Image, a: u32) -> Option<u32> {
+fn half(img: &Image, a: u64) -> Option<u32> {
     let s = img.block_of(a)?;
     let o = (a - s.addr) as usize;
     Some(u32::from(u16::from_le_bytes(s.data.get(o..o + 2)?.try_into().ok()?)))
@@ -86,12 +86,12 @@ impl Analysis {
         p: &mut Parse,
         owner: &[u8],
         sets: &[StartSet],
-        around: Option<&BTreeSet<u32>>,
+        around: Option<&BTreeSet<u64>>,
     ) -> StartHits {
         let mut hits = StartHits::default();
         let Some(mode) = img.lang.mode_bit else { return hits };
         let pure_data = self.pure_data_refs();
-        let mut flows: HashSet<u32> = self.tables.values().flatten().copied().collect();
+        let mut flows: HashSet<u64> = self.tables.values().flatten().copied().collect();
         for i in self.insns.values() {
             flows.extend(i.target);
             flows.extend(i.computed);
@@ -99,22 +99,22 @@ impl Analysis {
         }
         // what the task added, start to end: a match starts there (the searcher is given the
         // set, ProgramMemorySearcher), its mark may lie past it, behind a prepattern
-        let mut added: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut added: BTreeMap<u64, u64> = BTreeMap::new();
         for &a in around.into_iter().flatten() {
             let len = match self.insns.get(&a) {
-                Some(i) => u32::from(i.len),
+                Some(i) => u64::from(i.len),
                 None => {
                     let at = (a.max(self.code_lo) - self.code_lo) as usize;
-                    owner.iter().skip(at).take(8).take_while(|&&b| b == 3).count() as u32
+                    owner.iter().skip(at).take(8).take_while(|&&b| b == 3).count() as u64
                 }
             };
             added.insert(a.saturating_sub(SEARCH_REACH), a + len.max(1) + SEARCH_REACH);
         }
-        let starts_in = |a: u32| added.range(..=a).next_back().is_some_and(|(_, &end)| a < end);
-        let longest = sets.iter().flat_map(|s| &s.pres).map(Vec::len).max().unwrap_or(0) as u32;
-        let mut addrs: BTreeSet<u32> = BTreeSet::new();
+        let starts_in = |a: u64| added.range(..=a).next_back().is_some_and(|(_, &end)| a < end);
+        let longest = sets.iter().flat_map(|s| &s.pres).map(Vec::len).max().unwrap_or(0) as u64;
+        let mut addrs: BTreeSet<u64> = BTreeSet::new();
         for s in img.sections.iter().filter(|s| s.exec) {
-            let (lo, hi) = (s.addr, s.addr + s.data.len() as u32);
+            let (lo, hi) = (s.addr, s.addr + s.data.len() as u64);
             match around {
                 None => addrs.extend(lo..hi),
                 Some(_) => added.range(lo..hi).for_each(|(&a, &end)| addrs.extend(a..(end + longest).min(hi))),
@@ -127,7 +127,7 @@ impl Analysis {
             // setCurrentContext: at undefined bytes only (an instruction keeps its context)
             let store = |v: Option<u32>| {
                 if let (0, Some(v)) = (state, v) {
-                    let _ = sl.set_context_at(a.into(), mode, v);
+                    let _ = sl.set_context_at(a, mode, v);
                 }
             };
             // postreqFailedResult holds the address: a later match stores no context after
@@ -135,7 +135,7 @@ impl Analysis {
             let mut failed = false;
             for set in sets.iter().filter(|x| a.is_multiple_of(1 << x.act.align)) {
                 let starts = match_starts(set, d, o);
-                let here = around.is_none() || starts.iter().any(|&st| starts_in(s.addr + st as u32));
+                let here = around.is_none() || starts.iter().any(|&st| starts_in(s.addr + st as u64));
                 if starts.is_empty() || !here {
                     continue;
                 }
@@ -178,7 +178,7 @@ impl Analysis {
                     let run = {
                         let _trial = sl.trial_context();
                         if let Some(v) = act.setcontext {
-                            let _ = sl.set_context_at(a.into(), mode, v);
+                            let _ = sl.set_context_at(a, mode, v);
                         }
                         self.valid_code_run(img, sl, p, owner, a, max)
                     };
@@ -187,7 +187,7 @@ impl Analysis {
                     }
                 }
                 // applyActionToSet
-                if !a.is_multiple_of(img.lang.insn_align) {
+                if !a.is_multiple_of(img.lang.insn_align.into()) {
                     continue;
                 }
                 let take = match state {
@@ -243,14 +243,14 @@ pub(crate) fn constants(
     sl: &Sleigh,
     p: &mut Parse,
     owner: &mut [u8],
-    queue: &mut Vec<u32>,
-) -> BTreeSet<u32> {
+    queue: &mut Vec<u64>,
+) -> BTreeSet<u64> {
     let mut data = BTreeSet::new();
     let Some(mode) = img.lang.mode_bit else { return data };
     let lo = an.code_lo;
-    let ix = |a: u32| (a - lo) as usize;
+    let ix = |a: u64| (a - lo) as usize;
     // createData at each READ and WRITE reference
-    let read: Vec<(u32, usize)> = an
+    let read: Vec<(u64, usize)> = an
         .insns
         .values()
         .flat_map(|i| i.rw.iter().map(move |&r| (r, if i.load > 0 { usize::from(i.load) } else { 4 })))
@@ -266,7 +266,7 @@ pub(crate) fn constants(
         }
     }
     // `bx pc` in Thumb code: ARM code at the next word
-    let veneers: Vec<u32> = an
+    let veneers: Vec<u64> = an
         .insns
         .iter()
         .filter(|(a, i)| i.flow == Flow::JumpInd && i.len == 2 && half(img, **a) == Some(0x4778))
@@ -279,7 +279,7 @@ pub(crate) fn constants(
         }
         if let std::collections::hash_map::Entry::Vacant(jump) = an.tables.entry(a) {
             if owner[ix(t)] == 0 {
-                let _ = sl.set_context_at(t.into(), mode, 0);
+                let _ = sl.set_context_at(t, mode, 0);
                 queue.push(t);
             }
             jump.insert(vec![t]);
@@ -293,19 +293,19 @@ pub(crate) fn constants(
         }
     }
     // the pointers in data
-    let mut slots: BTreeSet<u32> = img.elf_pointers.iter().map(|p| p.0).collect();
+    let mut slots: BTreeSet<u64> = img.elf_pointers.iter().map(|p| p.0).collect();
     for i in an.insns.values() {
         slots.extend(i.refs.iter().copied().filter(|&r| r.is_multiple_of(4) && !an.is_code(img, r)));
     }
     // hasDataAccessReferences: not where something reads or writes the target
-    let reads: HashSet<u32> = an.insns.values().flat_map(|i| i.rw.iter().copied()).collect();
-    let mut dests: BTreeSet<u32> = BTreeSet::new();
+    let reads: HashSet<u64> = an.insns.values().flat_map(|i| i.rw.iter().copied()).collect();
+    let mut dests: BTreeSet<u64> = BTreeSet::new();
     for i in an.insns.values() {
         dests.extend(i.refs.iter().copied());
         dests.extend(i.target);
     }
     for slot in slots {
-        let Some(v) = img.read_u32(slot).filter(|&v| v >= 4096) else { continue };
+        let Some(v) = img.read_u32(slot).map(u64::from).filter(|&v| v >= 4096) else { continue };
         let (t, thumb) = (v & !1, v & 1 == 1);
         if !an.is_code(img, t) {
             continue;
@@ -318,14 +318,14 @@ pub(crate) fn constants(
         let valid = {
             let _trial = sl.trial_context();
             if thumb {
-                let _ = sl.set_context_at(t.into(), mode, 1);
+                let _ = sl.set_context_at(t, mode, 1);
             }
             an.valid_subroutine(img, sl, p, owner, &dests, t, true, true)
         };
         if valid {
             // PseudoDisassembler.setTargetContextForDisassembly
             if thumb {
-                let _ = sl.set_context_at(t.into(), mode, 1);
+                let _ = sl.set_context_at(t, mode, 1);
             }
             queue.push(t);
         }
@@ -333,7 +333,7 @@ pub(crate) fn constants(
     // a call through a register whose value the fold knows (a COMPUTED_CALL reference, then
     // Subroutine References' function): at code that is there, or at the address a pointer in
     // data names, in the mode of its low bit (the fold's own value has lost the bit)
-    let calls: Vec<u32> = an
+    let calls: Vec<u64> = an
         .insns
         .values()
         .filter(|i| i.flow == Flow::CallInd)
@@ -345,7 +345,7 @@ pub(crate) fn constants(
         if owner[ix(t)] == 0 {
             let Some(thumb) = an.table_slots.values().find(|&&v| v & !1 == t).map(|&v| v & 1 == 1) else { continue };
             if thumb {
-                let _ = sl.set_context_at(t.into(), mode, 1);
+                let _ = sl.set_context_at(t, mode, 1);
             }
             queue.push(t);
         }
@@ -367,13 +367,13 @@ pub(crate) fn constants(
 // `tbb`/`tbh` this does not bound is counted (`arm_switch_misses`), and the other computed
 // jumps of a switch (`ldr pc, [pc, rm, lsl #2]`, `add pc`) are not looked for. Upgrade: the
 // decompiler's jump-table recovery, once `analyze` can run it on ARM
-pub(crate) fn switch(an: &mut Analysis, img: &Image, at: u32, before: &[u32], recent: &[u32]) -> Option<SwitchTable> {
+pub(crate) fn switch(an: &mut Analysis, img: &Image, at: u64, before: &[u64], recent: &[u64]) -> Option<SwitchTable> {
     let (h1, h2) = (half(img, at)?, half(img, at + 2)?);
     if h1 != 0xe8df || h2 & 0xffe0 != 0xf000 {
         return None;
     }
     let (width, index) = (1 + (h2 >> 4 & 1), h2 & 0xf);
-    let hist: Vec<u32> = before.iter().chain(recent).copied().filter(|&h| h != at).collect();
+    let hist: Vec<u64> = before.iter().chain(recent).copied().filter(|&h| h != at).collect();
     // `cmp rm, #imm8`, 16 bits, or `cmp.w rm, #imm`
     let bound = hist.iter().rev().take(8).find_map(|&h| {
         let (w1, len) = (half(img, h)?, an.insns.get(&h)?.len);
@@ -390,13 +390,13 @@ pub(crate) fn switch(an: &mut Analysis, img: &Image, at: u32, before: &[u32], re
         let (n, table, sec) = (bound?.checked_add(1).filter(|&n| n <= 4096)?, at + 4, img.block_of(at)?);
         let mut cases = Vec::new();
         for i in 0..n {
-            let e = table + i * width;
+            let e = table + u64::from(i * width);
             let entry = match width {
-                1 => u32::from(*sec.data.get((e - sec.addr) as usize)?),
-                _ => half(img, e)?,
+                1 => u64::from(*sec.data.get((e - sec.addr) as usize)?),
+                _ => half(img, e)?.into(),
             };
             let t = table + 2 * entry;
-            if t < table + n * width || (t - sec.addr) as usize >= sec.data.len() {
+            if t < table + u64::from(n * width) || (t - sec.addr) as usize >= sec.data.len() {
                 return None;
             }
             cases.push(t);

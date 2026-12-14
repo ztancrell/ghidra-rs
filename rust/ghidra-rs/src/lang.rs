@@ -83,23 +83,23 @@ pub enum StartSearch {
 /// A switch table a hook recovered at an indirect jump: its address, the targets of its cases
 /// and the bytes of one entry.
 pub struct SwitchTable {
-    pub table: u32,
-    pub cases: Vec<u32>,
+    pub table: u64,
+    pub cases: Vec<u64>,
     pub width: u32,
 }
 
 /// The switch idiom of a language, asked at the indirect jump at an address: the instructions
 /// that led to the start of this run of code (kept with `switch_history`), then those of the run.
-pub type SwitchFn = fn(&mut Analysis, &Image, u32, &[u32], &[u32]) -> Option<SwitchTable>;
+pub type SwitchFn = fn(&mut Analysis, &Image, u64, &[u64], &[u64]) -> Option<SwitchTable>;
 /// The thunks of the PLT stubs, made before any other analyzer runs: the functions made.
-pub type PltThunksFn = fn(&mut Analysis, &Image) -> Result<BTreeSet<u32>, String>;
+pub type PltThunksFn = fn(&mut Analysis, &Image) -> Result<BTreeSet<u64>, String>;
 /// The GOT slot the PLT stub at an address jumps through.
-pub type PltSlotFn = fn(&Image, u32) -> Option<u32>;
+pub type PltSlotFn = fn(&Image, u64) -> Option<u64>;
 /// The constant analyzer of a processor as a task of the queue: the bytes of the executable
 /// blocks by what holds them (`owner`) and the addresses to disassemble; returns the addresses
 /// of the data it defined.
 pub type ConstantsFn =
-    fn(&mut Analysis, &Image, &Sleigh, &mut crate::sleigh::Parse, &mut [u8], &mut Vec<u32>) -> BTreeSet<u32>;
+    fn(&mut Analysis, &Image, &Sleigh, &mut crate::sleigh::Parse, &mut [u8], &mut Vec<u64>) -> BTreeSet<u64>;
 
 /// The check of an ELF header that a language has of its own, on the bytes of the file: an Err
 /// refuses the file.

@@ -20,10 +20,10 @@ impl Analysis {
     pub(super) fn mips_switch_table(
         &self,
         img: &Image,
-        at: u32,
-        before: &[u32],
-        recent: &[u32],
-    ) -> Option<(u32, Vec<u32>)> {
+        at: u64,
+        before: &[u64],
+        recent: &[u64],
+    ) -> Option<(u64, Vec<u64>)> {
         let sec = img.block_of(at)?;
         let jump = img.read_u32(at)?;
         // jr: SPECIAL, function 8
@@ -46,7 +46,7 @@ impl Analysis {
             before.iter().enumerate().map(|(i, &a)| (a, i + 1 == before.len())).chain(hist.iter().map(|&a| (a, false)));
         for (a, taken) in insns {
             let likely = matches!(img.read_u32(a)? >> 26, 20..=23);
-            for d in (0..self.insns.get(&a).map_or(0, |i| i.len as u32)).step_by(4) {
+            for d in (0..self.insns.get(&a).map_or(0, |i| i.len as u64)).step_by(4) {
                 // a branch-likely runs its delay slot only when it is taken
                 if d > 0 && likely && !taken {
                     continue;
@@ -132,15 +132,19 @@ impl Analysis {
                 }
             }
         }
-        let table = regs[(jump >> 21 & 31) as usize].2?;
+        let table = u64::from(regs[(jump >> 21 & 31) as usize].2?);
         // the index starts at 0 without a lower bound (`sltiu`, or a `blez` before the `slti`)
         // and with one below 0 (a wider test of a comparison tree: the compiler takes the
         // lowest case off the index)
         let first = |b: Option<u32>| b.filter(|&n| (n as i32) > 0).unwrap_or(0);
         let n = bound.and_then(|b| Some(b.2?.wrapping_sub(first(b.1)))).filter(|n| (1..=1024).contains(n))?;
-        let end = sec.addr + sec.data.len() as u32;
-        let cases: Option<Vec<u32>> = (0..n)
-            .map(|i| img.read_u32(table.checked_add(4 * i)?).filter(|&t| t % 4 == 0 && t >= sec.addr && t < end))
+        let end = sec.addr + sec.data.len() as u64;
+        let cases: Option<Vec<u64>> = (0..n)
+            .map(|i| {
+                img.read_u32(table.checked_add(4 * u64::from(i))?)
+                    .map(u64::from)
+                    .filter(|&t| t % 4 == 0 && t >= sec.addr && t < end)
+            })
             .collect();
         Some((table, cases?))
     }
@@ -164,11 +168,11 @@ impl Analysis {
     pub(super) fn aarch64_switch_table(
         &self,
         img: &Image,
-        at: u32,
-        hist: &[u32],
-    ) -> Option<Result<(u32, Vec<u32>, u32), ()>> {
-        let word = |a: u32| img.read_u32(a);
-        let hist: Vec<u32> = hist.iter().copied().filter(|&h| h != at).collect();
+        at: u64,
+        hist: &[u64],
+    ) -> Option<Result<(u64, Vec<u64>, u32), ()>> {
+        let word = |a: u64| img.read_u32(a);
+        let hist: Vec<u64> = hist.iter().copied().filter(|&h| h != at).collect();
         let [.., load_at, adr_at, add_at] = hist[..] else { return None };
         let (br, add, adr, load) = (word(at)?, word(add_at)?, word(adr_at)?, word(load_at)?);
         // add r, base, off, <extend> #2
@@ -183,7 +187,7 @@ impl Analysis {
         }
         let label = {
             let imm = i64::from((adr >> 5 & 0x7_ffff) << 2 | adr >> 29 & 3);
-            i64::from(adr_at) + (imm << 43 >> 43)
+            (adr_at as i64) + (imm << 43 >> 43)
         };
         // ldrb/ldrh/ldr/ldrsw off, [table, index, UXTW or LSL #s]
         let width = match load & 0xffe0_0c00 {
@@ -210,7 +214,7 @@ impl Analysis {
                     lo = Some(w >> 10 & 0xfff);
                 } else if w & 0x9f00_001f == 0x9000_0000 | table_reg && table.is_none() {
                     let imm = i64::from((w >> 5 & 0x7_ffff) << 2 | w >> 29 & 3);
-                    table = Some((i64::from(hist[k]) & !0xfff) + ((imm << 43 >> 43) << 12) + i64::from(lo?));
+                    table = Some(((hist[k] as i64) & !0xfff) + ((imm << 43 >> 43) << 12) + i64::from(lo?));
                 } else {
                     break w;
                 }
@@ -223,12 +227,12 @@ impl Analysis {
             {
                 return None;
             }
-            let (table, n) = (u32::try_from(table?).ok()?, (cmp >> 10 & 0xfff) + 1);
+            let (table, n) = (u64::try_from(table?).ok()?, (cmp >> 10 & 0xfff) + 1);
             let sec = img.block_of(at)?;
             let data = img.block_of(table)?;
             let mut cases = Vec::new();
             for i in 0..n {
-                let o = (table - data.addr + i * width) as usize;
+                let o = (table - data.addr + u64::from(i * width)) as usize;
                 let b = data.data.get(o..o + width as usize)?;
                 let raw = b.iter().rev().fold(0u64, |v, &x| v << 8 | u64::from(x));
                 let bits = match extend & 3 {
@@ -241,7 +245,7 @@ impl Analysis {
                 // zero-extends first, but for `ldrsw`
                 let signed = extend >= 4 && (bits <= width * 8 || load & 0xffe0_0c00 == 0xb8a0_0800);
                 let v = if signed { ((raw << shift) as i64) >> shift } else { (raw << shift >> shift) as i64 };
-                let t = u32::try_from(label + v * 4).ok()?;
+                let t = u64::try_from(label + v * 4).ok()?;
                 if !t.is_multiple_of(4) || t < sec.addr || (t - sec.addr) as usize >= sec.data.len() {
                     return None;
                 }
@@ -264,8 +268,8 @@ impl Analysis {
     // this form the pattern does not resolve stays unresolved and is counted
     // (`pic_switch_misses`). Upgrade: the decompiler's jump-table recovery (decomp/jumptable.rs)
     // on the functions with an unresolved computed jump.
-    pub(super) fn pic_switch_table(&self, img: &Image, at: u32, hist: &[u32]) -> Option<Result<(u32, Vec<u32>), ()>> {
-        let bytes = |a: u32| img.block_of(a).map(|s| &s.data[(a - s.addr) as usize..]);
+    pub(super) fn pic_switch_table(&self, img: &Image, at: u64, hist: &[u64]) -> Option<Result<(u64, Vec<u64>), ()>> {
+        let bytes = |a: u64| img.block_of(a).map(|s| &s.data[(a - s.addr) as usize..]);
         fn rex(c: &[u8]) -> (u8, &[u8]) {
             match c.first() {
                 Some(&x) if (0x40..0x50).contains(&x) => (x, &c[1..]),
@@ -333,8 +337,8 @@ impl Analysis {
             let (reg, rm) = ((m1 >> 3) & 7 | (cx & 4) << 1, m1 & 7 | (cx & 1) << 3);
             match c {
                 [0x8d, m, d0, d1, d2, d3, ..] if table.is_none() && cx & 8 != 0 && m & 0xc7 == 0x05 && reg == base => {
-                    let next = r + 6 + (cx != 0) as u32;
-                    table = Some(next.wrapping_add(u32::from_le_bytes([*d0, *d1, *d2, *d3])));
+                    let next = r + 6 + (cx != 0) as u64;
+                    table = Some(next.wrapping_add(i32::from_le_bytes([*d0, *d1, *d2, *d3]) as u64));
                 }
                 _ if count.is_some() => {}
                 // a register move renames the index
@@ -367,22 +371,22 @@ impl Analysis {
         let (Some(table), Some(count), false) = (table, count, split) else { return Some(Err(())) };
         let own = img.block_of(at)?.addr;
         let case = |i: usize| {
-            let t = table.wrapping_add(img.read_u32(table.checked_add(4 * i as u32)?)?);
+            let t = table.wrapping_add(img.read_u32(table.checked_add(4 * i as u64)?)? as i32 as u64);
             (self.is_code(img, t) && img.block_of(t).is_some_and(|s| s.addr == own)).then_some(t)
         };
         // 1024: `switch_table`'s cap
         Some(if count > 1024 {
             Err(())
         } else {
-            (0..count).map(case).collect::<Option<Vec<u32>>>().map(|c| (table, c)).ok_or(())
+            (0..count).map(case).collect::<Option<Vec<u64>>>().map(|c| (table, c)).ok_or(())
         })
     }
 
     // `JMP dword ptr [reg*4 + table]`, bounded by a preceding `CMP reg,imm` when there is one,
     // possibly through a byte index table (`MOVZX reg,byte ptr [idx + bytetable]`). Cases must
     // lie in the jump's own section.
-    pub(super) fn switch_table(&self, img: &Image, at: u32, recent: &[u32]) -> Option<(u32, Vec<u32>)> {
-        let bytes = |a: u32| img.block_of(a).map(|s| &s.data[(a - s.addr) as usize..]);
+    pub(super) fn switch_table(&self, img: &Image, at: u64, recent: &[u64]) -> Option<(u64, Vec<u64>)> {
+        let bytes = |a: u64| img.block_of(a).map(|s| &s.data[(a - s.addr) as usize..]);
         // x86-64: `JMP qword ptr [reg*8 + table]`; a REX prefix may come before it and before
         // the CMP or MOVZX (REX.X, REX.R and REX.B extend their registers)
         let w = img.ptr_size();
@@ -399,7 +403,7 @@ impl Analysis {
             return None;
         }
         let mut reg = (b[2] >> 3) & 7 | (px & 2) << 2; // the register the CMP bounds
-        let table = u32::from_le_bytes(b[3..7].try_into().unwrap());
+        let table = u64::from(u32::from_le_bytes(b[3..7].try_into().unwrap()));
         // x86-64 sign-extends the disp32: a negative one is past 32 bits, out of the image
         if w == 8 && (table as i32) < 0 {
             return None;
@@ -416,7 +420,7 @@ impl Analysis {
                     && ((m >> 3) & 7 | (cx & 4) << 1) == reg
                     && !(w == 8 && *d3 >= 0x80)
                 {
-                    index_table = Some(u32::from_le_bytes([*d0, *d1, *d2, *d3]));
+                    index_table = Some(u64::from(u32::from_le_bytes([*d0, *d1, *d2, *d3])));
                     reg = m & 7 | (cx & 1) << 3;
                     continue;
                 }
@@ -444,7 +448,7 @@ impl Analysis {
         let own = img.block_of(at)?.addr;
         let mut cases = Vec::new();
         for i in 0..count.unwrap_or(1024).min(1024) {
-            match img.read_ptr(table + w * i as u32) {
+            match img.read_ptr(table + u64::from(w * i as u32)) {
                 Some(t) if self.is_code(img, t) && img.block_of(t).is_some_and(|s| s.addr == own) => cases.push(t),
                 _ => break,
             }

@@ -13,7 +13,7 @@ impl Analysis {
     /// Discover code and functions from exports, the entry point, RTTI vftables, call targets,
     /// prologue patterns and far jumps, then compute function bodies. `extra` entries are
     /// disassembled and made functions too; with `exact`, they are the whole function set.
-    pub fn run(img: &Image, sl: &Sleigh, extra: &[u32], exact: bool) -> Result<Analysis, String> {
+    pub fn run(img: &Image, sl: &Sleigh, extra: &[u64], exact: bool) -> Result<Analysis, String> {
         // the code of a Mach-O file is `__TEXT,__text`; a raw or hex file has no `.text`: its first
         // executable block stands in (analysis/raw.rs)
         let text_name = if img.format == Format::MachO { "__text" } else { ".text" };
@@ -21,9 +21,9 @@ impl Analysis {
         let exec = || img.sections.iter().filter(|s| s.exec);
         let mut an = Analysis {
             text_start: text.addr,
-            text_end: text.addr + text.data.len() as u32,
+            text_end: text.addr + text.data.len() as u64,
             code_lo: exec().map(|s| s.addr).min().unwrap_or(0),
-            code_hi: exec().map(|s| s.addr + s.data.len() as u32).max().unwrap_or(0),
+            code_hi: exec().map(|s| s.addr + s.data.len() as u64).max().unwrap_or(0),
             insns: BTreeMap::new(),
             tables: HashMap::new(),
             funcs: BTreeSet::new(),
@@ -146,8 +146,8 @@ impl Analysis {
         let frames = if lang.eh_frame_refs { crate::gccexcept::frames(img) } else { Default::default() };
         if lang.eh_frame_refs {
             an.table_slots.extend(img.elf_pointers.iter().copied());
-            let narrow = |&(from, to): &(u64, u64)| -> Option<(u32, u32)> {
-                Some((u32::try_from(from).ok()?, u32::try_from(to).ok()?))
+            let narrow = |&(from, to): &(u64, u64)| -> Option<(u64, u64)> {
+                (img.in_reach(from) && img.in_reach(to)).then_some((from, to))
             };
             an.frame_refs.extend(frames.table.iter().filter_map(narrow).map(|(f, t)| (f, t, true)));
             an.frame_refs.extend(frames.pc_begins.iter().filter_map(narrow).map(|(f, t)| (f, t, false)));
@@ -159,7 +159,7 @@ impl Analysis {
                 frames.stopped.as_ref().map(|e| format!("; the reading stopped: {e}")).unwrap_or_default()
             ));
         }
-        let mut seeds: Vec<u32> = img
+        let mut seeds: Vec<u64> = img
             .elf_funcs
             .iter()
             .chain(&img.exports)
@@ -174,7 +174,7 @@ impl Analysis {
         let tables = if img.format != Format::Pe { BTreeMap::new() } else { crate::scripts::vftables(img) };
         for &v in tables.keys() {
             for i in 0..4096 {
-                match img.read_u32(v + 4 * i) {
+                match img.read_u32(v + 4 * i).map(u64::from) {
                     Some(t) if an.is_code(img, t) && (i == 0 || !tables.contains_key(&(v + 4 * i))) => rtti.push(t),
                     _ => break,
                 }
@@ -183,10 +183,10 @@ impl Analysis {
         let mut p = sl.new_parse();
         // 1: instruction start, 2: inside an instruction, 3: switch table
         let mut owner = vec![0u8; (an.code_hi - an.code_lo) as usize];
-        let mut queue: Vec<u32> = Vec::new();
-        let mut tables_queue: Vec<u32> = Vec::new();
+        let mut queue: Vec<u64> = Vec::new();
+        let mut tables_queue: Vec<u64> = Vec::new();
         // those of them a pointer with the low bit set names (`lang::Language::mode_bit`)
-        let mut tables_modes: HashSet<u32> = HashSet::new();
+        let mut tables_modes: HashSet<u64> = HashSet::new();
         // Create Address Tables on x86-64 and MIPS (x86-32: `address_tables`, in its task):
         // runs of 2+ code pointers in data are disassembled after
         // everything else, without making functions. (Making functions of lone pointers or of
@@ -197,7 +197,7 @@ impl Analysis {
             for o in (0..sec.data.len().saturating_sub(w - 1) + w).step_by(w) {
                 let word = sec.data.get(o..o + w);
                 // in the byte order of the language (a PowerPC image's words are big endian)
-                let t = word.and_then(|b| ptr_value(b, lang.big_endian));
+                let t = word.and_then(|b| ptr_value(b, lang.big_endian)).filter(|&t| img.in_reach(t));
                 let t = t.unwrap_or(0);
                 // a code address with the low bit set is the other instruction set's (ARM:
                 // Thumb), at the address without it
@@ -332,7 +332,7 @@ impl Analysis {
         let plt = img.section(".plt").filter(|s| s.exec && s.data.len() > 16);
         if let (Some(plt), Some(skip)) = (plt, lang.plt_code) {
             // ARM: the whole section (processPLTSection: no pointers skipped for EM_ARM)
-            let (mut a, end) = (plt.addr + skip, plt.addr + plt.data.len() as u32);
+            let (mut a, end) = (plt.addr + u64::from(skip), plt.addr + plt.data.len() as u64);
             while a < end {
                 queue.push(a);
                 an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
@@ -359,20 +359,20 @@ impl Analysis {
         // whole program too: Function Start Search After Code and After Data are queued from the
         // start, in this order, and the first call of each has all of memory
         if matches!(lang.start_search, StartSearch::Patterns(_)) {
-            let all: BTreeSet<u32> = exec().map(|s| s.addr).collect();
+            let all: BTreeSet<u64> = exec().map(|s| s.addr).collect();
             mgr.notify(Kind::Instruction, &all);
             mgr.notify(Kind::Data, &all);
         }
         // whether After Code and After Data had their first call
         let mut searched_after = (false, false);
         // with `exact`, only the given functions are made (CreateFunctionCmd)
-        let allowed: Option<HashSet<u32>> = exact.then(|| extra.iter().copied().collect());
+        let allowed: Option<HashSet<u64>> = exact.then(|| extra.iter().copied().collect());
         // the non-returning functions the bodies go by (FindNoReturnFunctionsAnalyzer's side);
         // discovery's disassembly goes by `an.noreturn`, the imports'
         let mut body_noreturn = an.noreturn.clone();
         // the instructions the no-return analyzer looked at, and INT3 (checkNonReturningIndicators)
         let mut noreturn_seen = HashSet::new();
-        let int3 = |a: u32| {
+        let int3 = |a: u64| {
             lang.trap_byte.is_some_and(|t| img.block_of(a).is_some_and(|s| s.data[(a - s.addr) as usize] == t))
         };
         let mut repair = repair::RepairCounts::default();
@@ -401,8 +401,8 @@ impl Analysis {
                 // lean: one descent over all of them; Java queues a DisassembleCommand an FDE,
                 // run in `.eh_frame`'s order after the analyzer. Upgrade: background commands
                 Task::EhFrames => {
-                    let code = frames.starts.iter().filter_map(|&a| u32::try_from(a).ok());
-                    let mut starts: Vec<u32> =
+                    let code = frames.starts.iter().copied();
+                    let mut starts: Vec<u64> =
                         code.filter(|&a| an.is_code(img, a) && img.elf_funcs.iter().all(|f| f.0 != a)).collect();
                     // `descend` takes the last first
                     starts.reverse();
@@ -447,7 +447,7 @@ impl Analysis {
                     if let Some(mode) = lang.mode_bit {
                         for &t in tables_queue.iter().filter(|t| tables_modes.contains(t)) {
                             if owner[(t - an.code_lo) as usize] == 0 {
-                                let _ = sl.set_context_at(t.into(), mode, 1);
+                                let _ = sl.set_context_at(t, mode, 1);
                             }
                         }
                     }
@@ -485,8 +485,8 @@ impl Analysis {
                         Task::StartSearchAfterCode => !std::mem::replace(&mut searched_after.0, true),
                         _ => !std::mem::replace(&mut searched_after.1, true),
                     };
-                    let addrs: Vec<u32> = match task {
-                        _ if first => exec().flat_map(|s| s.addr..s.addr + s.data.len() as u32).collect(),
+                    let addrs: Vec<u64> = match task {
+                        _ if first => exec().flat_map(|s| s.addr..s.addr + s.data.len() as u64).collect(),
                         Task::StartSearchAfterCode => set.iter().copied().collect(),
                         _ => Vec::new(),
                     };
@@ -556,11 +556,11 @@ impl Analysis {
                 // `disassemble`. Upgrade: background commands; `propagate` in the queue
                 Task::Reference => {
                     op_refs.dests.extend(an.table_slots.values());
-                    let log: Vec<u32> = set.iter().copied().collect();
+                    let log: Vec<u64> = set.iter().copied().collect();
                     // checkedTargets is the call's own
                     let targets =
                         an.operand_targets(img, sl, &mut p, &mut owner, &mut op_refs, &mut HashSet::new(), &log);
-                    let slots: BTreeSet<u32> =
+                    let slots: BTreeSet<u64> =
                         log.iter().filter_map(|a| an.insns.get(a)).flat_map(|i| i.refs.iter().copied()).collect();
                     // `descend` takes the last first: the code constants' targets in the order
                     // found, then the pointers'
@@ -570,9 +570,9 @@ impl Analysis {
                 }
                 Task::StartDelayed => {
                     // no function where a conditional reference comes in, or inside a function
-                    let cond: HashSet<u32> =
+                    let cond: HashSet<u64> =
                         an.insns.values().filter(|i| i.flow == Flow::CondJump).filter_map(|i| i.target).collect();
-                    let new: Vec<u32> = set
+                    let new: Vec<u64> = set
                         .iter()
                         .copied()
                         .filter(|a| an.insns.contains_key(a) && !an.body_owner.contains_key(a) && !cond.contains(a))
@@ -582,7 +582,7 @@ impl Analysis {
                 // x86win_patterns.xml. Function Start Search: one search of the executable
                 // blocks, as the program is before any of its matches is disassembled
                 Task::StartSearch => {
-                    let all = exec().flat_map(|s| s.addr..s.addr + s.data.len() as u32);
+                    let all = exec().flat_map(|s| s.addr..s.addr + s.data.len() as u64);
                     let hits = an.start_hits_x86(img, &owner, all, &HashSet::new());
                     an.start_apply(img, sl, &mut p, &mut owner, &mut queue, hits, true);
                     mgr.notify(Kind::OneTime, &an.possible_starts);
@@ -616,7 +616,7 @@ impl Analysis {
             if !matches!(task, Task::Purge) {
                 let known = std::mem::replace(&mut an.noreturn, std::mem::take(&mut body_noreturn));
                 let mut defined = BTreeSet::new();
-                let new: Vec<u32> = an.funcs.iter().copied().filter(|f| !an.bodies.contains_key(f)).collect();
+                let new: Vec<u64> = an.funcs.iter().copied().filter(|f| !an.bodies.contains_key(f)).collect();
                 for f in new {
                     if an.create_function(f, allowed.as_ref(), &mut Vec::new(), &mut defined)
                         && !pattern_sets.is_empty()
@@ -644,7 +644,7 @@ impl Analysis {
                         break;
                     }
                     noreturn_seen.retain(|a| !again.contains(a));
-                    let new: Vec<u32> =
+                    let new: Vec<u64> =
                         an.funcs.difference(&before).copied().filter(|f| !an.bodies.contains_key(f)).collect();
                     for f in new {
                         an.create_function(f, allowed.as_ref(), &mut Vec::new(), cx.changed);
@@ -659,7 +659,7 @@ impl Analysis {
                 let mut added = BTreeSet::new();
                 for (o, (&b, t)) in owner.iter().zip(told.iter_mut()).enumerate() {
                     if b == 1 && !*t {
-                        added.insert(an.code_lo + o as u32);
+                        added.insert(an.code_lo + o as u64);
                     }
                     *t = b == 1;
                 }
@@ -748,8 +748,8 @@ impl Analysis {
         }
         if lang.delay_slot {
             // a branch and its delay slot are one unit (`decode_ops`): a flow into the slot is lost
-            let inside = |t: &u32| an.insns.range(..t).next_back().is_some_and(|(&a, i)| a + i.len as u32 > *t);
-            let into: BTreeSet<u32> = an.insns.values().filter_map(|i| i.target).filter(inside).collect();
+            let inside = |t: &u64| an.insns.range(..t).next_back().is_some_and(|(&a, i)| a + i.len as u64 > *t);
+            let into: BTreeSet<u64> = an.insns.values().filter_map(|i| i.target).filter(inside).collect();
             if !into.is_empty() {
                 an.warnings.push(format!(
                     "not modelled: {} flow targets lie in the delay slot of a branch (Java has the slot instruction on its own), first at 0x{:x}",
@@ -767,7 +767,7 @@ impl Analysis {
         }
         an.body_owner = HashMap::new();
         // a thunk's purge is its thunked function's (FunctionDB.getStackPurgeSize)
-        let thunked: Vec<(u32, u32)> = an.thunk_of.keys().map(|&f| (f, an.thunked_end(f))).collect();
+        let thunked: Vec<(u64, u64)> = an.thunk_of.keys().map(|&f| (f, an.thunked_end(f))).collect();
         let long = thunked.iter().filter(|(_, t)| an.thunk_of.contains_key(t)).count();
         if long > 0 {
             an.warnings.push(format!("{long} thunk chains are longer than 16 thunks; their purge is cut short"));

@@ -26,7 +26,7 @@ impl Analysis {
         sl: &Sleigh,
         p: &mut crate::sleigh::Parse,
         owner: &[u8],
-        entry: u32,
+        entry: u64,
         max: u32,
     ) -> Option<u32> {
         // PseudoDisassemblerContext: the context the trial stores by address is its own (ARM)
@@ -34,12 +34,12 @@ impl Analysis {
         if img.read_u32(entry) == Some(0) && img.read_u32(entry + 4) == Some(0) {
             return None;
         }
-        let mut body: BTreeMap<u32, u8> = BTreeMap::new();
-        let inside = |body: &BTreeMap<u32, u8>, t: u32| {
-            body.range(..=t).next_back().is_some_and(|(&s, &l)| t < s + u32::from(l))
+        let mut body: BTreeMap<u64, u8> = BTreeMap::new();
+        let inside = |body: &BTreeMap<u64, u8>, t: u64| {
+            body.range(..=t).next_back().is_some_and(|(&s, &l)| t < s + u64::from(l))
         };
         // getNextTarget: the first untried target outside the body
-        let next_untried = |body: &BTreeMap<u32, u8>, untried: &mut Vec<u32>| {
+        let next_untried = |body: &BTreeMap<u64, u8>, untried: &mut Vec<u64>| {
             while !untried.is_empty() {
                 let t = untried.remove(0);
                 if !inside(body, t) {
@@ -54,11 +54,11 @@ impl Analysis {
         let mut target = Some(entry);
         for _ in 0..max {
             let Some(a) = target else { break };
-            if !self.is_code(img, a) || !a.is_multiple_of(img.lang.insn_align) {
+            if !self.is_code(img, a) || !a.is_multiple_of(img.lang.insn_align.into()) {
                 return None;
             }
             let i = self.decode(img, sl, p, a, &mut fold)?;
-            let next = a + u32::from(i.len);
+            let next = a + u64::from(i.len);
             if a == run_end {
                 run_end = next;
                 count += 1;
@@ -104,7 +104,7 @@ impl Analysis {
             return None;
         }
         // checkPseudoBody: no defined data in the body
-        let data = |(&s, &l): (&u32, &u8)| {
+        let data = |(&s, &l): (&u64, &u8)| {
             let o = (s - self.code_lo) as usize;
             owner.get(o..o + l as usize).is_none_or(|b| b.iter().any(|&b| b >= 3))
         };
@@ -131,8 +131,8 @@ impl Analysis {
         sl: &Sleigh,
         p: &mut crate::sleigh::Parse,
         owner: &[u8],
-        dests: &BTreeSet<u32>,
-        entry: u32,
+        dests: &BTreeSet<u64>,
+        entry: u64,
         existing: bool,
         must_terminate: bool,
     ) -> bool {
@@ -179,7 +179,7 @@ impl Analysis {
                     return false;
                 }
                 body.insert(a, i.len);
-                let next = a + i.len as u32;
+                let next = a + i.len as u64;
                 match (i.flow, i.target) {
                     (Flow::Return, _) | (Flow::JumpInd, _) => terminated = true,
                     (Flow::Call, Some(t)) => {
@@ -202,7 +202,7 @@ impl Analysis {
                 a = next;
             }
         }
-        let start_of = |t: u32| body.range(..=t).next_back().map(|(&s, &l)| (s, t < s + l as u32));
+        let start_of = |t: u64| body.range(..=t).next_back().map(|(&s, &l)| (s, t < s + l as u64));
         if targets.iter().any(|&t| matches!(start_of(t), Some((s, true)) if s != t)) {
             return false; // a jump into the middle of an instruction of the body
         }
@@ -210,17 +210,17 @@ impl Analysis {
             return false;
         }
         // checkPseudoBody
-        if body.iter().any(|(&s, &l)| dests.range(s + 1..s + l as u32).next().is_some()) {
+        if body.iter().any(|(&s, &l)| dests.range(s + 1..s + l as u64).next().is_some()) {
             return false; // an offcut reference
         }
         existing
             || (called || body.len() > 1)
-                && !body.iter().any(|(&s, &l)| dests.range(s..s + l as u32).any(|&t| t != entry))
+                && !body.iter().any(|(&s, &l)| dests.range(s..s + l as u64).any(|&t| t != entry))
     }
 
     /// PseudoInstruction.getRepeatedByte (PseudoInstruction.java:154): the byte of an instruction
     /// whose bytes are all the same.
-    fn repeated_byte(img: &Image, a: u32, len: u8) -> Option<u8> {
+    fn repeated_byte(img: &Image, a: u64, len: u8) -> Option<u8> {
         let s = img.block_of(a)?;
         let o = (a - s.addr) as usize;
         let bytes = s.data.get(o..o + len as usize)?;

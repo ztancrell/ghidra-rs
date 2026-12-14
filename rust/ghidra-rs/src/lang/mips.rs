@@ -177,14 +177,14 @@ impl ElfMachine for MipsElf {
         if s.kind != elf::STT_FUNC || s.value & 1 == 0 || s.name.trim().is_empty() {
             return Ok(Some(s.value));
         }
-        img.context_marks.push((moved(s.value & !1)?, "ISA_MODE", 1));
+        img.context_marks.push((moved(s.value & !1)?.into(), "ISA_MODE", 1));
         Ok(Some(s.value & !1))
     }
 
     /// MIPS_ElfExtension.creatingFunction: an entry with the low bit set, the same.
     fn creating_function(&self, img: &mut Image, a: u32) -> u32 {
         if a & 1 != 0 {
-            img.context_marks.push((a & !1, "ISA_MODE", 1));
+            img.context_marks.push(((a & !1).into(), "ISA_MODE", 1));
         }
         a & !1
     }
@@ -214,7 +214,8 @@ impl ElfMachine for MipsElf {
             let got = cx.moved(got)?;
             let globals = || syms.iter().enumerate().skip(first as usize).map(|(i, s)| (local + i as u64 - first, s));
             let img = &mut *cx.img;
-            let externals: HashMap<String, u32> = img.externals.iter().map(|x| (x.name.clone(), x.addr)).collect();
+            let externals: HashMap<String, u32> =
+                img.externals.iter().filter_map(|x| Some((x.name.clone(), u32::try_from(x.addr).ok()?))).collect();
             // updateNonRelocatebleGotEntries, which Java runs as it reads each dynamic symbol: an
             // entry that is 0 gets the address of its symbol, as the file would have it (of an
             // undefined symbol, its entry in the EXTERNAL block)
@@ -242,15 +243,15 @@ impl ElfMachine for MipsElf {
                 if externals.get(&s.name) == Some(&to) {
                     // the entry of an undefined symbol in the EXTERNAL block: an import, as a
                     // GLOB_DAT slot of another machine (`RelocCx::bind`)
-                    img.imports.insert(at, import);
-                    img.got_external.insert(at, to);
-                } else if s.kind == elf::STT_FUNC && img.block_of(to).is_some_and(|b| b.exec) {
+                    img.imports.insert(at.into(), import);
+                    img.got_external.insert(at.into(), to.into());
+                } else if s.kind == elf::STT_FUNC && img.block_of(to.into()).is_some_and(|b| b.exec) {
                     // createExternalFunctionLinkage at the lazy binding stub of an undefined
                     // function (`.MIPS.stubs`), which the entry names: a function there, which
                     // `stub_thunks` makes a thunk of the import the entry is
-                    img.imports.insert(at, import);
-                    if img.elf_funcs.iter().all(|f| f.0 != to) {
-                        img.elf_funcs.push((to, s.name.clone()));
+                    img.imports.insert(at.into(), import);
+                    if img.elf_funcs.iter().all(|f| f.0 != to.into()) {
+                        img.elf_funcs.push((to.into(), s.name.clone()));
                     }
                 }
             }
@@ -271,13 +272,15 @@ impl ElfMachine for MipsElf {
         // the value is an address of the image (isValidPointer): `Image::elf_pointers`
         // lean: as `Ppc32Elf::process_got_plt` has it, per machine. Upgrade: in the loader
         let img = &mut *cx.img;
-        let in_image =
-            |v: u32| img.block_of(v).is_some() || img.external_block.is_some_and(|(lo, hi)| (lo..=hi).contains(&v));
+        let in_image = |v: u32| {
+            img.block_of(v.into()).is_some()
+                || img.external_block.is_some_and(|(lo, hi)| (lo..=hi).contains(&u64::from(v)))
+        };
         let mut pointers = Vec::new();
         for s in img.sections.iter().filter(|s| s.name.starts_with(".got") && s.zero_tail == 0) {
             for (i, w) in s.data.chunks_exact(word).enumerate() {
                 if let Some(v) = u32::try_from(number(w, img.lang.big_endian)).ok().filter(|&v| in_image(v)) {
-                    pointers.push((s.addr + (i * word) as u32, v));
+                    pointers.push((s.addr + (i * word) as u64, v.into()));
                 }
             }
         }
@@ -290,8 +293,8 @@ impl ElfMachine for MipsElf {
 /// function at a lazy binding stub is a thunk of the external function whose GOT entry names
 /// the stub. The loader made the functions and the imports (`MipsElf::process_got_plt`: an
 /// import entry that does not hold an address of the EXTERNAL block); no function is made here.
-fn stub_thunks(an: &mut Analysis, img: &Image) -> Result<BTreeSet<u32>, String> {
-    let stub = |p: &&(u32, u32)| img.imports.contains_key(&p.0) && !img.got_external.contains_key(&p.0);
+fn stub_thunks(an: &mut Analysis, img: &Image) -> Result<BTreeSet<u64>, String> {
+    let stub = |p: &&(u64, u64)| img.imports.contains_key(&p.0) && !img.got_external.contains_key(&p.0);
     an.ext_thunks.extend(img.elf_pointers.iter().filter(stub).map(|&(slot, stub)| (stub, slot)));
     Ok(BTreeSet::new())
 }
@@ -356,7 +359,7 @@ fn gp_symbols(cx: &mut RelocCx) -> Result<(), String> {
         while let Some(&[kind, size]) = s.data.get(o + data..o + data + 2).filter(|h| h[0] != 0 && h[1] >= 8) {
             o += data + 8;
             if kind == ODK_REGINFO && info.is_none() {
-                info = Some(s.addr + o as u32);
+                info = Some(s.addr + o as u64);
             }
             data = usize::from(size) - 8;
             data += data % 8;
@@ -364,12 +367,18 @@ fn gp_symbols(cx: &mut RelocCx) -> Result<(), String> {
     }
     let info = info.or(img.section(".reginfo").map(|s| s.addr));
     // Elf32_RegInfo: ri_gprmask, ri_cprmask[4], ri_gp_value; Elf64_RegInfo has ri_pad after the first
-    let gp0 = info.and_then(|at| if wide { get(img, at + 24, 8) } else { get(img, at + 20, 4) });
+    let gp0 = info.and_then(|at| {
+        if wide {
+            get(img, u32::try_from(at + 24).ok()?, 8)
+        } else {
+            get(img, u32::try_from(at + 20).ok()?, 4)
+        }
+    });
     let labels = [(gp0.and_then(|v| u32::try_from(v).ok()), "_mips_gp0_value"), (gp, "_mips_gp_value")];
     for (at, name) in labels {
         if let Some(at) = at {
-            img.elf_named.insert(at);
-            img.elf_symbols.push((at, name.to_string()));
+            img.elf_named.insert(at.into());
+            img.elf_symbols.push((at.into(), name.to_string()));
         }
     }
     Ok(())
@@ -419,18 +428,22 @@ fn number(b: &[u8], big: bool) -> u64 {
 /// The `n` bytes at `at` as a number, in the byte order of the image; None where no section
 /// holds them all.
 fn get(img: &Image, at: u32, n: usize) -> Option<u64> {
-    let s = img.block_of(at)?;
-    let o = (at - s.addr) as usize;
+    let s = img.block_of(at.into())?;
+    let o = (u64::from(at) - s.addr) as usize;
     Some(number(s.data.get(o..o + n)?, img.lang.big_endian))
 }
 
 /// Write the low `n` bytes of `v` at `at`; false where no section holds them all.
 fn put(img: &mut Image, at: u32, n: usize, v: u64) -> bool {
     let big = img.lang.big_endian;
-    let Some(s) = img.sections.iter_mut().find(|s| at >= s.addr && (at - s.addr) as usize + n <= s.data.len()) else {
+    let Some(s) = img
+        .sections
+        .iter_mut()
+        .find(|s| u64::from(at) >= s.addr && (u64::from(at) - s.addr) as usize + n <= s.data.len())
+    else {
         return false;
     };
-    let o = (at - s.addr) as usize;
+    let o = (u64::from(at) - s.addr) as usize;
     match big {
         true => s.data[o..o + n].copy_from_slice(&v.to_be_bytes()[8 - n..]),
         false => s.data[o..o + n].copy_from_slice(&v.to_le_bytes()[..n]),
