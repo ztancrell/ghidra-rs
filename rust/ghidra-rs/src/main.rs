@@ -26,7 +26,7 @@ const USAGE: &str = "usage: ghidra-rs disasm <binary|psp-prx> [--func <symbol>|-
                      abi-candidates <out.csv> <out.txt> [<verified-c-dir>]   (needs --facts)
        ghidra-rs prx-elf <psp-prx> <out.elf>        (the PRX as `analyze` loads it, relocated, as a plain ELF: the input of tools/mips-ref.sh)
        ghidra-rs prx-xml <psp-prx> <out.xml>        (the same image as a `<binaryimage>` file, which `decomp_dbg` and `ghidra-rs decompile` load: the input of tools/mips-decomp.sh)
-       ghidra-rs elf-xml <aarch64-elf> <out.xml>    (an AArch64 ELF as `analyze` loads it, as a `<binaryimage>` file: the input of tools/aarch64-decomp.sh)
+       ghidra-rs elf-xml <elf> <out.xml>            (an ELF as `analyze` loads it, relocated, as a `<binaryimage>` file of its language: AArch64, ARM or PowerPC; the input of tools/aarch64-decomp.sh, arm-decomp.sh and ppc-decomp.sh)
        ghidra-rs gdt-protos <archive.gdt> <out>     (the prototype file of tools/ghidra-protos.sh, from the archive)
        ghidra-rs dwarf <elf> <out>                  (the DWARF import's data types and signatures, as tools/ghidra/DumpDwarf.java)
        ghidra-rs decompile -i <script> [--store <file> [--new-store]]
@@ -59,11 +59,9 @@ fn run() -> Result<(), String> {
     if args.len() == 3 && args[0] == "elf-xml" {
         let data = std::fs::read(&args[1]).map_err(|e| format!("{}: {e}", args[1]))?;
         let image = ghidra_rs::analysis::Image::from_elf(&data).map_err(|e| format!("{}: {e}", args[1]))?;
-        if image.lang.id != ghidra_rs::lang::aarch64::AARCH64.id {
-            return Err(format!("{}: elf-xml takes an AArch64 ELF, not a file of {}", args[1], image.lang.id));
-        }
-        return std::fs::write(&args[2], image_xml(&image, ghidra_rs::console::AARCH64_ARCH))
-            .map_err(|e| format!("{}: {e}", args[2]));
+        let arch = ghidra_rs::console::binaryimage_arch(image.lang)
+            .ok_or(format!("{}: the console reads no <binaryimage> of {}", args[1], image.lang.id))?;
+        return std::fs::write(&args[2], image_xml(&image, arch)).map_err(|e| format!("{}: {e}", args[2]));
     }
     if args.len() == 3 && args[0] == "prx-elf" {
         let data = std::fs::read(&args[1]).map_err(|e| format!("{}: {e}", args[1]))?;
@@ -295,12 +293,12 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
-/// `prx-xml` and `elf-xml`: a PSP PRX as `Image::from_prx` loads it, or an AArch64 ELF as
-/// `Image::from_elf` does (relocated, a PIE at 0x100000), as the `<binaryimage>` file of Ghidra's
-/// console decompiler (`LoadImageXml`) with this `arch`: one `<bytechunk>` per section, `readonly`
-/// as the section is, without the bytes a `SHT_NOBITS` section has no file bytes for (unmapped on
-/// both engines). The system's libbfd reads neither file, so this is how the reference gets the
-/// relocated image.
+/// `prx-xml` and `elf-xml`: a PSP PRX as `Image::from_prx` loads it, or an ELF as
+/// `Image::from_elf` does (relocated; an AArch64 PIE at 0x100000), as the `<binaryimage>` file of
+/// Ghidra's console decompiler (`LoadImageXml`) with this `arch` (`console::binaryimage_arch`):
+/// one `<bytechunk>` per section, `readonly` as the section is, without the bytes a `SHT_NOBITS`
+/// section has no file bytes for (unmapped on both engines). The system's libbfd reads no MIPS or
+/// AArch64 ELF, so this is how the reference gets the relocated image.
 fn image_xml(image: &ghidra_rs::analysis::Image, arch: &str) -> String {
     use std::fmt::Write;
     let mut out = format!("<binaryimage arch=\"{arch}\">\n");
@@ -690,6 +688,12 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
     } else {
         <&ghidra_rs::lang::Language>::default()
     };
+    // `--decomp-prelude` takes a language the decompiler takes. An ELF of a language with a mode
+    // bit (ARM) gets the short prelude of its `<binaryimage>` file (`console::image_prelude`),
+    // without the facts; any other the prelude `console::prelude` writes
+    // lean: two prelude writers, each as its port measured it. Upgrade: one writer
+    let image_prelude =
+        !is_prx && !lang.facts && lang.mode_bit.is_some() && ghidra_rs::console::binaryimage_arch(lang).is_some();
     let no_prelude = prelude.is_some() && !lang.decompiler;
     if !lang.facts && (abi.is_some() || store.is_some() || facts.is_some() || no_prelude) {
         let prelude = if lang.decompiler { "" } else { " and --decomp-prelude" };
@@ -839,7 +843,11 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
             println!("exported {n} functions");
         }
         if let Some(p) = prelude {
-            std::fs::write(&p, ghidra_rs::console::prelude(&img, &an, &fid)).map_err(|e| format!("{p}: {e}"))?;
+            let text = match image_prelude {
+                true => ghidra_rs::console::image_prelude(&img, &an, &sl),
+                false => ghidra_rs::console::prelude(&img, &an, &fid),
+            };
+            std::fs::write(&p, text).map_err(|e| format!("{p}: {e}"))?;
             println!("wrote decompiler prelude {p}");
         }
         if let Some(p) = facts {

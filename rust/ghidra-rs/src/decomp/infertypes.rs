@@ -1050,6 +1050,11 @@ fn global_target(fd: &mut Funcdata, arch: &Arch, addr: u64) -> Result<Option<Tar
     if let Some(e) = query_global(arch, addr, 1) {
         return Ok(Some(Target { addr: e.addr, ty: e.symbol_type(fd, arch), locked: true, chars: false }));
     }
+    // a `<default_symbols>` symbol of the processor spec: an unknown data-type, not locked
+    if let Some(s) = arch.default_symbol(arch.spec.stack_container, addr) {
+        let (at, ty) = (s.addr, fd.types.base(s.size, Meta::Unknown));
+        return Ok(Some(Target { addr: at, ty, locked: false, chars: false }));
+    }
     let Some(facts) = &arch.facts else { return Ok(None) };
     let Some(d) = facts.data_symbol(&mut fd.types, addr)? else { return Ok(None) };
     let base = fd.types.strip_typedefs(d.ty);

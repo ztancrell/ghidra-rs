@@ -59,6 +59,8 @@ struct Flow<'a> {
     tablelist: Vec<OpId>,
     /// calls to replace by their call fixup (`FlowInfo::injectlist`)
     injectlist: Vec<CallId>,
+    /// CALLOTHERs of injected user ops to replace by their p-code (`FlowInfo::injectlist` too)
+    userop_injects: Vec<OpId>,
     insn_count: u32,
     baddata_count: u32,
     /// `reinterpreted_present`: the overlap warning is in the header
@@ -76,6 +78,7 @@ pub(crate) fn follow_flow(fd: &mut Funcdata, arch: &Arch) -> Result<()> {
         addrlist: Vec::new(),
         tablelist: Vec::new(),
         injectlist: Vec::new(),
+        userop_injects: Vec::new(),
         insn_count: 0,
         baddata_count: 0,
         reinterpreted_present: false,
@@ -239,10 +242,18 @@ impl Flow<'_> {
     /// Port of `FlowInfo::injectPcode` for call fixups (`injectSubFunction`, `deleteCallSpec`):
     /// each queued call is replaced by its fixup's p-code.
     fn inject_pcode(&mut self) -> Result<()> {
+        // lean: the user ops first, where the C++ has one list in the order flow met them.
+        // Upgrade: one list
+        for op in std::mem::take(&mut self.userop_injects) {
+            self.inject_user_op(op)?;
+        }
         for call in std::mem::take(&mut self.injectlist) {
             let Some(inject) = self.fd.call(call).proto.inject else { continue };
             let arch = self.arch;
             let payload = arch.spec.injects.payload(inject);
+            if let Some(e) = &payload.unsupported {
+                return err(format!("callfixup {}: {e}", payload.name));
+            }
             self.do_injection(&payload.ops, call)?;
             // the injected call's callee is always known: its prototype holds the fixup
             let callee =
@@ -277,6 +288,47 @@ impl Flow<'_> {
             }
         }
         // PcodeOpBank::moveSequenceDead, then the call leaves the list (opDestroyRaw)
+        let run = self.fd.dead.split_off(first);
+        self.fd.dead.splice(pos..=pos, run);
+        self.update_target(op, firstop);
+        self.fd.op_destroy_raw(op);
+        Ok(())
+    }
+
+    /// Port of `FlowInfo::injectUserOp` and `doInjection` for a CALLOTHER of an injected user
+    /// op: as `do_injection`, with the COPYs of a payload that declares them incidental marked
+    /// (`PcodeOpBank::markIncidentalCopy`).
+    fn inject_user_op(&mut self, op: OpId) -> Result<()> {
+        let index = self.fd.vn(self.fd.input(op, 0)?).offset;
+        let arch = self.arch;
+        let Some(id) = arch.spec.injects.callother_id(index) else { return Ok(()) };
+        let payload = arch.spec.injects.payload(id);
+        let first = self.fd.dead.len();
+        self.fd.emit_pcode(self.fd.op(op).seq.addr, &payload.ops)?;
+        let Some(&firstop) = self.fd.dead.get(first) else {
+            return err("Empty injection");
+        };
+        let mut startbasic = self.fd.op(op).flags.has(OpFlags::START_BASIC);
+        self.xref_control_flow(first, &mut startbasic)?;
+        let pos = self
+            .fd
+            .dead
+            .iter()
+            .position(|&o| o == op)
+            .ok_or_else(|| LowlevelError("injected user op is not in the dead list".into()))?;
+        if startbasic {
+            if let Some(&next) = self.fd.dead.get(pos + 1) {
+                self.mark(next, OpFlags::START_BASIC);
+            }
+        }
+        if payload.incidental_copy {
+            for i in first..self.fd.dead.len() {
+                let o = self.fd.dead[i];
+                if self.opc(o) == Opcode::Copy {
+                    self.mark(o, OpFlags::INCIDENTAL_COPY);
+                }
+            }
+        }
         let run = self.fd.dead.split_off(first);
         self.fd.dead.splice(pos..=pos, run);
         self.update_target(op, firstop);
@@ -475,6 +527,13 @@ impl Flow<'_> {
                 *startbasic = false;
             }
             let opc = self.opc(op);
+            // a CALLOTHER of an injected user op (`<callotherfixup>`) is queued for `injectUserOp`
+            if opc == Opcode::Callother {
+                let index = self.fd.vn(self.fd.input(op, 0)?).offset;
+                if self.arch.spec.injects.callother_id(index).is_some() {
+                    self.userop_injects.push(op);
+                }
+            }
             match opc {
                 Opcode::Branch | Opcode::Cbranch => {
                     let dest = self.fd.vn(self.fd.input(op, 0)?);
@@ -756,6 +815,7 @@ impl Flow<'_> {
             addrlist: Vec::new(),
             tablelist: Vec::new(),
             injectlist: Vec::new(),
+            userop_injects: Vec::new(),
             insn_count: 0,
             baddata_count: 0,
             // the copy constructor copies `flags`

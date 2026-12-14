@@ -961,7 +961,26 @@ impl Facts {
 /// joins the function's global scope (the cache of `ScopeGhidra`), unless one holds the address
 /// already. Nothing without facts or outside ram.
 pub(crate) fn query_symbol(fd: &mut Funcdata, arch: &Arch, space: Space, addr: u64) -> Result<()> {
-    let Some(facts) = &arch.facts else { return Ok(()) };
+    let Some(facts) = &arch.facts else {
+        // without facts the global scope still has the `<default_symbols>` of the processor
+        // spec (`SleighArchitecture::buildSymbols`: `Scope::addSymbol`, no lock on the symbol)
+        let Space::Sleigh(sp) = space else { return Ok(()) };
+        let Some(s) = arch.default_symbol(sp, addr) else { return Ok(()) };
+        if fd.symtab.find_container(GLOBAL, space, addr, 1, None)?.is_some() {
+            return Ok(());
+        }
+        let ty = fd.types.base(s.size, super::types::Meta::Unknown);
+        let entry = SymbolEntry {
+            space,
+            offset: s.addr,
+            size: s.size,
+            uselimit: UseLimit::default(),
+            conflict: false,
+            piece: None,
+        };
+        fd.symtab.add_symbol(GLOBAL, &s.name, Some(ty), None, Some(entry))?;
+        return Ok(());
+    };
     if space != Space::Sleigh(arch.spec.stack_container)
         || fd.symtab.find_container(GLOBAL, space, addr, 1, None)?.is_some()
     {
