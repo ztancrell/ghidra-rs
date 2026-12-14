@@ -730,6 +730,13 @@ impl Sleigh {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Ghidra/Processors/AARCH64/data/languages/AARCH64.sla")
     }
 
+    /// Default location of `ppc_32_be.sla` (32-bit PowerPC big endian, the language
+    /// PowerPC:BE:32:default of `ppc.ldefs`; built by `rust/build-sla.sh`). Its processor spec is
+    /// `ppc_32.pspec` next to it: load it with `load_with_pspec`.
+    pub fn ppc32be_sla_path() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Ghidra/Processors/PowerPC/data/languages/ppc_32_be.sla")
+    }
+
     /// ghidra-rs reads no `.ldefs`, whose `<truncate_space>` shortens a space's addresses
     /// (`SleighArchitecture::modifySpaces`) and puts `RulePtrFlow` to work. So a `.sla` that a
     /// language of an `.ldefs` next to it uses with a `<truncate_space>` is refused.
