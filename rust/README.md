@@ -91,6 +91,12 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
   `stp`; ARM and Thumb instructions with a `blx` mode switch and an IT block.
 - `tools/arm-ref.sh`: the ARM step 1 check: Java's auto-analysis of an ARM ELF against
   `analyze --purges` ("ARM, step 1").
+- `tools/elf-import.sh`: the import check of an ELF: the program Java makes of it at the import
+  (`tools/ghidra/DumpElfImage.java`) against the image of `Image::from_elf`
+  (`ghidra-rs/examples/elf_image.rs`), by memory blocks, EXTERNAL entries, functions, symbols
+  and bytes (`../docs/ports/ppc64.md`).
+- `ghidra-rs/tests/ppc64.rs`: the 64-bit PowerPC ELF machine on two hand-made files (ELFv2 and
+  ELFv1), and the first instruction of each sample.
 - `ghidra-rs/src/abi.rs`: port of CheckAbiCallers.java: per-byte register liveness walks
   over p-code register reads and writes.
 - `ghidra-rs/tests/analysis.rs`: function discovery and both CSV writers on a fixed 32-bit blob;
@@ -121,8 +127,9 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
 - `ghidra-rs/tests/abi.rs`: register reads and writes (sub-registers as base-register bytes)
   of a few fixed instructions.
 - `build-sla.sh`: builds Ghidra's SLEIGH compiler and compiles `x86-64.sla`, `x86.sla`,
-  MIPS's `mips32le.sla`, `AARCH64.sla`, ARM's `ARM8_le.sla`, PowerPC's `ppc_32_be.sla` and the
-  PSP's `allegrex.sla`.
+  MIPS's `mips32le.sla`, `AARCH64.sla`, ARM's `ARM8_le.sla`, PowerPC's `ppc_32_be.sla`,
+  `ppc_64_isa_altivec_le.sla`, `ppc_64_isa_altivec_be.sla`, `ppc_64_le.sla` and `ppc_64_be.sla`,
+  and the PSP's `allegrex.sla`.
 - `processors/Allegrex/`: the Allegrex (PSP) SLEIGH spec of ghidra-allegrex, copied unmodified
   (`data/languages`), with its `LICENSE` (Apache 2.0) and a `NOTICE` naming the source commit
   ("Allegrex (MIPS-2)").

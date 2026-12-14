@@ -69,6 +69,8 @@ pub struct Image {
     /// ELF: what the image base was moved by (ElfHeader.findImageBase: 0x100000 for a PIE linked
     /// at 0); bfd loads the file where it is linked, so the prelude moves it (`adjust vma`)
     pub elf_adjust: u32,
+    /// ELF: `e_flags` of the file header, for the rules of its machine (PowerPC64: the ABI version)
+    pub elf_flags: u32,
     /// ELF: Java's EXTERNAL block, first and last address (ElfProgramBuilder.createExternalBlock,
     /// ElfProgramBuilder.java:1546-1568: uninitialized, writable). Not a section here: only the
     /// facts writer reads it, the analysis and the decompiler see no block there
