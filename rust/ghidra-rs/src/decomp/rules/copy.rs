@@ -162,14 +162,18 @@ pub(super) fn build_subpiece(fd: &mut Funcdata, base: VarnodeId, outsize: u32, s
                     skip -= size;
                 } else {
                     if skip + outsize <= size {
-                        small = Some((Space::Sleigh(sp), off + u64::from(skip)));
+                        let piece = Space::Sleigh(sp);
+                        let at = if fd.be(piece) { size - (outsize + skip) } else { skip };
+                        small = Some((piece, off + u64::from(at)));
                     }
                     break;
                 }
             }
         }
     } else {
-        small = Some((b.space, b.offset + u64::from(shift)));
+        // the bytes kept are counted from the least significant end (ruleaction.cc:797-812)
+        let at = if fd.be(b.space) { b.size - (shift + outsize) } else { shift };
+        small = Some((b.space, b.offset + u64::from(at)));
     }
     let new_op = fd.new_op(Subpiece, newaddr);
     let outvn = match small {
@@ -218,7 +222,8 @@ pub(super) fn pullsub_indirect(fd: &mut Funcdata, op: OpId, _: &Arch) -> Result<
     if v.space == Space::Join {
         return err("RulePullsubIndirect on a join varnode: Address::renormalize not ported yet");
     }
-    let (space, small_off) = (v.space, v.offset + min as u64);
+    let at = if fd.be(v.space) { v.size as i32 - max - 1 } else { min };
+    let (space, small_off) = (v.space, v.offset + at as u64);
     let small2 = if fd.op(indir).flags.has(OpFlags::INDIRECT_CREATION) {
         // isIndirectZero
         let possibleout = !(fd.vn(base).is_constant() && fd.vn(base).has(VnFlags::INDIRECT_CREATION));
@@ -282,7 +287,8 @@ pub(super) fn pullsub_multi(fd: &mut Funcdata, op: OpId, _: &Arch) -> Result<i32
     if v.space == Space::Join {
         return err("RulePullsubMulti on a join varnode: Address::renormalize not ported yet");
     }
-    let (space, small_off) = (v.space, v.offset + min as u64);
+    let at = if fd.be(v.space) { v.size as i32 - max - 1 } else { min };
+    let (space, small_off) = (v.space, v.offset + at as u64);
     let mut params = Vec::new();
     for in_vn in fd.op(mult).ins.clone() {
         let sub = match find_subpiece(fd, in_vn, new_size as u32, min as u64) {

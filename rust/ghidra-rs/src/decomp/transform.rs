@@ -5,8 +5,8 @@
 //!
 //! The placeholders live in arenas with typed ids. A split varnode's lanes are consecutive in
 //! the variable arena, so `lanes + i` is the C++ pointer arithmetic over a split array. The
-//! varnode marks of the trace are a set in the trace, not varnode flags. Little-endian only
-//! (`Arch::new` rejects a big-endian processor): the big-endian address arithmetic is left out.
+//! varnode marks of the trace are a set in the trace, not varnode flags. The address of a piece
+//! follows the byte order of its space (`TransformVar::createReplacement`).
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -476,7 +476,9 @@ impl TransformManager {
                 if o.space == Space::Join {
                     return err("lane divide: a piece of a join varnode is not ported");
                 }
-                let (space, off) = (o.space, o.offset + u64::from(lsb));
+                // TransformVar::createReplacement: `lsb` bytes from the least significant end
+                let at = if fd.be(o.space) { o.size - lsb - v.byte_size } else { lsb };
+                let (space, off) = (o.space, o.offset + u64::from(at));
                 let repl = match def {
                     None => fd.new_varnode(v.byte_size, space, off),
                     Some(op) => fd.new_varnode_out(v.byte_size, space, off, op),

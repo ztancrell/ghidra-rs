@@ -175,13 +175,23 @@ pub struct Funcdata {
     pub(crate) deindirect: BTreeMap<u64, u64>,
     /// `restart_pending`: an action asked the `universal` group to decompile again from scratch
     pub(crate) restart_pending: bool,
+    /// the byte order of the language: big endian in every space but the constant one
+    /// (`Arch::big_endian`). Set with `uniq`, when the function's flow is followed
+    pub(crate) big_endian: bool,
 }
 
 impl Funcdata {
+    /// `AddrSpace::isBigEndian` of `space`, for the code that has no `Arch` at hand
+    /// ([`Arch::big_endian`]).
+    pub(crate) fn be(&self, space: Space) -> bool {
+        self.big_endian && space != CONST_SPACE
+    }
+
     /// A function starting at `entry`, before any analysis.
     pub fn new(entry: u64) -> Funcdata {
         Funcdata {
             entry,
+            big_endian: false,
             ops: Vec::new(),
             vns: Vec::new(),
             loc: BTreeSet::new(),
@@ -1009,6 +1019,7 @@ impl Funcdata {
         self.ram = Some(arch.spec.stack_container);
         self.global = arch.spec.global.clone();
         self.uniq = Some(arch.sleigh.uniq_space());
+        self.big_endian = arch.sleigh.big_endian;
         self.incidental = arch.incidental.clone();
         self.laned = arch.laned.clone();
         let models = &arch.spec.models;
@@ -1249,7 +1260,7 @@ impl Funcdata {
     }
 
     /// Port of `AddrSpaceManager::renormalizeJoinAddress` with
-    /// `JoinRecord::getEquivalentAddress` (translate.cc:145-175, 908-953), little endian: what
+    /// `JoinRecord::getEquivalentAddress` (translate.cc:145-175, 908-953): what
     /// the `size` bytes at `off` of the join record `rec` are: the record itself (`None`), or
     /// the pieces they cover, most significant first, cut to the range.
     fn join_range(&self, rec: u64, off: i64, size: u32) -> Result<Option<Vec<(u32, u64, u32)>>> {
@@ -1264,11 +1275,14 @@ impl Funcdata {
         let pieces = &record.pieces;
         // the piece holding a byte, counted from the least significant (the last), and the
         // bytes before it in that piece
+        // (in a big-endian join the bytes run from the most significant piece, the first)
+        let be = self.big_endian;
         let equivalent = |mut small: i64| {
             if small < 0 {
                 return None;
             }
-            for pos in (0..pieces.len()).rev() {
+            let order: Vec<usize> = if be { (0..pieces.len()).collect() } else { (0..pieces.len()).rev().collect() };
+            for pos in order {
                 let piece_size = i64::from(pieces[pos].2);
                 if small < piece_size {
                     return Some((pos, small));
@@ -1281,18 +1295,19 @@ impl Funcdata {
         else {
             return err("Join address range not covered");
         };
-        let mut new = pieces[pos2..=pos1].to_vec();
+        let mut new = if be { pieces[pos1..=pos2].to_vec() } else { pieces[pos2..=pos1].to_vec() };
         if new.iter().any(|p| Space::Sleigh(p.0) == CONST_SPACE) {
             return err("renormalizeJoinAddress: a join with a constant piece is not ported");
         }
         // the least significant piece starts at the first byte, the most significant ends at
         // the last
         let cut_high = i64::from(pieces[pos2].2) - trunc2 - 1;
-        if let Some(low) = new.last_mut() {
-            low.1 = low.1.wrapping_add(trunc1 as u64);
-            low.2 -= trunc1 as u32;
-        }
-        new[0].2 -= cut_high as u32;
+        // (the last and the first piece of the range; the first and the last when big endian,
+        // translate.cc:929-950)
+        let (start, end) = if be { (0, new.len() - 1) } else { (new.len() - 1, 0) };
+        new[start].1 = new[start].1.wrapping_add(trunc1 as u64);
+        new[start].2 -= trunc1 as u32;
+        new[end].2 -= cut_high as u32;
         Ok(Some(new))
     }
 
@@ -1417,13 +1432,17 @@ impl Funcdata {
 }
 
 /// Port of `JoinRecord::mergeSequence` (translate.cc:199-232) for register pieces, most
-/// significant first, little endian: neighbours that are contiguous (`VarnodeData::isContiguous`)
+/// significant first: neighbours that are contiguous (`VarnodeData::isContiguous`)
 /// merge into one piece. When a merge ends as no register (`getExactRegisterName`), the
 /// sequence stays as it was.
 fn merge_sequence(arch: &Arch, seq: &mut Vec<(u32, u64, u32)>) {
     let contiguous = |hi: &(u32, u64, u32), lo: &(u32, u64, u32)| {
         let mask = super::heritage::space_mask(arch, Space::Sleigh(lo.0));
-        hi.0 != 0 && hi.0 == lo.0 && lo.1.wrapping_add(u64::from(lo.2)) & mask == hi.1
+        let adjacent = match arch.sleigh.big_endian {
+            true => hi.1.wrapping_add(u64::from(hi.2)) & mask == lo.1,
+            false => lo.1.wrapping_add(u64::from(lo.2)) & mask == hi.1,
+        };
+        hi.0 != 0 && hi.0 == lo.0 && adjacent
     };
     if !seq.windows(2).any(|w| contiguous(&w[0], &w[1])) {
         return;
@@ -1433,7 +1452,10 @@ fn merge_sequence(arch: &Arch, seq: &mut Vec<(u32, u64, u32)>) {
     for lo in &seq[1..] {
         match res.last_mut() {
             Some(hi) if contiguous(hi, lo) => {
-                hi.1 = lo.1;
+                // the whole starts at its lower piece: the most significant one when big endian
+                if !arch.sleigh.big_endian {
+                    hi.1 = lo.1;
+                }
                 hi.2 += lo.2;
                 informal = !arch.exact_register(hi.0, hi.1, hi.2);
             }
@@ -1629,7 +1651,7 @@ impl Funcdata {
         Ok(true)
     }
 
-    /// Port of `Funcdata::combineInputVarnodes` (little-endian; stage R5 slice 3,
+    /// Port of `Funcdata::combineInputVarnodes` (stage R5 slice 3,
     /// `RuleDoubleOut`): the contiguous inputs `vn_hi`, `vn_lo` become one input. The PIECEs of
     /// exactly them become COPYs of it; other readers read SUBPIECEs of it made at the start.
     pub(crate) fn combine_input_varnodes(&mut self, vn_hi: VarnodeId, vn_lo: VarnodeId, arch: &Arch) -> Result<()> {
@@ -1637,7 +1659,9 @@ impl Funcdata {
         if !hi.is_input() || !lo.is_input() {
             return err("Varnodes being combined are not inputs");
         }
-        if hi.space != lo.space || lo.offset.wrapping_add(u64::from(lo.size)) != hi.offset {
+        // in address order: the low piece first, or the high one in a big-endian space
+        let (first, second) = if arch.big_endian(lo.space) { (&hi, &lo) } else { (&lo, &hi) };
+        if hi.space != lo.space || first.offset.wrapping_add(u64::from(first.size)) != second.offset {
             return err("Input varnodes being combined are not contiguous");
         }
         let is_pair = |f: &Funcdata, op: OpId| {
@@ -1655,7 +1679,7 @@ impl Funcdata {
         let sub_lo = if other_lo { Some(self.combine_split(vn_lo, 0)?) } else { None };
         self.delete_varnode(vn_hi);
         self.delete_varnode(vn_lo);
-        let in_vn = self.new_varnode(hi.size + lo.size, lo.space, lo.offset);
+        let in_vn = self.new_varnode(hi.size + lo.size, lo.space, first.offset);
         let in_vn = self.set_input_varnode(in_vn, arch)?;
         for &op in &piece_list {
             self.op_set_input(op, in_vn, 0)?;

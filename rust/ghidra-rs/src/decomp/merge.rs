@@ -1191,12 +1191,66 @@ fn mark_internal_piece(fd: &mut Funcdata, op: OpId, big_endian: bool) -> Result<
     Ok(())
 }
 
+/// A loud stop in a big-endian space, where ghidra-rs differs from the reference and the cause
+/// is not found (docs/ports/ppc.md, "A piece copied onto itself"): a SUBPIECE that copies a
+/// piece of a stack variable onto its own bytes and prints, because no `VariablePiece` group
+/// joins the two (`Merge::markInternalCopies`, the SUBPIECE case, merge.cc:1517). The reference
+/// has no such copy: it writes the CONCAT of the adjacent pieces at their address, where
+/// ghidra-rs keeps a temporary and splits it back. Which step decides where that whole is
+/// written is the open question.
+// lean: a guard on the symptom, not a port. Upgrade: the step that writes the whole
+fn stack_piece_self_copy(fd: &Funcdata, op: OpId) -> Result<()> {
+    let o = fd.op(op);
+    if o.opc != Opcode::Subpiece || o.flags.has(OpFlags::NONPRINTING) {
+        return Ok(());
+    }
+    let (Some(out), Some(&first), Some(&amount)) = (o.out, o.ins.first(), o.ins.get(1)) else { return Ok(()) };
+    let piece = fd.vn(out);
+    if piece.space != Space::Stack {
+        return Ok(());
+    }
+    // the bytes taken, counted from the least significant end: the SUBPIECE's own and those of
+    // a right shift under it (RuleSubRight makes `SUB(V, k)` a `SUB(V >> 8k, 0)`)
+    let (mut whole, mut low) = (first, fd.vn(amount).offset);
+    let shift = fd.vn(whole).def.filter(|&d| matches!(fd.op(d).opc, Opcode::IntRight | Opcode::IntSright));
+    if let Some(s) = shift.map(|d| fd.op(d)) {
+        let (Some(&src), Some(&sa)) = (s.ins.first(), s.ins.get(1)) else { return Ok(()) };
+        if !fd.vn(sa).is_constant() || !fd.vn(sa).offset.is_multiple_of(8) {
+            return Ok(());
+        }
+        (whole, low) = (src, low + fd.vn(sa).offset / 8);
+    }
+    // where the whole lies on the stack: its own bytes, or those of the member of its variable
+    // that the symbol is linked to
+    let w = fd.vn(whole);
+    let member = || {
+        let (_, _, m) = super::namevars::high_symbol(fd, fd.highs.of(whole)?)?;
+        Some(fd.vn(m)).filter(|m| m.space == Space::Stack && m.size == w.size).map(|m| m.offset)
+    };
+    let Some(base) = (if w.space == Space::Stack { Some(w.offset) } else { member() }) else { return Ok(()) };
+    if w.size <= piece.size || low > u64::from(w.size - piece.size) {
+        return Ok(());
+    }
+    // the bytes taken lie that far from the start of a big-endian whole
+    let cut = u64::from(w.size - piece.size) - low;
+    if base.wrapping_add(cut) & fd.localmap.highest() != piece.offset {
+        return Ok(());
+    }
+    err("big endian: a SUBPIECE copies a piece of a stack variable onto itself and would print \
+         (Merge::markInternalCopies, merge.cc:1517: no VariablePiece group joins the two). The \
+         reference has no such copy: it writes the CONCAT of the adjacent pieces at their \
+         address. Open: which step decides where that whole is written (docs/ports/ppc.md)")
+}
+
 /// Port of `Merge::markInternalCopies` (`ActionCopyMarker`).
 fn mark_internal_copies(fd: &mut Funcdata, big_endian: bool) -> Result<()> {
     let mut multi = Vec::new();
     for op in alive_ops(fd) {
         if matches!(fd.op(op).opc, Opcode::Piece | Opcode::Subpiece) {
             mark_internal_piece(fd, op, big_endian)?;
+            if big_endian {
+                stack_piece_self_copy(fd, op)?;
+            }
         }
         if fd.op(op).opc != Opcode::Copy {
             continue;
@@ -1461,8 +1515,8 @@ fn piece_is_leaf(fd: &Funcdata, arch: &Arch, root: VarnodeId, vn: VarnodeId, rel
 }
 
 /// Port of `PieceNode::gatherPieces` (op.cc:907-918): the CONCAT tree under the PIECE `op`,
-/// each varnode before the ones under it, the most significant input (slot 0) first. Little
-/// endian: slot 0 sits above slot 1.
+/// each varnode before the ones under it, the most significant input (slot 0) first. The input
+/// at the higher address is slot 0, or slot 1 in a big-endian space.
 pub(crate) fn gather_pieces(
     fd: &Funcdata,
     arch: &Arch,
@@ -1474,7 +1528,8 @@ pub(crate) fn gather_pieces(
 ) -> Result<()> {
     for slot in 0..2 {
         let vn = fd.input(op, slot)?;
-        let offset = if slot == 0 { base_offset + fd.vn(fd.input(op, 1)?).size as i32 } else { base_offset };
+        let above = fd.be(fd.vn(root).space) == (slot == 1);
+        let offset = if above { base_offset + fd.vn(fd.input(op, 1 - slot)?).size as i32 } else { base_offset };
         let leaf = piece_is_leaf(fd, arch, root, vn, offset - root_offset);
         stack.push(PieceNode { op, slot, type_offset: offset, leaf });
         if let (false, Some(def)) = (leaf, fd.vn(vn).def) {
@@ -1497,8 +1552,8 @@ pub(crate) fn piece_root(fd: &Funcdata, mut vn: VarnodeId) -> Result<VarnodeId> 
             let Some(slot) = fd.slot_of(op, vn) else { continue };
             let Some(out) = o.out else { continue };
             let ov = fd.vn(out);
-            // little endian: the most significant piece (slot 0) sits above the other
-            let add = if slot == 0 { u64::from(fd.vn(o.ins[1]).size) } else { 0 };
+            // the piece at the higher address starts past the other: slot 0, or slot 1 when big endian
+            let add = if fd.be(ov.space) == (slot == 1) { u64::from(fd.vn(o.ins[1 - slot]).size) } else { 0 };
             let at = match ov.space {
                 // Address::renormalize: the piece of the join, or the pieces, holding the range
                 Space::Join => fd.find_join_range(ov.offset, add as i64, fd.vn(vn).size)?,

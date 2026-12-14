@@ -1423,8 +1423,10 @@ impl PrintC<'_> {
         let (input, off) = (self.fd.input(op, 0)?, self.fd.input(op, 1)?);
         let intype = super::cast::print_facing(self.fd, input)?;
         if self.fd.op(op).flags.has(OpFlags::SPECIAL_PRINT) && self.fd.types.is_piece_structured(intype) {
-            // TypeOpSubpiece::computeByteOffsetForComposite, little-endian
-            let mut byte_off = i64::from(self.fd.vn(off).offset as i32);
+            // TypeOpSubpiece::computeByteOffsetForComposite
+            let lsb = i64::from(self.fd.vn(off).offset as i32);
+            let (insize, outsize) = (i64::from(self.fd.vn(input).size), i64::from(self.fd.vn(out).size));
+            let mut byte_off = if self.fd.be(self.fd.vn(input).space) { insize - outsize - lsb } else { lsb };
             let sz = self.fd.vn(out).size;
             let h = super::variable::high(self.fd, input)?;
             if let (Some((sym, _, _)), true) =
@@ -2039,10 +2041,14 @@ impl PrintC<'_> {
                 Meta::Union => return err("print C: part of a symbol through a union is not ported"),
                 _ => {
                     if let Some(vn) = vn {
-                        // isSubpieceCastEndian, little-endian
+                        // isSubpieceCastEndian: the offset from the least significant byte
                         let h = super::variable::high(self.fd, vn)?;
                         let outtype = super::variable::h_type(self.fd, h).0;
-                        if off >= 0 && super::cast::is_subpiece_cast(&self.fd.types, outtype, t, off as u64) {
+                        let lsb = match self.fd.be(self.fd.vn(vn).space) {
+                            true => i64::from(self.fd.types.size(t)) - 1 - off,
+                            false => off,
+                        };
+                        if lsb >= 0 && super::cast::is_subpiece_cast(&self.fd.types, outtype, t, lsb as u64) {
                             finalcast = Some(outtype);
                             ct = None;
                             succeeded = true;

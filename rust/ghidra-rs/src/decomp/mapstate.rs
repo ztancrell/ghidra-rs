@@ -538,8 +538,9 @@ fn is_read_active(fd: &Funcdata, vn: VarnodeId) -> bool {
             Opcode::Piece => {
                 let Some(out) = o.out else { return true };
                 let mut off = fd.vn(out).offset;
-                if o.ins[1] != vn {
-                    off = off.wrapping_add(u64::from(fd.vn(o.ins[1]).size)) & fd.localmap.highest();
+                let slot = usize::from(!fd.be(fd.vn(out).space));
+                if o.ins[slot] != vn {
+                    off = off.wrapping_add(u64::from(fd.vn(o.ins[slot]).size)) & fd.localmap.highest();
                 }
                 fd.vn(out).space != v.space || v.offset != off
             }
@@ -598,8 +599,8 @@ fn gather_varnodes(fd: &mut Funcdata, out: &mut Vec<RawHint>) {
             Opcode::Indirect => differs(fd, ins[0], offset) || is_read_active(fd, vn),
             Opcode::Multiequal => ins.iter().any(|&i| differs(fd, i, offset)) || is_read_active(fd, vn),
             Opcode::Piece => {
-                // two COPYs: the low piece (slot 1), then the high one
-                let (first, second) = (ins[1], ins[0]);
+                // two COPYs, in address order: the low piece (slot 1) first, the high one when big endian
+                let (first, second) = if fd.be(Space::Stack) { (ins[0], ins[1]) } else { (ins[1], ins[0]) };
                 let second_off = offset.wrapping_add(u64::from(fd.vn(first).size)) & mask;
                 for (piece, off) in [(first, offset), (second, second_off)] {
                     if differs(fd, piece, off) {
@@ -610,7 +611,13 @@ fn gather_varnodes(fd: &mut Funcdata, out: &mut Vec<RawHint>) {
                 is_read_active(fd, vn)
             }
             Opcode::Subpiece => {
-                let off = fd.vn(ins[0]).offset.wrapping_add(fd.vn(ins[1]).offset) & mask;
+                // the bytes cut are counted from the least significant end (varmap.cc:1316-1325)
+                let whole = fd.vn(ins[0]);
+                let trunc = match fd.be(whole.space) {
+                    true => u64::from(whole.size - fd.vn(vn).size).wrapping_sub(fd.vn(ins[1]).offset),
+                    false => fd.vn(ins[1]).offset,
+                };
+                let off = whole.offset.wrapping_add(trunc) & mask;
                 differs(fd, ins[0], fd.vn(ins[0]).offset) || off != offset || is_read_active(fd, vn)
             }
             Opcode::Copy => {

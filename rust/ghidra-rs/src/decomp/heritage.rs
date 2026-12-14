@@ -842,7 +842,8 @@ fn guard(fd: &mut Funcdata, arch: &Arch, range: &MemRange, c: &mut Collected) ->
 fn normalize_read_size(fd: &mut Funcdata, arch: &Arch, vn: VarnodeId, op: OpId, range: &MemRange) -> Result<VarnodeId> {
     let newop = fd.new_op(Opcode::Subpiece, fd.op(op).seq.addr);
     let vn1 = fd.new_varnode(range.size, range.space, range.off);
-    let over = fd.vn(vn).overlap(range.space, range.off, range.size, range.mask).unwrap_or(0);
+    let over =
+        fd.vn(vn).overlap_in(arch.big_endian(range.space), range.space, range.off, range.size, range.mask).unwrap_or(0);
     // the offset constant has the address size of the range's space (heritage.cc:393, 445, 466)
     let vn2 = fd.new_constant(super::scope::space_info(arch, range.space)?.1, u64::from(over));
     fd.op_set_input(newop, vn1, 0)?;
@@ -890,26 +891,30 @@ fn write_piece(
     Ok(piece)
 }
 
-/// Port of `Heritage::normalizeWriteSize` (little endian): a write smaller than the range is
+/// Port of `Heritage::normalizeWriteSize`: a write smaller than the range is
 /// joined with the rest of the range by PIECE ops into a write of the whole range.
 fn normalize_write_size(fd: &mut Funcdata, arch: &Arch, vn: VarnodeId, range: &MemRange) -> Result<VarnodeId> {
     let op = fd.vn(vn).def.ok_or_else(|| super::LowlevelError("normalizeWriteSize: unwritten varnode".into()))?;
-    let over = fd.vn(vn).overlap(range.space, range.off, range.size, range.mask).unwrap_or(0);
+    let be = arch.big_endian(range.space);
+    let over = fd.vn(vn).overlap_in(be, range.space, range.off, range.size, range.mask).unwrap_or(0);
     let vsize = fd.vn(vn).size;
     let mostsigsize = range
         .size
         .checked_sub(over + vsize)
         .ok_or_else(|| super::LowlevelError("normalizeWriteSize: write larger than its range".into()))?;
     let mostvn = if mostsigsize != 0 {
-        let off = range.off + u64::from(over + vsize);
+        let off = if be { range.off } else { range.off + u64::from(over + vsize) };
         Some(write_piece(fd, arch, op, range, off, mostsigsize, u64::from(over + vsize))?)
     } else {
         None
     };
     let midvn = if over != 0 {
-        let leastvn = write_piece(fd, arch, op, range, range.off, over, 0)?;
+        // the least significant bytes: the last ones of a big-endian range (heritage.cc:449-474)
+        let least_off = if be { range.off + u64::from(range.size - over) } else { range.off };
+        let leastvn = write_piece(fd, arch, op, range, least_off, over, 0)?;
+        let mid_off = if be { fd.vn(vn).offset } else { range.off };
         let newop = fd.new_op(Opcode::Piece, fd.op(op).seq.addr);
-        let mid = fd.new_varnode_out(over + vsize, range.space, range.off, newop);
+        let mid = fd.new_varnode_out(over + vsize, range.space, mid_off, newop);
         fd.op_set_input(newop, vn, 0)?;
         fd.op_set_input(newop, leastvn, 1)?;
         fd.op_insert_after(newop, op)?;
@@ -959,10 +964,15 @@ fn guard_call_overlapping_input(
     if call.active_input.as_ref().is_none_or(|a| a.has_trial(space, trunc, size)) {
         return Ok(());
     }
-    // Address::justifiedContain, little endian: how far the parameter starts into the range
+    // Address::justifiedContain: the less significant bytes of the range the parameter skips
+    // (counted from the end of a big-endian range)
     let end = off.wrapping_add(u64::from(size) - 1);
     let contained = trunc >= off && trunc.wrapping_add(u64::from(esize) - 1) <= end;
-    let truncate = if contained { trunc - off } else { 0xffff_ffff };
+    let truncate = match contained {
+        true if arch.big_endian(space) => end - trunc.wrapping_add(u64::from(esize) - 1),
+        true => trunc - off,
+        false => 0xffff_ffff,
+    };
     let subpiece = fd.new_op(Opcode::Subpiece, fd.op(op).seq.addr);
     let whole = fd.new_varnode(size, space, off);
     fd.vn_set(whole, VnFlags::ACTIVE_HERITAGE);
@@ -981,11 +991,13 @@ fn guard_call_overlapping_input(
 /// Port of `Heritage::guardOutputOverlap` (heritage.cc:1249-1283): the range properly holds the
 /// possible return storage `ret_off`, `ret_size` of the call. The return storage and the one or
 /// two pieces around it are each an INDIRECT creation, concatenated after the call into a
-/// varnode of the whole range. (Little endian: the piece in front is the less significant.)
+/// varnode of the whole range. The piece in front is the less significant one in a
+/// little-endian space, the more significant one in a big-endian space (`be`).
 fn guard_output_overlap(
     fd: &mut Funcdata,
     call_op: OpId,
     range: &MemRange,
+    be: bool,
     ret_off: u64,
     ret_size: u32,
     write: &mut Vec<VarnodeId>,
@@ -1004,8 +1016,9 @@ fn guard_output_overlap(
         let ind_front = fd.new_indirect_creation(ind, space, off, size_front, false)?;
         let front = out(fd, ind_front)?;
         let concat = fd.new_op(Opcode::Piece, addr);
-        fd.op_set_input(concat, collect, 0)?;
-        fd.op_set_input(concat, front, 1)?;
+        let (hi, lo) = if be { (front, collect) } else { (collect, front) };
+        fd.op_set_input(concat, hi, 0)?;
+        fd.op_set_input(concat, lo, 1)?;
         collect = fd.new_varnode_out(size_front + ret_size, space, off, concat);
         fd.op_insert_after(concat, insert_point)?;
         insert_point = concat;
@@ -1015,8 +1028,9 @@ fn guard_output_overlap(
         let ind_back = fd.new_indirect_creation(call_op, space, back_off, size_back, false)?;
         let back = out(fd, ind_back)?;
         let concat = fd.new_op(Opcode::Piece, addr);
-        fd.op_set_input(concat, back, 0)?;
-        fd.op_set_input(concat, collect, 1)?;
+        let (hi, lo) = if be { (collect, back) } else { (back, collect) };
+        fd.op_set_input(concat, hi, 0)?;
+        fd.op_set_input(concat, lo, 1)?;
         collect = fd.new_varnode_out(size, space, off, concat);
         fd.op_insert_after(concat, insert_point)?;
     }
@@ -1045,7 +1059,7 @@ fn try_output_overlap_guard(
     if call.active_output.as_ref().is_none_or(|a| a.has_trial(space, trunc, size)) {
         return Ok(false);
     }
-    guard_output_overlap(fd, op, range, trunc, esize, write)?;
+    guard_output_overlap(fd, op, range, arch.big_endian(space), trunc, esize, write)?;
     if let Some(active) = &mut fd.call_mut(c).active_output {
         active.register_trial(space, trunc, esize);
     }
@@ -1054,7 +1068,7 @@ fn try_output_overlap_guard(
 
 /// Port of `Heritage::guardReturnsOverlapping` (heritage.cc:1610-1637): the range is larger
 /// than the possible return storage, so a SUBPIECE before each RETURN pulls the biggest possible
-/// return value out of it, as a trial and an extra input of the RETURN. (Little endian.)
+/// return value out of it, as a trial and an extra input of the RETURN.
 fn guard_returns_overlapping(fd: &mut Funcdata, arch: &Arch, range: &MemRange) -> Result<()> {
     let (space, off, size) = (range.space, range.off, range.size);
     let Some((eoff, esize)) = fd.proto.biggest_contained_output(arch, space, off, size)? else { return Ok(()) };
@@ -1062,6 +1076,8 @@ fn guard_returns_overlapping(fd: &mut Funcdata, arch: &Arch, range: &MemRange) -
         active.register_trial(space, eoff, esize);
     }
     let offset = u64::from(eoff.wrapping_sub(off) as u32);
+    // the bytes to cut, counted from the least significant end (heritage.cc:1621-1623)
+    let offset = if arch.big_endian(space) { u64::from(size - esize) - offset } else { offset };
     for op in fd.ops_created_with(Opcode::Return) {
         if fd.op(op).is_dead() || fd.op(op).halt.is_some() {
             continue;
@@ -1297,8 +1313,8 @@ fn insert_point(fd: &Funcdata, insertop: Option<OpId>, after: bool) -> Result<(B
     }
 }
 
-/// Port of `Heritage::concatPieces` (little endian): PIECE ops joining `vnlist` (least
-/// significant first: each next piece is the more significant input) into `finalvn`, before `insertop` or at the start of the function.
+/// Port of `Heritage::concatPieces`: PIECE ops joining `vnlist`, in address order (least
+/// significant first in a little-endian space, most significant first in a big-endian one) into `finalvn`, before `insertop` or at the start of the function.
 fn concat_pieces(
     fd: &mut Funcdata,
     arch: &Arch,
@@ -1308,6 +1324,7 @@ fn concat_pieces(
 ) -> Result<VarnodeId> {
     let (bl, mut pos, addr) = insert_point(fd, insertop, false)?;
     let mut preexist = vnlist[0];
+    let be = arch.big_endian(fd.vn(preexist).space);
     for (i, &vn) in vnlist.iter().enumerate().skip(1) {
         let newop = fd.new_op(Opcode::Piece, addr);
         let newvn = if i == vnlist.len() - 1 {
@@ -1317,8 +1334,9 @@ fn concat_pieces(
             let size = fd.vn(preexist).size + fd.vn(vn).size;
             fd.new_unique_out(size, arch.sleigh.uniq_space(), newop)
         };
-        fd.op_set_input(newop, vn, 0)?;
-        fd.op_set_input(newop, preexist, 1)?;
+        let (hi, lo) = if be { (preexist, vn) } else { (vn, preexist) };
+        fd.op_set_input(newop, hi, 0)?;
+        fd.op_set_input(newop, lo, 1)?;
         fd.op_insert(newop, bl, pos);
         pos += 1;
         preexist = newvn;
@@ -1326,19 +1344,26 @@ fn concat_pieces(
     Ok(preexist)
 }
 
-/// Port of `Heritage::splitPieces` (little endian): a SUBPIECE of `startvn` defining each
+/// Port of `Heritage::splitPieces`: a SUBPIECE of `startvn` defining each
 /// piece of `vnlist`, after `insertop` or at the start of the function.
 fn split_pieces(
     fd: &mut Funcdata,
     vnlist: &[VarnodeId],
     insertop: Option<OpId>,
+    be: bool,
     base: u64,
     startvn: VarnodeId,
 ) -> Result<()> {
     let (bl, mut pos, addr) = insert_point(fd, insertop, true)?;
     for &vn in vnlist {
         let newop = fd.new_op(Opcode::Subpiece, addr);
-        let diff = fd.vn(vn).offset.wrapping_sub(base);
+        // from the least significant end of the whole: its start in a little-endian space, its
+        // end in a big-endian one (heritage.cc:573-600)
+        let (v, whole) = (fd.vn(vn), u64::from(fd.vn(startvn).size));
+        let diff = match be {
+            true => base.wrapping_add(whole).wrapping_sub(v.offset.wrapping_add(u64::from(v.size))),
+            false => v.offset.wrapping_sub(base),
+        };
         fd.op_set_input(newop, startvn, 0)?;
         let c = fd.new_constant(4, diff);
         fd.op_set_input(newop, c, 1)?;
@@ -1434,7 +1459,8 @@ fn refinement(fd: &mut Funcdata, arch: &Arch, at: usize, c: &Collected) -> Resul
         let pieces = split_by_refinement(fd, vn, &range, &refine)?;
         if !pieces.is_empty() {
             let base = fd.vn(vn).offset;
-            split_pieces(fd, &pieces, None, base, vn)?;
+            let be = arch.big_endian(fd.vn(vn).space);
+            split_pieces(fd, &pieces, None, be, base, vn)?;
             fd.vn_set(vn, VnFlags::WRITEMASK);
         }
     }
@@ -1491,7 +1517,8 @@ fn refine_write(fd: &mut Funcdata, arch: &Arch, vn: VarnodeId, range: &MemRange,
     let def = fd.vn(vn).def.ok_or_else(|| super::LowlevelError("refineWrite: unwritten varnode".into()))?;
     fd.op_set_output(def, replacevn)?;
     let base = fd.vn(vn).offset;
-    split_pieces(fd, &pieces, Some(def), base, replacevn)?;
+    let be = arch.big_endian(fd.vn(vn).space);
+    split_pieces(fd, &pieces, Some(def), be, base, replacevn)?;
     fd.total_replace(vn, replacevn)?;
     fd.delete_varnode(vn);
     Ok(())

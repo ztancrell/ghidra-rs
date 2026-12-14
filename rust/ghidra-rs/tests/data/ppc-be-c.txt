@@ -1,0 +1,14 @@
+init> print C
+
+xunknown8 func_0x00010000(xunknown4 *param_1)
+
+{
+  return CONCAT44(param_1[1],*param_1);
+}
+init> print C
+
+xunknown1 func_0x00010010(xunknown1 param_1)
+
+{
+  return param_1;
+}

@@ -1,7 +1,7 @@
 //! Port of `SplitVarnode` (double.cc): a double-precision value as its two pieces, a whole
 //! varnode standing for both, or a constant; and the static helpers that build the whole
-//! operation once a form is recognised. x86 is little-endian: the big-endian address arithmetic
-//! is left out. `Varnode::getSymbolEntry` is [`same_symbol`]: the functions and external references
+//! operation once a form is recognised. Adjacent pieces are taken in the byte order of the space.
+//! `Varnode::getSymbolEntry` is [`same_symbol`]: the functions and external references
 //! of the global scope and the locked parameters of the function are the symbols there are. `inHandLoNoHi` and `inHandHiOut`
 //! have no caller in the C++ and are left out.
 
@@ -570,14 +570,15 @@ pub(super) fn space_from_const(fd: &Funcdata, op: OpId) -> Result<u32> {
     Ok(off(fd, inp(fd, op, 0)?) as u32)
 }
 
-/// `SplitVarnode::testContiguousPointers` (little-endian): the least and most significant
+/// `SplitVarnode::testContiguousPointers`: the least and most significant
 /// LOAD or STORE as (first, second) and their space, when they access adjacent memory.
 pub(super) fn test_contiguous_pointers(fd: &Funcdata, most: OpId, least: OpId) -> Result<Option<(OpId, OpId, u32)>> {
     let spc = space_from_const(fd, least)?;
     if space_from_const(fd, most)? != spc {
         return Ok(None);
     }
-    let (first, second) = (least, most);
+    // in address order: the most significant piece comes first in a big-endian space
+    let (first, second) = if fd.big_endian { (most, least) } else { (least, most) };
     let firstptr = inp(fd, first, 1)?;
     if is_free(fd, firstptr) {
         return Ok(None);
@@ -605,8 +606,8 @@ pub(super) fn same_symbol(fd: &Funcdata, arch: &Arch, a: VarnodeId, b: VarnodeId
     symbol_of(fd, arch, a) == symbol_of(fd, arch, b)
 }
 
-/// `SplitVarnode::isAddrTiedContiguous` (little-endian): the address of the whole when `lo` and
-/// `hi` are address-tied, no symbol keeps them apart, and `lo` sits right below `hi`.
+/// `SplitVarnode::isAddrTiedContiguous`: the address of the whole when `lo` and
+/// `hi` are address-tied, no symbol keeps them apart, and the two are adjacent in the order of the space.
 pub(super) fn is_addr_tied_contiguous(
     fd: &Funcdata,
     arch: &Arch,
@@ -617,10 +618,12 @@ pub(super) fn is_addr_tied_contiguous(
     if !l.flags.has(VnFlags::ADDRTIED) || !h.flags.has(VnFlags::ADDRTIED) || !same_symbol(fd, arch, lo, hi) {
         return None;
     }
-    if l.space != h.space || l.offset >= h.offset || l.offset.wrapping_add(u64::from(l.size)) != h.offset {
+    // the piece at the lower address: the most significant one in a big-endian space
+    let (a, b) = if arch.big_endian(l.space) { (h, l) } else { (l, h) };
+    if l.space != h.space || a.offset >= b.offset || a.offset.wrapping_add(u64::from(a.size)) != b.offset {
         return None;
     }
-    Some((l.space, l.offset))
+    Some((a.space, a.offset))
 }
 
 /// `SplitVarnode::wholeList`: the double-precision objects `w` is the whole of.
@@ -670,7 +673,11 @@ fn find_copies(fd: &Funcdata, sv: &SplitVarnode, splitvec: &mut Vec<SplitVarnode
         }
         let locpy = out(fd, loop_)?;
         let (space, offset) = vn_addr(fd, locpy);
-        let addr = (space, offset.wrapping_add(u64::from(sz(fd, locpy))));
+        // the address of the high piece: right above the low one, or right below it when big endian
+        let addr = match fd.be(space) {
+            true => (space, offset.wrapping_sub(u64::from(sz(fd, hi)))),
+            false => (space, offset.wrapping_add(u64::from(sz(fd, locpy)))),
+        };
         for hiop in readers(fd, hi) {
             if code(fd, hiop) != Copy {
                 continue;
