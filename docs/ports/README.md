@@ -20,3 +20,4 @@ PowerPC) are still in `rust/README.md`.
 ## The notes
 
 - [`sleigh-engine.md`](sleigh-engine.md): SLEIGH engine gaps: `crossbuild`, `inst_next2`, word-addressed and truncated spaces, flowref and flowdest (wave 1 item 1)
+- [`raw-hex.md`](raw-hex.md): Raw Binary, Intel HEX and Motorola S-record loaders, `--processor` and `--loader` (wave 1 item 3)

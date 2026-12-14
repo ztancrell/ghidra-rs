@@ -33,7 +33,7 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
 | 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-07, desktop, branch `own-gap` on master `9af12022f8`, "The own-facts gap on master `9af12022f8`"): 452 / 499 (90.6%) with Java's function list (2026-12-09, branch `own-gap-both` on master `30db070b4e`: the suspect-constant rule, the zero read from memory and a register's own symbol for no value, "Both rules together"; Superseded: 447 / 499 (89.6%) on branch `own-gap2` alone, "The suspect-constant rule", and 447 / 499 on branch `own-gap3` alone, "The zero read from memory, and the two open groups traced"; 442 / 499 (88.6%), 2026-12-07) and 265 / 499 (53.1%) with plain discovery (not rerun with these rules) (after master `4c6e25c532` merged) (with `--exports`, "The loader's purge of an import"). Superseded (2026-12-06): 425 / 499 (85.2%) with Java's function list on master `f86c2fdf00` (branch `own-silent`), 423 / 499 (84.8%) on branch `m3-rest` with master `a0dd7ff5e3`; the two together are not measured at this merge. With plain discovery 255 / 499 (51.1%) on both. Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
 | 3. Decompiler | most stages ported | M500 with Java's facts on branch `m3-loud5` with master `57b9fda692` merged (desktop, 2026-12-07, `d0dc9d1579`, "Java-facts gap, the float-extension join"): 487 / 499 (97.6%; loud 3, silent 9) against the Java C captured on the Mac; Superseded: 484 / 499 (loud 6, silent 9), branch `m3-rest` with master `a0dd7ff5e3` merged (desktop, 2026-12-06, "`m3-rest` brought up to master"), the code of master `57b9fda692`; 480 / 499 (loud 10, silent 9), master `a0dd7ff5e3` before `m3-rest`; 489 / 499, 0 silent, against an earlier capture not on the desktop now; branch `m3-rest` 493 / 499 (2026-11-25), against that earlier capture too; branch `m3-loud6` (from `m3-rest` with master merged in) 494 / 499 and branch `m3-loud5` (from `m3-loud6`) 496 / 499 (MacBook, 2026-12-04), against that earlier capture too |
-| 4. More processors, project DB | in part | MIPS-1, -2, -5 done; on the retail SOCOM `BOOT.BIN` (2026-12-09): MIPS-3 13,592 / 13,593 of Java's functions, 13,559 with Java's body (switch tables by pattern), MIPS-4 first step 500 / 500 `print C` identical on `socom-retail500`, 49 / 50 on `socom-retail50` (branch `mips-m4-all`; Superseded: 499 / 500 before the join of two call inputs, and the beta's 11,398 / 11,399 and 497 / 500); AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 4 (2026-12-14, branch `aarch64-s4`, [docs/ports/aarch64.md](../docs/ports/aarch64.md)): `analyze` finds 438 / 439 of Java 12.3's functions on it, 0 extra (GCC Exception Handlers' references and disassembly, the loader's `.got` pointers, Function Start Search After Data, Shared Return Calls after the no-return analyzer), and `print C` is identical to `decomp_dbg` on 93 / 100 sampled functions of it, loud 7, silent 0 (Superseded: step 3's 430 / 439, 6 extra, its FDE rule and "decompiler not started", "AArch64, step 3"; step 2's 258 / 439, 0 extra); PowerPC step 1 (2026-12-14): `disasm` identical to the C++ engine on 34,248 / 34,248 words of Debian ports' powerpc `ls` (PowerPC:BE:32:default, the first big-endian target), PowerPC step 2 (2026-12-14): `analyze` finds 406 / 433 of Java 12.3's functions on it, 7 extra, with GCC Exception Handlers' disassembly at the FDEs and Repair Flow Damage on (no thunks, switch recovery or address analyzer yet: "PowerPC, step 2"; Superseded: 330 / 433, 11 extra, the repair off, "PowerPC, step 1"); PowerPC step 3 (2026-12-14, branch `ppc-s3`, [docs/ports/ppc.md](../docs/ports/ppc.md)): `analyze` finds 414 / 433 with 10 extra and 31,613 of the 31,630 instructions of Java (the `bctr` switch cases come from the jump-table recovery of the decompiler), and the decompiler takes big-endian code: `print C` is identical to `decomp_dbg` on 94 of the 99 sampled functions the reference finishes, 5 loud, 0 silent (Superseded: 0 loud and 5 silent, before the one family of differences stopped loudly; 406 / 433 with 7 extra and 26,771 instructions in step 2, and "decompiler not started"); ARM step 1 (2026-12-14, branch `arm32-s1`): `disasm` identical to the C++ engine on the whole `.text` of Debian's armhf `ls`, as an ARM sweep (17,762 decoded) and as a Thumb sweep (20,798), 0 differing lines; `analyze` finds 185 / 283 of Java 12.3's functions on it, 13 extra (no pattern search, ARM constant analyzer or PLT thunks yet: "ARM, step 1"), decompiler not started (Superseded: "ARM (32-bit) not started"); ARM step 2 (2026-12-14, branch `arm32-s2`, [docs/ports/arm.md](../docs/ports/arm.md)): `analyze` finds 278 / 283 of Java 12.3's functions on it, 8 extra (Function Start Search with ARM_LE_patterns.xml, the PLT thunks, the `tbb`/`tbh` tables by pattern, the code behind the pointers in data; Superseded: step 1's 185 / 283, 13 extra), and `print C` is identical to the C++ reference on 86 of the 88 functions it finishes of a sample of 100, ARM and Thumb (loud 2, silent 0; Superseded: "decompiler not started"); SLEIGH engine gaps (2026-12-14, branch `w1-engine`, [docs/ports/sleigh-engine.md](../docs/ports/sleigh-engine.md)): `crossbuild`, `inst_next2`, word-addressed and truncated spaces, flowref and flowdest; text and p-code identical to the C++ engine on clang Hexagon, avr8 and truncated MIPS n32 code, and on 6 of Toy's 13 specs (the other 7 differ in 20 lines, a 2-parse fault of the C++ engine; 0 against a build with 8 parses); a misaligned instruction or one whose handles do not resolve now decodes with no p-code; project store in part |
+| 4. More processors, project DB | in part | MIPS-1, -2, -5 done; on the retail SOCOM `BOOT.BIN` (2026-12-09): MIPS-3 13,592 / 13,593 of Java's functions, 13,559 with Java's body (switch tables by pattern), MIPS-4 first step 500 / 500 `print C` identical on `socom-retail500`, 49 / 50 on `socom-retail50` (branch `mips-m4-all`; Superseded: 499 / 500 before the join of two call inputs, and the beta's 11,398 / 11,399 and 497 / 500); AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 4 (2026-12-14, branch `aarch64-s4`, [docs/ports/aarch64.md](../docs/ports/aarch64.md)): `analyze` finds 438 / 439 of Java 12.3's functions on it, 0 extra (GCC Exception Handlers' references and disassembly, the loader's `.got` pointers, Function Start Search After Data, Shared Return Calls after the no-return analyzer), and `print C` is identical to `decomp_dbg` on 93 / 100 sampled functions of it, loud 7, silent 0 (Superseded: step 3's 430 / 439, 6 extra, its FDE rule and "decompiler not started", "AArch64, step 3"; step 2's 258 / 439, 0 extra); PowerPC step 1 (2026-12-14): `disasm` identical to the C++ engine on 34,248 / 34,248 words of Debian ports' powerpc `ls` (PowerPC:BE:32:default, the first big-endian target), PowerPC step 2 (2026-12-14): `analyze` finds 406 / 433 of Java 12.3's functions on it, 7 extra, with GCC Exception Handlers' disassembly at the FDEs and Repair Flow Damage on (no thunks, switch recovery or address analyzer yet: "PowerPC, step 2"; Superseded: 330 / 433, 11 extra, the repair off, "PowerPC, step 1"); PowerPC step 3 (2026-12-14, branch `ppc-s3`, [docs/ports/ppc.md](../docs/ports/ppc.md)): `analyze` finds 414 / 433 with 10 extra and 31,613 of the 31,630 instructions of Java (the `bctr` switch cases come from the jump-table recovery of the decompiler), and the decompiler takes big-endian code: `print C` is identical to `decomp_dbg` on 94 of the 99 sampled functions the reference finishes, 5 loud, 0 silent (Superseded: 0 loud and 5 silent, before the one family of differences stopped loudly; 406 / 433 with 7 extra and 26,771 instructions in step 2, and "decompiler not started"); ARM step 1 (2026-12-14, branch `arm32-s1`): `disasm` identical to the C++ engine on the whole `.text` of Debian's armhf `ls`, as an ARM sweep (17,762 decoded) and as a Thumb sweep (20,798), 0 differing lines; `analyze` finds 185 / 283 of Java 12.3's functions on it, 13 extra (no pattern search, ARM constant analyzer or PLT thunks yet: "ARM, step 1"), decompiler not started (Superseded: "ARM (32-bit) not started"); ARM step 2 (2026-12-14, branch `arm32-s2`, [docs/ports/arm.md](../docs/ports/arm.md)): `analyze` finds 278 / 283 of Java 12.3's functions on it, 8 extra (Function Start Search with ARM_LE_patterns.xml, the PLT thunks, the `tbb`/`tbh` tables by pattern, the code behind the pointers in data; Superseded: step 1's 185 / 283, 13 extra), and `print C` is identical to the C++ reference on 86 of the 88 functions it finishes of a sample of 100, ARM and Thumb (loud 2, silent 0; Superseded: "decompiler not started"); SLEIGH engine gaps (2026-12-14, branch `w1-engine`, [docs/ports/sleigh-engine.md](../docs/ports/sleigh-engine.md)): `crossbuild`, `inst_next2`, word-addressed and truncated spaces, flowref and flowdest; text and p-code identical to the C++ engine on clang Hexagon, avr8 and truncated MIPS n32 code, and on 6 of Toy's 13 specs (the other 7 differ in 20 lines, a 2-parse fault of the C++ engine; 0 against a build with 8 parses); a misaligned instruction or one whose handles do not resolve now decodes with no p-code; Raw Binary, Intel HEX and S-record loaders (2026-12-14, branch `w1-rawhex`, [docs/ports/raw-hex.md](../docs/ports/raw-hex.md)): `--processor`, `--loader` and the `--loader-*` options; memory blocks identical to Java 12.3's loaders on 78 / 78 of 11 files, symbols 49 / 49; project store in part |
 
 There is no single overall percentage: two of four milestones are done, and the open work
 in 3 and 4 is not sized. The `m3-rest` `tools/bars.sh` pass is measured (2026-12-07, desktop):
@@ -59,6 +59,10 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
   read from the entry ("Adding a processor").
 - `ghidra-rs/src/analysis/elf.rs`: the ELF loader of every registered machine (32- and 64-bit,
   either byte order) and the `ElfMachine` trait the per-machine handlers implement.
+- `ghidra-rs/src/analysis/raw.rs`, `ghidra-rs/src/analysis/hex.rs`: the loaders of a file without
+  a container: a raw binary, and the parsers of Intel HEX and Motorola S-records, with the
+  default memory blocks and symbols of the processor spec ("Raw binaries and hex files",
+  `../docs/ports/raw-hex.md`).
 - `ghidra-rs/src/analysis/hooks.rs`: the analysis hooks the registry names (the switch idioms,
   the AArch64 PLT thunks), for what `analysis.rs` has ported.
 - `ghidra-rs/src/scripts.rs`: writers for the ExportFunctions and ExportGaps CSV files, plus
@@ -80,6 +84,11 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
   names (MIPS-5)").
 - `ghidra-rs/tests/psp.rs`: the PSP relocation rules, and the module tables, on hand-made
   images.
+- `ghidra-rs/tests/rawhex.rs`: the raw and hex loaders on `objcopy`'s conversions of an ELF: the
+  bytes of its sections at their addresses.
+- `tools/rawhex-ref.sh`, `tools/ghidra/DumpBlocks.java`, `tools/ghidra/ImportHex.java`: the check
+  of the raw and hex loaders against Java: the memory blocks, the loader's symbols and the
+  function counts (`../docs/ports/raw-hex.md`).
 - `tools/mips-ref.sh`: the MIPS-3 check: Java's auto-analysis of a PRX (through `ghidra-rs
   prx-elf` and ghidra-allegrex in a throwaway settings directory) against `analyze --purges`
   ("Function discovery on MIPS (MIPS-3)").
@@ -245,7 +254,7 @@ gets `ARM8_le.sla` with `ARMt.pspec` (the language `ARM:LE:32:v8` of `ARM.ldefs`
 ## Usage
 
 ```sh
-ghidra-rs disasm <binary|psp-prx> [--func <symbol>|--addr <hex>] [--count N] [--pcode] [--context <name>=<value>] [--sla <file>]
+ghidra-rs disasm <binary|psp-prx|raw|hex> [--func <symbol>|--addr <hex>] [--count N] [--pcode] [--context <name>=<value>] [--sla <file>] [raw and hex options]
 ```
 
 The binary is an ELF, PE or Mach-O file for x86-64 or 32-bit x86, a little-endian MIPS32 ELF,
@@ -279,6 +288,37 @@ $ ghidra-rs disasm /usr/bin/ls --count 2 --pcode
 
 Varnodes print as a register name when one matches exactly, `0x5:4` for constants and
 `space[offset]:size` otherwise.
+
+### Raw binaries and hex files
+
+A raw binary, an Intel HEX file and a Motorola S-record file have no container that names a
+processor. `disasm` and `analyze` take one with the options Java's `analyzeHeadless` has for it,
+under Java's names with a second dash (`../docs/ports/raw-hex.md`):
+
+- `--processor <language id>`: the language, one of the processor registry
+  (`x86:LE:64:default`); Java's `-processor`. Always needed.
+- `--loader BinaryLoader|IntelHexLoader|MotorolaHexLoader`: the loader. Without it a hex file is
+  told by its first line (`:` or `S`, then hex digits), and any other file without a container
+  is a raw binary. `--loader BinaryLoader` loads an ELF or a PE as raw bytes.
+- `--loader-baseAddr <hex>`: where the first byte of a raw binary goes (default 0). A hex file
+  has its own addresses, counted from the base; an extended address record of an Intel HEX file
+  names an address of its own, as in Java.
+- `--loader-blockName <name>`: the name of the memory blocks (default: the default space's,
+  `ram`).
+- `--loader-fileOffset <hex>`, `--loader-length <hex>`: the part of a raw binary that is loaded
+  (default: all of it).
+
+The memory blocks and the labels are Java's: one block for a raw binary, one for each run of
+records of a hex file, then the default memory blocks and default symbols of the language's
+`.pspec`. `disasm` starts at `--addr`, else at the start address an Intel HEX file names, else
+at the first byte, and stops at the end of the block; `--func` is refused. On such a file
+`analyze` writes `--purges` and `--blocks <txt>` (the memory blocks and the loader's labels, the
+lines of `tools/ghidra/DumpBlocks.java`) and refuses its other outputs.
+
+```
+$ ghidra-rs disasm fw.bin --processor ARM:LE:32:v8 --loader-baseAddr 0x8000000 --count 4
+$ ghidra-rs analyze fw.hex --processor ARM:LE:32:v8 --blocks blocks.txt
+```
 
 ## Adding a processor
 

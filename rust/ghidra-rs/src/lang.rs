@@ -271,16 +271,21 @@ impl Language {
         Path::new(env!("CARGO_MANIFEST_DIR")).join(self.sla)
     }
 
+    /// The processor spec the language names for `sla` (the language's `.sla`, or one given in
+    /// its place); None where it names none and no `.pspec` has the name of the `.sla`.
+    pub fn pspec_path(&self, sla: &Path) -> Option<PathBuf> {
+        let same = sla.with_extension("pspec");
+        match self.pspec {
+            Pspec::Named(name) => Some(sla.with_file_name(name)),
+            Pspec::Fallback(name) if !same.exists() => Some(sla.with_file_name(name)),
+            _ => same.exists().then_some(same),
+        }
+    }
+
     /// Load `sla` (the language's, or one given in its place) with the processor spec the
     /// language names.
     pub fn load_sleigh(&self, sla: &Path) -> crate::sla::Result<Sleigh> {
-        match self.pspec {
-            Pspec::Named(name) => Sleigh::load_with_pspec(sla, Some(&sla.with_file_name(name))),
-            Pspec::Fallback(name) if !sla.with_extension("pspec").exists() => {
-                Sleigh::load_with_pspec(sla, Some(&sla.with_file_name(name)))
-            }
-            _ => Sleigh::load(sla),
-        }
+        Sleigh::load_with_pspec(sla, self.pspec_path(sla).as_deref())
     }
 
     /// The `.sla` to use where `x86_sla` is x86's (`GHIDRA_RS_SLA` names it): that file for
@@ -340,6 +345,11 @@ pub fn for_pe(machine: u16) -> Option<&'static Language> {
 /// The language of a PSP PRX.
 pub fn for_prx() -> Option<&'static Language> {
     LANGUAGES.iter().copied().find(|l| l.prx)
+}
+
+/// The language with this id, which `--processor` names for a file without a container.
+pub fn by_id(id: &str) -> Option<&'static Language> {
+    LANGUAGES.iter().copied().find(|l| l.id == id)
 }
 
 /// The ids of the registry, for a message.

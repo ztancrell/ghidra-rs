@@ -3,9 +3,12 @@ use object::{Object, ObjectSection, ObjectSymbol};
 use std::io::Write;
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: ghidra-rs disasm <binary|psp-prx> [--func <symbol>|--addr <hex>] [--count N] [--pcode] [--context <name>=<value>] [--sla <file>]
-       ghidra-rs analyze <pe32|elf64|aarch64-elf|ppc32be-elf|arm-elf|psp-prx> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
-                         [--decomp-prelude <out>] [--facts <out> [--protos <file> | --gdt <archive>] [--exports <dir>]...] [--seeds <csv> | --functions-from <csv>]... [--store <file>] [--sla <file>]
+const USAGE: &str = "usage: ghidra-rs disasm <binary|psp-prx|raw|hex> [--func <symbol>|--addr <hex>] [--count N] [--pcode] [--context <name>=<value>] [--sla <file>] [raw and hex options]
+       ghidra-rs analyze <pe32|elf64|aarch64-elf|ppc32be-elf|arm-elf|psp-prx|raw|hex> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--blocks <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
+                         [--decomp-prelude <out>] [--facts <out> [--protos <file> | --gdt <archive>] [--exports <dir>]...] [--seeds <csv> | --functions-from <csv>]... [--store <file>] [--sla <file>] [raw and hex options]
+           raw and hex options (a raw binary, an Intel HEX or a Motorola S-record file; the names of Java's -processor, -loader and -loader-<option>):
+                     --processor <language id> [--loader BinaryLoader|IntelHexLoader|MotorolaHexLoader] [--loader-baseAddr <hex>] [--loader-blockName <name>]
+                     [--loader-fileOffset <hex>] [--loader-length <hex>]      (the last two: a raw binary)
        ghidra-rs edit <pe32> --store <file> [--new-store] [--seeds <csv> | --functions-from <csv>]... [--sla <file>] <command>
            commands: add-relocated-entries <securom_functions.csv>
                      define-table-functions <start> <end> [<start> <end>]...
@@ -126,6 +129,7 @@ fn run() -> Result<(), String> {
     let path = &args[1];
     let (mut func, mut addr, mut count, mut pcode) = (None, None, None, false);
     let mut context: Vec<(String, u32)> = Vec::new();
+    let mut flat = ghidra_rs::analysis::raw::Options::default();
     let mut sla = std::env::var_os("GHIDRA_RS_SLA").map(PathBuf::from).unwrap_or_else(Sleigh::default_sla_path);
     let mut it = args[2..].iter();
     while let Some(flag) = it.next() {
@@ -145,13 +149,36 @@ fn run() -> Result<(), String> {
                 let (name, n) = v.split_once('=').ok_or(format!("--context {v}: expected <name>=<value>"))?;
                 context.push((name.to_string(), n.parse::<u32>().map_err(|e| format!("--context {v}: {e}"))?));
             }
+            f if ghidra_rs::analysis::raw::Options::takes(f) => flat.set(f, &val()?)?,
             _ => return Err(USAGE.into()),
         }
     }
 
     let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    let file = object::File::parse(&*data).map_err(|e| format!("{path}: {e}"))?;
     let own_sla = std::env::var_os("GHIDRA_RS_SLA").is_some() || args.iter().any(|a| a == "--sla");
+    // a raw or hex file (`--processor`; analysis/raw.rs): swept from `--addr`, else from the
+    // entry a hex file names, else from its first byte, to the end of the memory block
+    let container = object::FileKind::parse(&*data).is_ok() || ghidra_rs::psp::is_prx(&data);
+    if let Some(loader) = flat.loader_for(&data, container).map_err(|e| format!("{path}: {e}"))? {
+        if func.is_some() {
+            return Err(format!("{path}: --func is not supported on a raw or hex file (no symbol table); use --addr"));
+        }
+        let given = own_sla.then_some(sla.as_path());
+        let (img, log) = flat.load(loader, &data, given).map_err(|e| format!("{path}: {e}"))?;
+        log.iter().for_each(|w| eprintln!("warning: {w}"));
+        if !own_sla {
+            sla = img.lang.sla_path();
+        }
+        let entry = img.entry.filter(|e| img.block_of(*e).is_some()).map(u64::from);
+        let first = img.sections.iter().find(|s| s.zero_tail == 0).map(|s| u64::from(s.addr));
+        let start = addr.or(entry).or(first).unwrap_or(0);
+        let block = u32::try_from(start).ok().and_then(|a| img.block_of(a));
+        let block = block.ok_or(format!("{start:#x} is not in any memory block"))?;
+        let names = Default::default();
+        let count = count.unwrap_or(20);
+        return sweep(img.lang, &sla, &context, &names, &block.data, block.addr.into(), start, None, count, pcode);
+    }
+    let file = object::File::parse(&*data).map_err(|e| format!("{path}: {e}"))?;
     // the language of the file, from the processor registry (`lang.rs`), by its architecture and
     // byte order. A PSP PRX is Allegrex code; any other little-endian MIPS file, and a PRX swept
     // with a `.sla` of one's own, is taken as Ghidra's stock MIPS32
@@ -220,22 +247,40 @@ fn run() -> Result<(), String> {
             (sec.data().map_err(|e| e.to_string())?, sec.address())
         }
     };
+    // the names of a PRX's import stubs and exported functions: a `<name>:` line at the address
+    // and `  ; <name>` after a `j` or `jal` to it (no other file gets names in `disasm`)
+    let names = prx.as_ref().and_then(|p| p.module.as_ref().ok()).map(|m| m.names()).unwrap_or_default();
+    sweep(lang, &sla, &context, &names, bytes, base, start, sym_end, count, pcode)
+}
+
+/// The sweep of `disasm`: the instructions of `bytes`, the section or memory block at `base`,
+/// from `start` to the end of the symbol (`sym_end`) or of the block, `count` at most.
+#[allow(clippy::too_many_arguments)]
+fn sweep(
+    lang: &ghidra_rs::lang::Language,
+    sla: &std::path::Path,
+    context: &[(String, u32)],
+    names: &std::collections::BTreeMap<u32, &str>,
+    bytes: &[u8],
+    base: u64,
+    start: u64,
+    sym_end: Option<u64>,
+    count: usize,
+    pcode: bool,
+) -> Result<(), String> {
     let sec_end = base + bytes.len() as u64;
     let end = sym_end.unwrap_or(sec_end).min(sec_end);
 
     // with the processor spec the language names (`lang::Pspec`): MIPS32's and PowerPC's are not
     // named after their .sla (`mips32.pspec`, `ppc_32.pspec`), ARM's is `ARMt.pspec`
-    let mut sl = lang.load_sleigh(&sla)?;
-    for (name, v) in &context {
+    let mut sl = lang.load_sleigh(sla)?;
+    for (name, v) in context {
         sl.set_context_default(name, *v)?;
     }
     // a word that does not decode is skipped whole on MIPS32, Allegrex, AArch64 and PowerPC (fixed
     // 4-byte instructions)
     // ARM: 4 bytes, or 2 where the sweep starts as Thumb (`--context TMode=1`)
-    let bad_step = lang.sweep_step(&context) as usize;
-    // the names of a PRX's import stubs and exported functions: a `<name>:` line at the address
-    // and `  ; <name>` after a `j` or `jal` to it (no other file gets names in `disasm`)
-    let names = prx.as_ref().and_then(|p| p.module.as_ref().ok()).map(|m| m.names()).unwrap_or_default();
+    let bad_step = lang.sweep_step(context) as usize;
     let mut p = sl.new_parse();
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
@@ -631,6 +676,7 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
     let mut purges = None;
     let (mut facts, mut protos, mut gdt) = (None, None, None);
     let mut export_dirs: Vec<String> = Vec::new();
+    let (mut flat, mut blocks) = (analysis::raw::Options::default(), None);
     let mut sla = std::env::var_os("GHIDRA_RS_SLA").map(PathBuf::from).unwrap_or_else(|| Sleigh::sla_path("x86"));
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -643,6 +689,7 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
             "--functions" => functions = Some(val),
             "--gaps" => gaps = Some(val),
             "--purges" => purges = Some(val),
+            "--blocks" => blocks = Some(val),
             "--decomp-prelude" => prelude = Some(val),
             "--facts" => facts = Some(val),
             "--protos" => protos = Some(val),
@@ -660,6 +707,7 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
                 exact |= flag == "--functions-from";
                 seeds.extend(read_seeds(&val)?);
             }
+            f if analysis::raw::Options::takes(f) => flat.set(f, &val)?,
             _ => return Err(USAGE.into()),
         }
     }
@@ -678,10 +726,29 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
         }
     }
     let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    // a raw or hex file (analysis/raw.rs): no container names its language, `--processor` does
+    let container = object::FileKind::parse(&*data).is_ok() || ghidra_rs::psp::is_prx(&data);
+    let flat_img = match flat.loader_for(&data, container).map_err(|e| format!("{path}: {e}"))? {
+        Some(loader) => {
+            let other = functions.is_some() || gaps.is_some() || prelude.is_some() || facts.is_some();
+            if other || store.is_some() || abi.is_some() {
+                return Err(format!(
+                    "{path}: --functions, --gaps, --decomp-prelude, --facts, --store and --abi-callers do not take a raw or hex file"
+                ));
+            }
+            let given = args.iter().any(|a| a == "--sla").then_some(sla.as_path());
+            let (img, log) = flat.load(loader, &data, given).map_err(|e| format!("{path}: {e}"))?;
+            log.iter().for_each(|w| eprintln!("warning: {w}"));
+            Some(img)
+        }
+        None => None,
+    };
     // the language of the file, from the processor registry (`lang.rs`): a PSP PRX's, an ELF's
     // by its header, else the 32-bit PE's
     let (is_prx, is_elf) = (ghidra_rs::psp::is_prx(&data), data.starts_with(b"\x7fELF"));
-    let lang = if is_prx {
+    let lang = if let Some(img) = &flat_img {
+        img.lang
+    } else if is_prx {
         ghidra_rs::lang::for_prx().ok_or(format!("{path}: no language of the processor registry takes a PSP PRX"))?
     } else if is_elf {
         ghidra_rs::lang::for_elf(&data).map_err(|e| format!("{path}: {e}"))?
@@ -699,7 +766,9 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
         let prelude = if lang.decompiler { "" } else { " and --decomp-prelude" };
         return Err(format!("{path}: --abi-callers, --store, --facts{prelude} do not take {}", lang.stage));
     }
-    let img = if is_prx {
+    let img = if let Some(img) = flat_img {
+        Ok(img)
+    } else if is_prx {
         analysis::Image::from_prx(&data)
     } else if is_elf {
         analysis::Image::from_elf(&data)
@@ -963,6 +1032,13 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
             .and_then(|n| w.flush().map(|()| n))
             .map_err(|e| format!("{p}: {e}"))?;
         println!("dumped {n} functions");
+    }
+    if let Some(p) = blocks {
+        // the memory blocks and the labels of the loader, as tools/ghidra/DumpBlocks.java
+        let mut w = create(&p)?;
+        let space = &sl.spaces[sl.code_space() as usize].name;
+        analysis::raw::dump_blocks(&img, space, &mut w).and_then(|()| w.flush()).map_err(|e| format!("{p}: {e}"))?;
+        println!("dumped {} blocks", img.sections.len());
     }
     if let Some((csv, out)) = abi {
         let t = std::time::Instant::now();
