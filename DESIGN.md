@@ -825,6 +825,10 @@ Ghidra 1:1", the idea until 2026-12-05.
    loaded, disassembly and p-code identical to the C++ engine on the whole `.text`, `analyze`
    at 330 of Java 12.3's 433 functions with 11 extra (rust/README.md, "PowerPC, step 1").
    The decompiler does not take a PowerPC file; its big-endian stops stay loud.
+   PowerPC step 3 (2026-12-14, branch `ppc-s3`): the decompiler takes big-endian code (`print C`
+   identical to `decomp_dbg` on 94 of 99 sampled functions of that `ls`) and gives `analyze` its
+   switch cases (414 of 433 functions, 31,613 of 31,630 instructions): `docs/ports/ppc.md`.
+   Superseded: "The decompiler does not take a PowerPC file".
    ARM step 1 (2026-12-14, branch `arm32-s1`): 32-bit ARM and Thumb (`ARM:LE:32:v8`) load,
    decode identically to the C++ engine on Debian's armhf `ls`, and `analyze` finds 185 of
    Java's 283 functions (13 extra). The ARM spec needed none of the three unported parts; it

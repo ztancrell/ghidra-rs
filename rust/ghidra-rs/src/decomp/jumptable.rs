@@ -299,7 +299,7 @@ fn fold(fd: &Funcdata, arch: &Arch, op: OpId, val: &[Option<u64>]) -> Option<u64
             }
             let mut buf = [0u8; 8];
             arch.fill_bytes(addr, &mut buf)?;
-            Some(u64::from_le_bytes(buf) & calc_mask(size))
+            Some(super::emulate::image_value(buf, size, arch.sleigh.big_endian))
         }
         Opcode::Multiequal | Opcode::Indirect | Opcode::Callother | Opcode::Call | Opcode::Callind => None,
         Opcode::IntXor | Opcode::IntSub if o.ins.len() == 2 && o.ins[0] == o.ins[1] => Some(0),
@@ -984,7 +984,7 @@ impl<'a> JumpBasic<'a> {
                 let v = self.fd.vn(vn);
                 let mut buf = [0u8; 8];
                 if self.arch.fill_bytes(v.offset, &mut buf).is_some() {
-                    let val = u64::from_le_bytes(buf) & calc_mask(v.size);
+                    let val = super::emulate::image_value(buf, v.size, self.arch.sleigh.big_endian);
                     self.varnode_index = 0;
                     self.set_range(CircleRange::single(val, v.size), vn, self.path.op(0));
                 }

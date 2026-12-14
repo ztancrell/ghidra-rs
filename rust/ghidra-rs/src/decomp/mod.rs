@@ -78,6 +78,23 @@ pub use print::print_raw;
 pub(crate) use printc::is_string;
 pub use printc::print_c;
 
+/// The jump tables the decompiler recovers in the function at `entry` (`Funcdata::followFlow`
+/// with its jump-table recovery): the address of each indirect jump and the addresses its
+/// table holds. What Java's Decompiler Switch Analysis reads off the decompiled function
+/// (DecompilerSwitchAnalysisCmd, `HighFunction.getJumpTables`).
+pub fn jump_tables(arch: &mut Arch, entry: u64) -> Result<Vec<(u64, Vec<u64>)>> {
+    if !arch.functions.contains_key(&entry) {
+        arch.add_function(entry, format!("func_0x{entry:08x}"));
+    }
+    let mut fd = Funcdata::new(entry);
+    fd.types = arch.types.clone();
+    if let Some(p) = arch.function_proto(entry) {
+        fd.proto = p;
+    }
+    fd.start_processing(arch)?;
+    Ok(fd.jumptables.iter().map(|jt| (fd.op(jt.op).seq.addr, jt.targets.clone())).collect())
+}
+
 /// `print map` (`IfcPrintMap` without a name): the bounds and symbols of the local scope.
 pub fn print_map(fd: &Funcdata, arch: &Arch, name: &str) -> std::result::Result<String, LowlevelError> {
     scope::print_map(fd, arch, name)
@@ -254,10 +271,6 @@ impl Arch {
             type_factory.align_map = m.clone();
         }
         let incidental = sleigh.incidental.iter().map(|n| names.register(n)).collect::<Result<_>>()?;
-        if sleigh.big_endian {
-            // the ported rules, heritage and lane division leave out the big-endian arithmetic
-            return err("the decompiler does not support big-endian processors yet");
-        }
         let laned = laned_records(&sleigh, &names)?;
         let readonly = image
             .sections
@@ -283,6 +296,13 @@ impl Arch {
             types: type_factory,
             facts: None,
         })
+    }
+
+    /// `AddrSpace::isBigEndian` of the space of a varnode: every space of a big-endian language
+    /// (ram, register, unique, join and the stack) but the constant space, whose byte order is
+    /// the host's (space.cc:369-375, 440-465; translate.cc:59).
+    pub(crate) fn big_endian(&self, space: varnode::Space) -> bool {
+        self.sleigh.big_endian && space != varnode::CONST_SPACE
     }
 
     /// `TypeFactory::getSizeOfPointer`: the size of the default code space's addresses.

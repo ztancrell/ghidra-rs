@@ -170,17 +170,29 @@ pub(crate) struct EmulateFunction<'a> {
     last_op: Option<OpId>,
 }
 
+/// The value of the first `size` bytes of `buf`, 8 bytes of the load image, in the byte order of
+/// the language (`EmulatePcodeOp::getLoadImageValue`, emulateutil.cc:30-45).
+pub(crate) fn image_value(buf: [u8; 8], size: u32, big_endian: bool) -> u64 {
+    if !big_endian {
+        return u64::from_le_bytes(buf) & calc_mask(size);
+    }
+    match size {
+        1..=7 => u64::from_be_bytes(buf) >> (8 * (8 - size)),
+        _ => u64::from_be_bytes(buf) & calc_mask(size),
+    }
+}
+
 impl<'a> EmulateFunction<'a> {
     pub(crate) fn new(fd: &'a Funcdata, arch: &'a Arch) -> EmulateFunction<'a> {
         EmulateFunction { fd, arch, values: HashMap::new(), last_op: None }
     }
 
-    /// `EmulatePcodeOp::getLoadImageValue`: `size` bytes (little endian) read as 8 through
+    /// `EmulatePcodeOp::getLoadImageValue`: `size` bytes read as 8 through
     /// `loadFill`. As the C++ loader, it reads the offset whatever the space.
     fn load_image_value(&self, off: u64, size: u32) -> Result<u64, EmuError> {
         let mut buf = [0u8; 8];
         self.arch.fill_bytes(off, &mut buf).ok_or(EmuError::DataUnavail)?;
-        Ok(u64::from_le_bytes(buf) & calc_mask(size))
+        Ok(image_value(buf, size, self.arch.sleigh.big_endian))
     }
 
     /// `getVarnodeValue`

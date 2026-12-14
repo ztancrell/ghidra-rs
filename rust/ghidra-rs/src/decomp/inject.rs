@@ -72,6 +72,40 @@ impl InjectLibrary {
     }
 }
 
+/// The spaces that stand for `inst_start`, `inst_next` and `inst_dest` in a compiled snippet
+/// (`ConstTpl::j_start`, `j_next` and `j_flowdest`; the symbols `PcodeSnippet` starts with,
+/// pcodeparse.y): constants of the address size, which get their values when the snippet is
+/// injected ([`resolve`]). No SLEIGH space has these indexes.
+const INST_START: u32 = u32::MAX - 2;
+const INST_NEXT: u32 = u32::MAX - 1;
+const INST_DEST: u32 = u32::MAX;
+
+fn is_placeholder(v: &Varnode) -> bool {
+    matches!(v.space, INST_START | INST_NEXT | INST_DEST)
+}
+
+/// The ops of a call fixup with `inst_start`, `inst_next` and `inst_dest` as constants
+/// (`FlowInfo::injectSubFunction`: `baseaddr` and `nextaddr` are the address of the call,
+/// `calladdr` the entry of the callee).
+pub(crate) fn resolve(ops: &[PcodeOp], call: u64, callee: Option<u64>) -> Result<Vec<PcodeOp>> {
+    let value = |v: Varnode| -> Result<Varnode> {
+        let offset = match v.space {
+            INST_START | INST_NEXT => call,
+            INST_DEST => {
+                callee.ok_or_else(|| LowlevelError("inst_dest in the fixup of a call to no known address".into()))?
+            }
+            _ => return Ok(v),
+        };
+        Ok(Varnode { space: 0, offset, size: v.size })
+    };
+    ops.iter()
+        .map(|o| {
+            let ins = o.ins.iter().map(|&v| value(v)).collect::<Result<_>>()?;
+            Ok(PcodeOp { opc: o.opc, out: o.out.map(value).transpose()?, ins })
+        })
+        .collect()
+}
+
 /// The compiled p-code of each `<callfixup>` of the compiler spec `cspec`, by fixup name: what
 /// SymbolicPropogator injects at a call (`checkForCallFixup`, `InjectPayload.getPcode`).
 pub(crate) fn callfixup_pcode(sleigh: &Sleigh, cspec: &str) -> Result<HashMap<String, Vec<PcodeOp>>> {
@@ -84,7 +118,11 @@ pub(crate) fn callfixup_pcode(sleigh: &Sleigh, cspec: &str) -> Result<HashMap<St
         let body = body.ok_or_else(|| LowlevelError(format!("callfixup {name}: missing <pcode><body>")))?;
         lib.add_callfixup(&names, name, &body.text)?;
     }
-    Ok(lib.payloads.into_iter().map(|p| (p.name, p.ops)).collect())
+    // lean: a fixup that reads `inst_start`, `inst_next` or `inst_dest` (ppc_32.cspec's
+    // `get_pc_thunk_lr`) is left out: no call gives them values here. Upgrade: the call as a
+    // parameter, with `resolve`
+    let whole = |p: &InjectPayload| !p.ops.iter().any(|o| o.out.iter().chain(&o.ins).any(is_placeholder));
+    Ok(lib.payloads.into_iter().filter(whole).map(|p| (p.name, p.ops)).collect())
 }
 
 /// Where `ExecutablePcode::build` puts the first parameter in the unique space, and its step.
@@ -171,7 +209,7 @@ impl ExecutablePcode {
                 (Opcode::Load, [_, ptr]) => {
                     let mut buf = [0u8; 8];
                     arch.fill_bytes(get(&temps, ptr)?, &mut buf).ok_or_else(|| emu(EmuError::DataUnavail))?;
-                    u64::from_le_bytes(buf) & super::rangeutil::calc_mask(out.size)
+                    super::emulate::image_value(buf, out.size, arch.sleigh.big_endian)
                 }
                 (_, [a]) => eval_unary(opc, out.size, a.size, get(&temps, a)?).map_err(emu)?,
                 (_, [a, b]) => eval_binary(opc, out.size, a.size, get(&temps, a)?, get(&temps, b)?).map_err(emu)?,
@@ -276,6 +314,16 @@ impl<'a> Compiler<'a> {
 
     /// A name in the snippet: one of its temporaries, else a register.
     fn symbol(&self, name: &str) -> Option<Vn> {
+        // the snippet's own symbols: constants of the address size, valued at the injection
+        let inst = match name {
+            "inst_start" => Some(INST_START),
+            "inst_next" => Some(INST_NEXT),
+            "inst_dest" => Some(INST_DEST),
+            _ => None,
+        };
+        if let Some(space) = inst {
+            return Some(Vn { space, offset: 0, size: self.names.addr_size(), unnamed: false });
+        }
         self.temps.get(name).copied().or_else(|| {
             let (space, offset, size) = self.names.register(name).ok()?;
             Some(Vn { space, offset, size, unnamed: false })
