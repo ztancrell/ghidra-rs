@@ -13,6 +13,9 @@ AArch64 step 2 (2026-12-06): `analyze` takes one too and finds 258 of Java's 439
 Debian's arm64 `ls`, none extra ("AArch64, step 2").
 AArch64 step 3 (2026-12-14): with Function Start Search, the PLT thunks, the FDE starts and
 switch tables by pattern it finds 430 of the 439, 6 extra ("AArch64, step 3").
+PowerPC step 1 (2026-12-14): `disasm` and `analyze` take a big-endian 32-bit PowerPC ELF, the
+first big-endian target; `analyze` finds 330 of Java's 433 functions on Debian ports' powerpc
+`ls`, 11 extra ("PowerPC, step 1").
 See `../DESIGN.md` for the scope and plan.
 
 ## Status (2026-12-06)
@@ -26,7 +29,7 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
 | 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-07, desktop, branch `own-gap` on master `9af12022f8`, "The own-facts gap on master `9af12022f8`"): 452 / 499 (90.6%) with Java's function list (2026-12-09, branch `own-gap-both` on master `30db070b4e`: the suspect-constant rule, the zero read from memory and a register's own symbol for no value, "Both rules together"; Superseded: 447 / 499 (89.6%) on branch `own-gap2` alone, "The suspect-constant rule", and 447 / 499 on branch `own-gap3` alone, "The zero read from memory, and the two open groups traced"; 442 / 499 (88.6%), 2026-12-07) and 265 / 499 (53.1%) with plain discovery (not rerun with these rules) (after master `4c6e25c532` merged) (with `--exports`, "The loader's purge of an import"). Superseded (2026-12-06): 425 / 499 (85.2%) with Java's function list on master `f86c2fdf00` (branch `own-silent`), 423 / 499 (84.8%) on branch `m3-rest` with master `a0dd7ff5e3`; the two together are not measured at this merge. With plain discovery 255 / 499 (51.1%) on both. Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
 | 3. Decompiler | most stages ported | M500 with Java's facts on branch `m3-loud5` with master `57b9fda692` merged (desktop, 2026-12-07, `d0dc9d1579`, "Java-facts gap, the float-extension join"): 487 / 499 (97.6%; loud 3, silent 9) against the Java C captured on the Mac; Superseded: 484 / 499 (loud 6, silent 9), branch `m3-rest` with master `a0dd7ff5e3` merged (desktop, 2026-12-06, "`m3-rest` brought up to master"), the code of master `57b9fda692`; 480 / 499 (loud 10, silent 9), master `a0dd7ff5e3` before `m3-rest`; 489 / 499, 0 silent, against an earlier capture not on the desktop now; branch `m3-rest` 493 / 499 (2026-11-25), against that earlier capture too; branch `m3-loud6` (from `m3-rest` with master merged in) 494 / 499 and branch `m3-loud5` (from `m3-loud6`) 496 / 499 (MacBook, 2026-12-04), against that earlier capture too |
-| 4. More processors, project DB | in part | MIPS-1, -2, -5 done; on the retail SOCOM `BOOT.BIN` (2026-12-09): MIPS-3 13,592 / 13,593 of Java's functions, 13,559 with Java's body (switch tables by pattern), MIPS-4 first step 500 / 500 `print C` identical on `socom-retail500`, 49 / 50 on `socom-retail50` (branch `mips-m4-all`; Superseded: 499 / 500 before the join of two call inputs, and the beta's 11,398 / 11,399 and 497 / 500); AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 2 (2026-12-06): `analyze` finds 258 / 439 of Java 12.3's functions on it, 0 extra (no pattern search, PLT thunks or switch recovery yet: "AArch64, step 2"), decompiler not started (Superseded: "analysis and decompiler not started"); ARM (32-bit) not started; project store in part |
+| 4. More processors, project DB | in part | MIPS-1, -2, -5 done; on the retail SOCOM `BOOT.BIN` (2026-12-09): MIPS-3 13,592 / 13,593 of Java's functions, 13,559 with Java's body (switch tables by pattern), MIPS-4 first step 500 / 500 `print C` identical on `socom-retail500`, 49 / 50 on `socom-retail50` (branch `mips-m4-all`; Superseded: 499 / 500 before the join of two call inputs, and the beta's 11,398 / 11,399 and 497 / 500); AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 3 (2026-12-14): `analyze` finds 430 / 439 of Java 12.3's functions on it, 6 extra (Function Start Search, the PLT thunks, the FDE starts, switch tables by pattern: "AArch64, step 3"; Superseded: step 2's 258 / 439, 0 extra), decompiler not started (Superseded: "analysis and decompiler not started"); PowerPC step 1 (2026-12-14): `disasm` identical to the C++ engine on 34,248 / 34,248 words of Debian ports' powerpc `ls` (PowerPC:BE:32:default, the first big-endian target), `analyze` finds 330 / 433 of Java 12.3's functions on it, 11 extra (no thunks, switch recovery, address analyzer or Repair Flow Damage yet: "PowerPC, step 1"), decompiler not started; ARM (32-bit) not started; project store in part |
 
 There is no single overall percentage: two of four milestones are done, and the open work
 in 3 and 4 is not sized. The `m3-rest` `tools/bars.sh` pass is measured (2026-12-07, desktop):
@@ -172,7 +175,7 @@ Needs Rust (stable), and g++, make and zlib headers for the SLEIGH compiler.
 
 ```sh
 cd rust
-./build-sla.sh             # once, and again whenever the x86, MIPS, AArch64 or Allegrex .slaspec/.sinc files change
+./build-sla.sh             # once, and again whenever the x86, MIPS, AArch64, PowerPC or Allegrex .slaspec/.sinc files change
 cargo build --release
 cargo test --release
 ```
@@ -183,7 +186,8 @@ cargo test --release
 into `rust/target/sleigh-build`, builds the `sleigh_opt` target there (using the checked-in
 bison/flex outputs, so the upstream tree is not touched) and runs, for `x86-64`, `x86`,
 `mips32le` (in `Ghidra/Processors/MIPS/data/languages`; 166 KB), `AARCH64` (in
-`Ghidra/Processors/AARCH64/data/languages`; 495 KB) and `allegrex` (in
+`Ghidra/Processors/AARCH64/data/languages`; 495 KB), `ppc_32_be` (in
+`Ghidra/Processors/PowerPC/data/languages`; 137 KB) and `allegrex` (in
 `rust/processors/Allegrex/data/languages`; 68 KB):
 
 ```sh
@@ -206,7 +210,9 @@ option selects one yet. A little-endian MIPS binary gets `mips32le.sla` with `mi
 `allegrex.sla` with `allegrex.pspec` ("Allegrex (MIPS-2)"). With `--sla` or `GHIDRA_RS_SLA` a
 MIPS file gets the `.pspec` named after the given `.sla` when there is one, `mips32.pspec` next
 to it otherwise. A little-endian AArch64 ELF gets `AARCH64.sla` with `AARCH64.pspec` (the
-language `AARCH64:LE:64:v8A` of `AARCH64.ldefs`; "AArch64, step 1").
+language `AARCH64:LE:64:v8A` of `AARCH64.ldefs`; "AArch64, step 1"). A big-endian 32-bit
+PowerPC ELF gets `ppc_32_be.sla` with `ppc_32.pspec` (`PowerPC:BE:32:default` of `ppc.ldefs`;
+"PowerPC, step 1").
 
 ## Usage
 
@@ -215,7 +221,7 @@ ghidra-rs disasm <binary|psp-prx> [--func <symbol>|--addr <hex>] [--count N] [--
 ```
 
 The binary is an ELF, PE or Mach-O file for x86-64 or 32-bit x86, a little-endian MIPS32 ELF,
-a little-endian AArch64 ELF ("AArch64, step 1"), or a PSP PRX (loaded at 0x08804000 with its relocations applied; addresses are loaded
+a little-endian AArch64 ELF ("AArch64, step 1"), a big-endian 32-bit PowerPC ELF ("PowerPC, step 1"), or a PSP PRX (loaded at 0x08804000 with its relocations applied; addresses are loaded
 addresses, a line on stderr counts the relocations, and `--func` is refused). For a PRX a
 second line on stderr describes the module, a `<name>:` line precedes each import stub and
 exported function, and a `j` or `jal` to one ends in `  ; <name>` ("PSP module info, imports
@@ -10769,6 +10775,159 @@ with output sent to `/dev/null`:
   implemented. Superseded (2026-11-26, branch `mips-m1`): "Delay slots ... are not
   implemented"; they are ("MIPS32 and the PSP (MIPS-1)").
 
+## PowerPC, step 1 (branch `ppc-s1`, 2026-12-14)
+
+`disasm` and `analyze` take a big-endian 32-bit PowerPC ELF: the language
+`PowerPC:BE:32:default` of `ppc.ldefs`, ghidra-rs's first big-endian target. The decompiler,
+the facts, the console and the store do not take one (`--facts`, `--decomp-prelude`, `--store`
+and `--abi-callers` refuse it), and the decompiler's big-endian stops (`Arch::new`,
+`renormalizeJoinAddress` and the others) are as loud as before. Little-endian and 64-bit
+PowerPC files are refused.
+
+- `build-sla.sh` compiles `Ghidra/Processors/PowerPC/data/languages/ppc_32_be.slaspec` into
+  `ppc_32_be.sla` next to it (137 KB). Its processor spec is not named after it: `disasm` and
+  `analyze` load `ppc_32.pspec` (`Sleigh::ppc32be_sla_path`, `load_with_pspec`), whose one
+  context default is `linkreg` 0.
+- The decoder did not change. A big-endian token was already read as one (`Expr::Token`), and
+  this binary needed nothing else of the engine.
+- `Image::from_elf_ppc32` (`src/analysis/ppc.rs`) is the loader, ElfProgramBuilder's steps for
+  an ELF32: the allocated sections as blocks, a PIE linked at 0 moved to 0x10000
+  (`ElfLoadAdapter.getDefaultImageBase` of a 32-bit file), the symbol tables' functions, the
+  EXTERNAL block (4-byte entries), the entry point, `DT_INIT`, `DT_FINI` and the arrays.
+  Relocations are PowerPC_ElfRelocationHandler's `R_PPC_RELATIVE`, `ADDR32`, `UADDR32`,
+  `GLOB_DAT`, and `JMP_SLOT` in a file with `DT_PPC_GOT`; a `JMP_SLOT` without it (Java writes
+  a branch instruction) and every other type are counted and named in a warning. It is a
+  second loader next to `Image::elf` (ELF64), marked `lean:`; one generic loader is the upgrade.
+- Big endian in the analysis: `Image::read_u32`, the address-table scan and Repair Flow
+  Damage's data pointers read a PowerPC image's words big endian (`Image::ppc`). Not examined:
+  `utf16_strings` (UTF-16 strings are still read little endian) and the paths `analyze` does not
+  run on PowerPC.
+- Functions by flow, as on AArch64: the loader's seeds, `bl` targets, the p-code's flow types,
+  starts at 4-byte alignment, the fold with 4-byte registers, `r1` and `ppc_32.cspec`'s
+  `<killedbycall>` registers (`r3`, `r4`).
+- Function Start Search runs with the two `<patternpairs>` of `PPC_BE_patterns.xml` (a `stwu
+  r1` or `mfspr rX,LR` right after a `blr` or a `b`: `<codeboundary/>` with
+  `<possiblefuncstart/>`), through the search MIPS uses. Its `<pattern>`s are parsed and not
+  applied (`StartAct::NotApplied`): the two `after="defined"` ones, the `blrl` label and the
+  three PLT thunks.
+- Not run on PowerPC, each named in a warning: Repair Flow Damage (see below), Create Address
+  Tables as Java has it (runs of 2+ code pointers stand in, as on x86-64), the PowerPC address
+  analyzer, switch recovery (the cases of a `bctr` are not followed), thunks of the PLT call
+  stubs, `get_pc_thunk_lr`, the exception tables, Function ID, DWARF.
+
+### The sample
+
+Debian ports' `coreutils` 9.12-0.3 for `powerpc` (32-bit, big endian); only `ls` is taken out
+of it, as data (nothing of the package is run):
+
+| | |
+|---|---|
+| package | `coreutils_9.12-0.3_powerpc.deb` (`http://ftp.ports.debian.org/debian-ports/pool-powerpc/main/c/coreutils/`) |
+| sha256 of the `.deb` | `9da487cb1f02da088a6e246da2fb11b4aa9d6a479bd3a78c22bd42169c68678f` (of the file as downloaded; not compared with a `Packages` index) |
+| sha256 of `usr/bin/ls` | `2aeb7bf12bde7356a61a07ad19de250522bfd988584629f4e0871d780955191e` |
+| file | ELF32, big endian, PIE (`ET_DYN`), stripped, secure-PLT with `DT_PPC_GOT` |
+| `.text` | 0x39c0, 0x21720 bytes (136,992) |
+
+```sh
+mkdir -p target/corpus-ppc/x && cd target/corpus-ppc
+curl -fsS -O http://ftp.ports.debian.org/debian-ports/pool-powerpc/main/c/coreutils/coreutils_9.12-0.3_powerpc.deb
+ar x coreutils_9.12-0.3_powerpc.deb data.tar.xz && tar -xf data.tar.xz -C x ./usr/bin/ls && rm data.tar.xz
+```
+
+### Against the C++ engine (2026-12-14)
+
+`tools/sleigh_ref.cc` takes `ppc_32_be.sla` (the context default of `ppc_32.pspec`; a word
+that does not decode is skipped whole, as in `disasm`). The whole `.text`, linear sweep, text
+and p-code; the raw file is cut out of the ELF with `dd`.
+
+```sh
+cd target && mkdir -p ppc-check && cd ppc-check
+../release/ghidra-rs disasm ../corpus-ppc/x/usr/bin/ls --addr 39c0 --count 1000000000 --pcode > rs-full.txt
+dd if=../corpus-ppc/x/usr/bin/ls of=text.raw bs=1 skip=$((0x39c0)) count=$((0x21720))
+../sleigh_ref ../../../Ghidra/Processors/PowerPC/data/languages/ppc_32_be.sla text.raw 39c0 pcode > ref.txt
+sed -E 's/^([0-9a-f]{16})  ([0-9a-f]{2} ?)+ +/\1  /; s/^([0-9a-f]{16})  \(bad.*/\1  (bad)/; s/    <no p-code.*/    <no p-code>/' rs-full.txt > rs.txt
+cmp rs.txt ref.txt
+```
+
+| | words |
+|---|---|
+| `.text` | 34,248 |
+| decoded, text and p-code identical to the C++ engine | 34,248 |
+| decoded, no p-code | 0 |
+| not decodable | 0 |
+| differing lines (of 161,289) | 0 |
+
+What this run does not show: one small binary of 118 distinct mnemonics, so most of the spec
+(AltiVec, most of the floating point, the system instructions) was not decoded once. Test:
+`decode_ppc32be` (`tests/decode.rs`) holds the first word of it.
+
+### Against Java 12.3 (2026-12-14)
+
+`tools/aarch64-ref.sh` (it reads nothing of AArch64) with `PROCESSOR=PowerPC:BE:32:default`:
+without it Java's import takes `PowerPC:BE:32:e500:default`, the loader's first choice for
+this file (425 functions there). Java's plain auto-analysis against `analyze --purges`:
+
+```sh
+GHIDRA=$PWD/target/java123/ghidra_12.3_DEV JAVA_HOME=/usr/lib/jvm/java-25-openjdk \
+  OUT=$PWD/target/ppc-ref PROCESSOR=PowerPC:BE:32:default tools/aarch64-ref.sh target/corpus-ppc/x/usr/bin/ls
+```
+
+| | |
+|---|---|
+| Java's functions (outside EXTERNAL) | 433, of them 241 thunks (the PLT call stubs in `.text`) |
+| ghidra-rs's functions | 341 |
+| in both | 330 |
+| only Java | 103 |
+| only ghidra-rs | 11 |
+| lines identical (entry, thunk, body, no-return) | 122 |
+| instructions | Java 31,630, ghidra-rs 20,217 |
+
+The 103 only Java has:
+
+| count | what | cause |
+|---|---|---|
+| 52 | PLT call stubs (Java: thunks), each the target of a `bl` | the `bl` is in code ghidra-rs does not hold (below) |
+| 39 | plain functions, each the target of a `bl` | the same |
+| 9 | plain functions a relocated pointer in data names, no `bl` | Java's function at a code pointer: not ported (which analyzer makes it was not traced) |
+| 3 | 0x23cf0, 0x2f610, 0x31510: no `bl`, no relocated pointer, no pair pattern | not traced; candidates are the `after="defined"` patterns and the address analyzer |
+
+The code ghidra-rs does not hold (11,413 instructions fewer than Java), by cause; the split
+between them was not measured:
+
+- Code at a code pointer in data. Java has an instruction at each of the 93 targets of a
+  relocated code pointer (71 slots in `.data.rel.ro`, 17 in `.got2`, 2 in the init and fini
+  arrays, 3 in `.data`) and a function at 18 of them. ghidra-rs disassembles at runs of 2+
+  only: `main` (0x13f20, Java: instructions, no function), named by the lone slot 0x50004, is
+  7,416 bytes of calls it never sees.
+- Switch cases: 16 `bctr` outside the 241 stubs, none followed.
+- Not checked: what else stops a flow.
+
+The 11 only ghidra-rs has (0x16420, 0x17450, 0x19580, 0x197b0, 0x1a040, 0x1c040, 0x1c1e0,
+0x1c390, 0x1c440, 0x1c4f0, 0x2edf0): Java has an instruction at each and no function; 8 are
+targets of a relocated pointer. Which step makes them here was not traced (7 were there
+before the pattern pairs were searched). The 208 lines of the 330 that differ were not broken
+down; a PLT stub is a plain function here and a thunk in Java.
+
+Repair Flow Damage and the tables, measured on the way (same sample, same Java output):
+
+| variant | in both | only Java | only ghidra-rs |
+|---|---|---|---|
+| runs of 2+ pointers, no patterns, Repair Flow Damage run | 246 | 187 | 7 |
+| the port of AddressTableAnalyzer (`address_tables`), pattern pairs, repair run | 241 | 192 | 9 |
+| the same without the repair | 281 | 152 | 9 |
+| runs of 2+ pointers, pattern pairs, no repair (this branch) | 330 | 103 | 11 |
+
+The repair cleared 3,259 to 4,612 instructions and disassembled none again; with every
+function of Java's given as a seed (first variant) it removed 12 of them. Its warning counted
+98 addresses where a reference from a code pointer in data would change the outcome: the
+listing holds no such reference outside the tables' runs, Java does. So it is not run on
+PowerPC (`lean:` in `Analysis::run`) until those references are there. Why the port of
+AddressTableAnalyzer finds fewer tables here than the runs of 2+ was not examined.
+
+Tests: `discover_functions_ppc32be`, `load_elf_ppc32be_header` (`tests/analysis.rs`). The
+loader's relocations and EXTERNAL block have no test of their own; the sample above is their
+check. No other PowerPC file was tried.
+
 ## Verifying against the C++ engine
 
 `tools/sleigh_ref.cc` disassembles a raw code file with Ghidra's own C++ engine and prints
@@ -10800,7 +10959,8 @@ Results on 2026-11-11 (text and p-code identical in every case):
 | /usr/lib/libLLVM.so.21.1 | 21,830,419 | 0 (text only) |
 
 `sleigh_ref` uses the 64-bit context defaults for a `.sla` whose path contains `x86-64`, those
-of `AARCH64.pspec` for one whose path contains `AARCH64.sla` ("AArch64, step 1"), those
+of `AARCH64.pspec` for one whose path contains `AARCH64.sla` ("AArch64, step 1"), that of
+`ppc_32.pspec` for one whose path contains `ppc_32_be.sla` ("PowerPC, step 1"), those
 of `allegrex.pspec` for one whose path contains `allegrex.sla`, of `mips32.pspec` for another one
 whose path contains `mips` (see "MIPS32 and the PSP (MIPS-1)"; a directory named `mips...` on
 the path counts too, so an x86 `.sla` under one gets the wrong defaults), and
