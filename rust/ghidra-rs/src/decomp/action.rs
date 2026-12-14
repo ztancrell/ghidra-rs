@@ -499,12 +499,28 @@ fn readonly_written(fd: &mut Funcdata, arch: &Arch, vn: VarnodeId, def: OpId) {
 /// Port of `ActionVarnodeProps::apply`: with `option readonly on`, each free read of read-only
 /// memory becomes the constant the image holds there and each write of it warns
 /// (`Funcdata::fillinReadOnly`). The rest of the action needs later passes (auto-live holds) or
-/// masks that are all ones before heritage; x86 declares no volatile memory.
+/// masks that are all ones before heritage; volatile memory (x86 declares none) stops it.
 ///
 /// The C++ walks the varnodes in location order (`beginLoc`: address, size, then creation for
 /// free ones) and makes one constant per read; before heritage each free varnode has one
 /// reader, so the reads are visited in that order and the constants made in it.
 fn varnode_props(fd: &mut Funcdata, arch: &Arch) -> Result<i32> {
+    // Funcdata::replaceVolatile: a varnode starting in a `<volatile>` range of the processor
+    // spec (AARCH64.pspec: the system registers) that is written, or read by an op, becomes
+    // the CALLOTHER of the volatile write or read user op, which keeps the access alive.
+    // lean: not ported; an op with such a varnode stops the decompile loudly. Upgrade: the port
+    for op in fd.blocks.ops().filter(|_| !arch.volatile.is_empty()) {
+        let o = fd.op(op);
+        for &vn in o.ins.iter().chain(o.out.iter()) {
+            let v = fd.vn(vn);
+            let Space::Sleigh(s) = v.space else { continue };
+            let inside = |&(vs, first, last): &(u32, u64, u64)| vs == s && (first..=last).contains(&v.offset);
+            if !v.is_annotation() && arch.volatile.iter().any(inside) {
+                let name = arch.register_name(s, v.offset, v.size).map_or("?", |r| r.0);
+                return err(format!("volatile memory ({name}): Funcdata::replaceVolatile is not ported"));
+            }
+        }
+    }
     let mut changes = varnode_props_late(fd, arch)?;
     if !arch.readonly_propagate {
         return Ok(changes);

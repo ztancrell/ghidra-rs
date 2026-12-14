@@ -7,8 +7,8 @@
 //! (`cie_`, `fde_`, `lsda_exception_table_`), plate and EOL comments and references in
 //! `.eh_frame`, `.eh_frame_hdr` and `.gcc_except_table`; `.debug_frame` (its regions are never
 //! used for call sites, GccExceptionAnalyzer.java:144); the disassembly the analyzer starts at
-//! each call site and landing pad (GccExceptionAnalyzer.java:226, 232; the one at each PcBegin
-//! is `pc_begins` on AArch64, and with the references to code `frames` on PowerPC); the
+//! each call site and landing pad (GccExceptionAnalyzer.java:226, 232; the one at each PcBegin,
+//! with the references to code, is `frames` on PowerPC and AArch64); the
 //! image base adjustment of an `absptr` value is taken
 //! without Java's check for a relocation at the value (AbstractDwarfEHDecoder.java:234-236).
 
@@ -451,8 +451,6 @@ fn lsda(m: &Mem, img: &Image, at: u64, range_start: u64, out: &mut Lsda) -> R<()
 /// A region (RegionDescriptor) with its LSDA.
 struct Region {
     lsda: Option<Lsda>,
-    /// PcBegin of its FDE (the start of its IP range)
-    start: u64,
 }
 
 enum Fde {
@@ -549,7 +547,7 @@ fn fde(m: &Mem, img: &Image, at: u64, eh: u64, cies: &mut HashMap<u64, Cie>, out
         next = Some(a);
     }
     // createAugmentationInfo (576-622)
-    let mut region = Region { lsda: None, start: pc_begin };
+    let mut region = Region { lsda: None };
     if let Some(data_at) = aug_data_at.filter(|_| aug_len != 0) {
         if c.augmentation.find('L').is_some_and(|i| i > 1) {
             // createLsda (624-672)
@@ -605,13 +603,6 @@ fn regions(img: &Image, out: &mut Frames) -> R<Vec<Region>> {
         }
     }
     Ok(regions)
-}
-
-/// PcBegin of every FDE of `.eh_frame`, in the section's order: where FrameDescriptionEntry.create
-/// schedules disassembly (FrameDescriptionEntry.java:471-477). `Err`: the exception that ends
-/// EhFrameSection.analyze.
-pub fn pc_begins(img: &Image) -> Result<Vec<u64>, String> {
-    Ok(regions(img, &mut Frames::default()).map_err(Fault::text)?.iter().map(|r| r.start).collect())
 }
 
 /// What the analyzer leaves in the listing that the analysis of a PowerPC file goes by: its

@@ -1023,11 +1023,11 @@ impl Analysis {
                 an.noreturn.insert(*slot);
             }
         }
-        // PowerPC: the pointers the ELF loader made of the `.got*` entries are pointer data, and
+        // PowerPC and AArch64: the pointers the ELF loader made of the `.got*` entries are pointer data, and
         // GCC Exception Handlers' references to code are the listing's (Repair Flow Damage goes
         // by both); the analyzer's disassembly is its task below.
-        // lean: on PowerPC only. Java has the same markup and analyzer on an x86-64 or AArch64
-        // ELF. Upgrade: both there too, measured on their samples
+        // lean: not on x86-64, where Java has the same markup and analyzer. Upgrade: there too,
+        // measured on its samples
         let frames = if lang.eh_frame_refs { crate::gccexcept::frames(img) } else { Default::default() };
         if lang.eh_frame_refs {
             an.table_slots.extend(img.elf_pointers.iter().copied());
@@ -1211,8 +1211,6 @@ impl Analysis {
         }
         // AARCH64 ELF PLT Thunks (a byte analyzer at FORMAT_ANALYSIS: the first to run), and
         // the patterns of Function Start Search
-        // PcBegin of each FDE, for `start_hits_aarch64`
-        let mut eh_starts: HashSet<u32> = HashSet::new();
         let pattern_sets = match lang.start_search {
             StartSearch::Patterns(xml) => start_patterns(xml)?,
             _ => Vec::new(),
@@ -1221,27 +1219,17 @@ impl Analysis {
             let made = plt_thunks(&mut an, img)?;
             mgr.notify(Kind::Function, &made);
         }
-        if lang.eh_frame_code {
-            // GCC Exception Handlers (FORMAT_ANALYSIS.after().after()): the code at each FDE's
-            // PcBegin is disassembled where no function is (FrameDescriptionEntry.java:471-477);
-            // no function is made there.
-            // lean: only this of the analyzer, and only on AArch64 (x86-64: gccexcept.rs, "Not
-            // ported"); the call sites and landing pads of an LSDA are not disassembled
-            // (GccExceptionAnalyzer.java:226, 232). Upgrade: on x86-64 too, with those
-            match crate::gccexcept::pc_begins(img) {
-                Ok(starts) => {
-                    for a in starts.into_iter().filter_map(|a| u32::try_from(a).ok()) {
-                        eh_starts.insert(a);
-                        if !an.bodies.contains_key(&a) {
-                            queue.push(a);
-                            an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
-                        }
-                    }
-                }
-                Err(e) => an.warnings.push(format!("GCC exception tables: {e}")),
-            }
-        }
         mgr.notify(Kind::Byte, &exec().map(|s| s.addr).collect());
+        // AutoAnalysisManager.reAnalyzeAll tells the instruction and the data task lists of the
+        // whole program too: Function Start Search After Code and After Data are queued from the
+        // start, in this order, and the first call of each has all of memory
+        if matches!(lang.start_search, StartSearch::Patterns(_)) {
+            let all: BTreeSet<u32> = exec().map(|s| s.addr).collect();
+            mgr.notify(Kind::Instruction, &all);
+            mgr.notify(Kind::Data, &all);
+        }
+        // whether After Code and After Data had their first call
+        let mut searched_after = (false, false);
         // with `exact`, only the given functions are made (CreateFunctionCmd)
         let allowed: Option<HashSet<u32>> = exact.then(|| extra.iter().copied().collect());
         // the non-returning functions the bodies go by (FindNoReturnFunctionsAnalyzer's side);
@@ -1317,32 +1305,32 @@ impl Analysis {
                     queue.append(&mut tables_queue);
                     an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
                 }
-                // AArch64, AARCH64_LE_patterns.xml. Function Start Search (402): one search of the
-                // executable blocks, as the program is then. After Code (898,
-                // FunctionStartPostAnalyzer: the file has `after="defined"`): the search again
-                // at the instructions added.
-                // lean: After Data (FunctionStartDataPostAnalyzer, on data added) does not run:
-                // no analyzer here defines data in an AArch64 executable block
-                Task::StartSearchAfterData if matches!(lang.start_search, StartSearch::Patterns(_)) => {}
-                Task::StartSearch | Task::StartSearchAfterCode
+                // AArch64, AARCH64_LE_patterns.xml: Function Start Search (402), After Code (898,
+                // FunctionStartPostAnalyzer: the file has `after="defined"`) and After Data (898,
+                // FunctionStartDataPostAnalyzer) are one search (FunctionStartAnalyzer.added) on
+                // three schedules. The first call of each has the whole program, searched as the
+                // program is then: After Code's takes the starts that the code and functions made
+                // since allow, After Data's those right after the functions After Code's made (a
+                // function above ends checkAlreadyInFunctionAbove's question of references). A
+                // later call of After Code has the instructions added.
+                // lean: a later call of After Data searches nothing: its set is the data added,
+                // and no analyzer here defines data in an AArch64 executable block. Upgrade: the
+                // data added, with a sample that has data in `.text`
+                Task::StartSearch | Task::StartSearchAfterCode | Task::StartSearchAfterData
                     if matches!(lang.start_search, StartSearch::Patterns(_)) =>
                 {
-                    let (addrs, pure): (Vec<u32>, _) = match task {
-                        Task::StartSearch => {
-                            (exec().flat_map(|s| s.addr..s.addr + s.data.len() as u32).collect(), HashSet::new())
-                        }
-                        _ => (set.iter().copied().collect(), an.pure_data_refs()),
+                    let first = match task {
+                        Task::StartSearch => true,
+                        Task::StartSearchAfterCode => !std::mem::replace(&mut searched_after.0, true),
+                        _ => !std::mem::replace(&mut searched_after.1, true),
                     };
-                    let hits = an.start_hits_aarch64(
-                        img,
-                        sl,
-                        &mut p,
-                        &owner,
-                        &pattern_sets,
-                        addrs.into_iter(),
-                        &pure,
-                        &eh_starts,
-                    );
+                    let addrs: Vec<u32> = match task {
+                        _ if first => exec().flat_map(|s| s.addr..s.addr + s.data.len() as u32).collect(),
+                        Task::StartSearchAfterCode => set.iter().copied().collect(),
+                        _ => Vec::new(),
+                    };
+                    let pure = if matches!(task, Task::StartSearch) { HashSet::new() } else { an.pure_data_refs() };
+                    let hits = an.start_hits_aarch64(img, sl, &mut p, &owner, &pattern_sets, addrs.into_iter(), &pure);
                     an.start_apply(img, sl, &mut p, &mut owner, &mut queue, hits, false);
                     mgr.notify(Kind::OneTime, &an.possible_starts);
                 }
@@ -1437,6 +1425,12 @@ impl Analysis {
                     mgr.notify(Kind::OneTime, &an.possible_starts);
                 }
                 Task::StartSearchAfterData => an.start_search(img, sl, &mut p, &mut owner, &mut queue),
+                // checkIfCouldHaveFallThruTo reads the listing as the no-return analyzer left it
+                Task::SharedReturns if lang.shared_returns_noreturn => {
+                    std::mem::swap(&mut an.noreturn, &mut body_noreturn);
+                    an.shared_returns(&set);
+                    std::mem::swap(&mut an.noreturn, &mut body_noreturn);
+                }
                 Task::SharedReturns => an.shared_returns(&set),
                 Task::SlotJumps => slot_thunks = an.slot_jumps(img, sl, &mut p, &mut owner, &set),
                 // X86FunctionPurgeAnalyzer.canAnalyze: 32-bit only
@@ -2469,7 +2463,6 @@ impl Analysis {
         sets: &[StartSet],
         addrs: impl Iterator<Item = u32>,
         pure_data: &HashSet<u32>,
-        eh_starts: &HashSet<u32>,
     ) -> StartHits {
         let mut flows: HashSet<u32> = self.tables.values().flatten().copied().collect();
         for i in self.insns.values() {
@@ -2478,13 +2471,11 @@ impl Analysis {
             flows.extend(&i.rw);
         }
         let mut hits = StartHits::default();
-        // lean: measured, not ported. A match at code an FDE started (PcBegin), with no function
-        // right above, makes no function in Java 12.3 on arm64 `ls` (39 such starts); here its
-        // PcBegin counts as a reference that is no plain data reference
-        // (checkAlreadyInFunctionAbove). Java's own reference there is RefType.DATA
-        // (FrameDescriptionEntry.java:272), which that check passes over, so the cause in Java is
-        // not this one and is not traced. Upgrade: trace it (TraceCreators.java) and port it
-        flows.extend(eh_starts);
+        // GCC Exception Handlers' INDIRECTION references, from `.eh_frame_hdr`'s table to each
+        // function it lists (FdeTable.java:163-166): a flow type, so a match at code an FDE
+        // started is "already in a function above" (checkAlreadyInFunctionAbove) until a
+        // function is made right before it
+        flows.extend(self.frame_refs.iter().filter(|r| r.2).map(|r| r.1));
         for a in addrs.filter(|&a| a >= self.code_lo && a < self.code_hi && a.is_multiple_of(4)) {
             let Some(s) = img.block_of(a).filter(|s| s.exec) else { continue };
             let (d, o) = (&s.data, (a - s.addr) as usize);

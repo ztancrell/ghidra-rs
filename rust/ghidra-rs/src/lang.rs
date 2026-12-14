@@ -137,9 +137,10 @@ pub struct Language {
     pub context_by_address: bool,
 
     // --- what else takes the language
-    /// the console and the MCP server load its files (`load file`)
+    /// the console and the MCP server load its files (`load file`), and `analyze` takes
+    /// `--decomp-prelude` on them
     pub decompiler: bool,
-    /// `analyze` takes `--facts` and `--decomp-prelude` on its files
+    /// `analyze` takes `--facts` on its files (and `--decomp-prelude`, as with `decompiler`)
     pub facts: bool,
     /// how `analyze` names a file of the language where it refuses `--facts`, `--decomp-prelude`,
     /// `--store` and `--abi-callers`: the file and the step its port is at
@@ -162,24 +163,26 @@ pub struct Language {
     pub plt_thunks: Option<PltThunksFn>,
     /// used where a `thunk="true"` pattern of `StartSearch::Patterns` matches at a function
     pub plt_slot: Option<PltSlotFn>,
-    /// GCC Exception Handlers, in part: before the queue runs, the code at each FDE's PcBegin
-    /// is disassembled (AArch64)
-    pub eh_frame_code: bool,
     /// a byte that tells the no-return analyzer a call does not come back (x86: INT3, 0xcc)
     pub trap_byte: Option<u8>,
     /// the X86 Function Callee Purge analyzer runs (Java's canAnalyze: 32-bit x86)
     pub callee_purge: bool,
     /// the stack purge of each function is derived after the queue (`Analysis::stack_purges`)
     pub stack_purges: bool,
-    /// GCC Exception Handlers as a task of the queue, as PowerPC has it: its references to code
+    /// GCC Exception Handlers as a task of the queue (PowerPC, AArch64): its references to code
     /// (`.eh_frame_hdr`'s table, the PcBegin of each FDE) and the loader's `.got*` pointers
     /// (`Image::elf_pointers`) are the listing's, and the code at each FDE's PcBegin is
-    /// disassembled. lean: beside `eh_frame_code`, AArch64's older part of the same analyzer.
-    /// Upgrade: one form, on every ELF language
+    /// disassembled. lean: off for x86-64, where it is not measured. Upgrade: on every ELF language
     pub eh_frame_refs: bool,
     /// `StartSearch::Pairs`: a `<possiblefuncstart/>` match at an instruction in no function is
     /// a possible start too (FunctionStartAnalyzer.java:296-323). lean: off for Allegrex
     pub pairs_in_code: bool,
+    /// Shared Return Calls reads a call of a function the no-return analyzer has flagged by then
+    /// as not falling through (checkIfCouldHaveFallThruTo reads the listing, where
+    /// FindNoReturnFunctionsAnalyzer's CALL_RETURN overrides are). lean: on for AArch64 only,
+    /// where it is measured; elsewhere the task goes by the imports' flags. Upgrade: every
+    /// language, measured on mercs2 and Hatred
+    pub shared_returns_noreturn: bool,
     /// the stand-in for the processor's constant analyzer, as MIPS has it (MipsAddressAnalyzer):
     /// a register set to a constant plus an immediate is a reference, a call through a register
     /// the fold knows makes a function, and the Reference analyzer runs on each batch of functions
@@ -229,12 +232,12 @@ impl Language {
         plt_code: None,
         plt_thunks: None,
         plt_slot: None,
-        eh_frame_code: false,
         trap_byte: None,
         callee_purge: false,
         stack_purges: true,
         eh_frame_refs: false,
         pairs_in_code: false,
+        shared_returns_noreturn: false,
         const_analyzer: false,
         self_branch_jumps: false,
         skip_jumps: false,

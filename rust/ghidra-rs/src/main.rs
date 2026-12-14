@@ -26,6 +26,7 @@ const USAGE: &str = "usage: ghidra-rs disasm <binary|psp-prx> [--func <symbol>|-
                      abi-candidates <out.csv> <out.txt> [<verified-c-dir>]   (needs --facts)
        ghidra-rs prx-elf <psp-prx> <out.elf>        (the PRX as `analyze` loads it, relocated, as a plain ELF: the input of tools/mips-ref.sh)
        ghidra-rs prx-xml <psp-prx> <out.xml>        (the same image as a `<binaryimage>` file, which `decomp_dbg` and `ghidra-rs decompile` load: the input of tools/mips-decomp.sh)
+       ghidra-rs elf-xml <aarch64-elf> <out.xml>    (an AArch64 ELF as `analyze` loads it, as a `<binaryimage>` file: the input of tools/aarch64-decomp.sh)
        ghidra-rs gdt-protos <archive.gdt> <out>     (the prototype file of tools/ghidra-protos.sh, from the archive)
        ghidra-rs dwarf <elf> <out>                  (the DWARF import's data types and signatures, as tools/ghidra/DumpDwarf.java)
        ghidra-rs decompile -i <script> [--store <file> [--new-store]]
@@ -52,7 +53,17 @@ fn run() -> Result<(), String> {
     if args.len() == 3 && args[0] == "prx-xml" {
         let data = std::fs::read(&args[1]).map_err(|e| format!("{}: {e}", args[1]))?;
         let image = ghidra_rs::analysis::Image::from_prx(&data).map_err(|e| format!("{}: {e}", args[1]))?;
-        return std::fs::write(&args[2], prx_xml(&image)).map_err(|e| format!("{}: {e}", args[2]));
+        return std::fs::write(&args[2], image_xml(&image, ghidra_rs::console::ALLEGREX_ARCH))
+            .map_err(|e| format!("{}: {e}", args[2]));
+    }
+    if args.len() == 3 && args[0] == "elf-xml" {
+        let data = std::fs::read(&args[1]).map_err(|e| format!("{}: {e}", args[1]))?;
+        let image = ghidra_rs::analysis::Image::from_elf(&data).map_err(|e| format!("{}: {e}", args[1]))?;
+        if image.lang.id != ghidra_rs::lang::aarch64::AARCH64.id {
+            return Err(format!("{}: elf-xml takes an AArch64 ELF, not a file of {}", args[1], image.lang.id));
+        }
+        return std::fs::write(&args[2], image_xml(&image, ghidra_rs::console::AARCH64_ARCH))
+            .map_err(|e| format!("{}: {e}", args[2]));
     }
     if args.len() == 3 && args[0] == "prx-elf" {
         let data = std::fs::read(&args[1]).map_err(|e| format!("{}: {e}", args[1]))?;
@@ -284,13 +295,15 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
-/// `prx-xml`: a PSP PRX as `Image::from_prx` loads it, as the `<binaryimage>` file of Ghidra's
-/// console decompiler (`LoadImageXml`): one `<bytechunk>` per section, `readonly` as the section
-/// is, without the bytes a `SHT_NOBITS` section has no file bytes for (unmapped on both engines).
-/// The system's libbfd reads no MIPS ELF, so this is how the reference gets the relocated image.
-fn prx_xml(image: &ghidra_rs::analysis::Image) -> String {
+/// `prx-xml` and `elf-xml`: a PSP PRX as `Image::from_prx` loads it, or an AArch64 ELF as
+/// `Image::from_elf` does (relocated, a PIE at 0x100000), as the `<binaryimage>` file of Ghidra's
+/// console decompiler (`LoadImageXml`) with this `arch`: one `<bytechunk>` per section, `readonly`
+/// as the section is, without the bytes a `SHT_NOBITS` section has no file bytes for (unmapped on
+/// both engines). The system's libbfd reads neither file, so this is how the reference gets the
+/// relocated image.
+fn image_xml(image: &ghidra_rs::analysis::Image, arch: &str) -> String {
     use std::fmt::Write;
-    let mut out = format!("<binaryimage arch=\"{}\">\n", ghidra_rs::console::ALLEGREX_ARCH);
+    let mut out = format!("<binaryimage arch=\"{arch}\">\n");
     for s in &image.sections {
         let data = &s.data[..s.data.len() - s.zero_tail as usize];
         if data.is_empty() {
@@ -677,8 +690,10 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
     } else {
         <&ghidra_rs::lang::Language>::default()
     };
-    if !lang.facts && (abi.is_some() || store.is_some() || facts.is_some() || prelude.is_some()) {
-        return Err(format!("{path}: --abi-callers, --store, --facts and --decomp-prelude do not take {}", lang.stage));
+    let no_prelude = prelude.is_some() && !lang.decompiler;
+    if !lang.facts && (abi.is_some() || store.is_some() || facts.is_some() || no_prelude) {
+        let prelude = if lang.decompiler { "" } else { " and --decomp-prelude" };
+        return Err(format!("{path}: --abi-callers, --store, --facts{prelude} do not take {}", lang.stage));
     }
     let img = if is_prx {
         analysis::Image::from_prx(&data)
