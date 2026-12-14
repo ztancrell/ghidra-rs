@@ -98,3 +98,29 @@ fn decode_mips32be_and_mips64le() {
         ("daddiu sp, sp, -0x110", vec!["sp = INT_ADD sp, 0xfffffffffffffef0:8".to_string()])
     );
 }
+
+// `lang::for_elf` picks a MIPS language as Java does, by the `e_flags` rows of MIPS.opinion: a
+// file whose flags pick a language the registry has no row for is refused, where it would load
+// as `default`. The big-endian object (mips32r2, o32) with the flags of an n32 file (mips64r2,
+// EF_MIPS_ABI2: Java's `64-32addr`), with EF_MIPS_ARCH_ASE_MICROMIPS (`micro`) and as MIPS32 R6
+// (`R6`). The mips16 flag picks no other language: no row reads it.
+#[test]
+fn refuse_elf_flags_of_another_language() {
+    let file = data("mips32be-w1.elf");
+    assert_eq!(file[36..40], [0x70, 0, 0x10, 7]);
+    let with = |flags: u32| {
+        let mut file = file.clone();
+        file[36..40].copy_from_slice(&flags.to_be_bytes());
+        Image::from_elf(&file).map(|img| img.lang.id)
+    };
+    assert_eq!(with(0x7000_1007), Ok("MIPS:BE:32:default"));
+    assert_eq!(with(0x7400_1007), Ok("MIPS:BE:32:default")); // EF_MIPS_ARCH_ASE_M16
+    assert_eq!(with(0x7000_0007), Ok("MIPS:BE:32:default")); // no ABI flag: no row, taken as before
+    for (flags, variant) in [(0x8000_0027, "64-32addr"), (0x7200_1007, "micro"), (0x9000_1007, "R6")] {
+        let e = with(flags).unwrap_err();
+        assert!(
+            e.contains(&format!("`{variant}` variant")) && e.contains("no language of the processor registry"),
+            "{e}"
+        );
+    }
+}

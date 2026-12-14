@@ -47,6 +47,7 @@ const BE_PATTERNS: &str = include_str!("../../../../Ghidra/Processors/MIPS/data/
 const STOCK: Language = Language {
     arch: Some(object::Architecture::Mips),
     elf_machine: Some(&MipsElf),
+    elf_check: Some(elf_flags),
     // mips.sinc:177, `define alignment=2` (mips16 and micromips are 2 bytes)
     insn_align: 2,
     bad_step: 4,
@@ -435,4 +436,50 @@ fn put(img: &mut Image, at: u32, n: usize, v: u64) -> bool {
         false => s.data[o..o + n].copy_from_slice(&v.to_le_bytes()[..n]),
     }
     true
+}
+
+/// MIPS.opinion: the rows by which Java picks the MIPS language of an ELF from its `e_flags`.
+const OPINION: &str = include_str!("../../../../Ghidra/Processors/MIPS/data/languages/MIPS.opinion");
+
+/// The value of the attribute `name` of an XML tag.
+fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let named =
+        |&(i, _): &(usize, &str)| tag[..i].ends_with(char::is_whitespace) && tag[i + name.len()..].starts_with('=');
+    let at = tag.match_indices(name).find(named)?.0 + name.len() + 1;
+    tag[at..].trim_start().strip_prefix('"')?.split('"').next()
+}
+
+/// The registry's `elf_check` of the stock languages: Java's choice of the language by the
+/// `e_flags` of the header. The rows are MIPS.opinion's, of the ELF loader; of those the flags
+/// match, an ELF32 takes the ones of a 32-bit language, which a `64-32addr` one is, and an
+/// ELF64 the others (ElfLoader.findSupportedLoadSpecs). A file whose flags pick another
+/// language than the registry's row (`micro`, `R6`, `64-32addr` and its kin) is refused: it
+/// would be decoded as `default`. Flags no row matches are taken, as before: Java has no choice
+/// there and asks for a language. The mips16 flag is none the rows read.
+fn elf_flags(lang: &Language, header: &[u8]) -> Result<(), String> {
+    let wide = lang.elf.is_some_and(|e| e.1);
+    let at = if wide { 48 } else { 36 };
+    let flags: [u8; 4] = header.get(at..at + 4).and_then(|f| f.try_into().ok()).ok_or("no ELF header")?;
+    let flags = if lang.big_endian { u32::from_be_bytes(flags) } else { u32::from_le_bytes(flags) };
+    let rows = OPINION.split("loader=\"Executable and Linking Format (ELF)\"").nth(1).unwrap_or_default();
+    let rows = rows.split("</constraint>").next().unwrap_or_default().split("<constraint").skip(1);
+    // a row: `size`, `variant`, and `secondary`, the flags as 32 binary digits with a `.` for a
+    // bit that is not read
+    let pick = |row: &'static str| {
+        let row = row.split("/>").next()?;
+        let bits = attr(row, "secondary")?.strip_prefix("0b")?.chars().filter(|&c| !matches!(c, ' ' | '_'));
+        let (mask, value) =
+            bits.fold((0u32, 0u32), |(m, v), c| (m << 1 | u32::from(c != '.'), v << 1 | u32::from(c == '1')));
+        let size: u32 = attr(row, "size")?.parse().ok()?;
+        let variant = attr(row, "variant")?;
+        (flags & mask == value && (size > 32) == wide).then_some(variant)
+    };
+    let picks: Vec<&str> = rows.filter_map(pick).collect();
+    match picks.first() {
+        Some(variant) if !picks.contains(&"default") => Err(format!(
+            "MIPS ELF with e_flags {flags:#x}: Java takes it as the `{variant}` variant (MIPS.opinion), which is no language of the processor registry ({})",
+            super::ids()
+        )),
+        _ => Ok(()),
+    }
 }
