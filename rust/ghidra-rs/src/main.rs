@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 const USAGE: &str = "usage: ghidra-rs disasm <binary|psp-prx|raw|hex> [--func <symbol>|--addr <hex>] [--count N] [--pcode] [--context <name>=<value>] [--sla <file>] [raw and hex options]
-       ghidra-rs analyze <pe32|elf64|aarch64-elf|ppc32be-elf|arm-elf|psp-prx|raw|hex> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--blocks <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
+       ghidra-rs analyze <pe32|elf64|aarch64-elf|ppc32be-elf|arm-elf|mach-o|psp-prx|raw|hex> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--blocks <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
                          [--decomp-prelude <out>] [--facts <out> [--protos <file> | --gdt <archive>] [--exports <dir>]...] [--seeds <csv> | --functions-from <csv>]... [--store <file>] [--sla <file>] [raw and hex options]
            raw and hex options (a raw binary, an Intel HEX or a Motorola S-record file; the names of Java's -processor, -loader and -loader-<option>):
                      --processor <language id> [--loader BinaryLoader|IntelHexLoader|MotorolaHexLoader] [--loader-baseAddr <hex>] [--loader-blockName <name>]
@@ -154,7 +154,14 @@ fn run() -> Result<(), String> {
         }
     }
 
-    let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    // of a universal Mach-O file: the slice Java loads (`analysis::macho::thin`)
+    if ghidra_rs::analysis::macho::is_macho(&data) {
+        let slice = ghidra_rs::analysis::macho::thin(&data).map_err(|e| format!("{path}: {e}"))?;
+        if slice.len() != data.len() {
+            data = slice.to_vec();
+        }
+    }
     let own_sla = std::env::var_os("GHIDRA_RS_SLA").is_some() || args.iter().any(|a| a == "--sla");
     // a raw or hex file (`--processor`; analysis/raw.rs): swept from `--addr`, else from the
     // entry a hex file names, else from its first byte, to the end of the memory block
@@ -183,7 +190,11 @@ fn run() -> Result<(), String> {
     // byte order. A PSP PRX is Allegrex code; any other little-endian MIPS file, and a PRX swept
     // with a `.sla` of one's own, is taken as Ghidra's stock MIPS32
     let prx_file = ghidra_rs::psp::is_prx(&data);
-    let lang = ghidra_rs::lang::for_object(file.architecture(), file.is_little_endian(), prx_file && !own_sla)
+    // a Mach-O file of a CPU type Java's opinion files name takes that language (arm64:
+    // AARCH64:LE:64:AppleSilicon)
+    let lang = ghidra_rs::lang::for_macho(&data)
+        .ok()
+        .or_else(|| ghidra_rs::lang::for_object(file.architecture(), file.is_little_endian(), prx_file && !own_sla))
         .ok_or_else(|| {
             format!(
                 "{path}: {:?}, {} endian, is no language of the processor registry ({})",
@@ -744,14 +755,17 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
         None => None,
     };
     // the language of the file, from the processor registry (`lang.rs`): a PSP PRX's, an ELF's
-    // by its header, else the 32-bit PE's
+    // or a Mach-O file's by its header, else the 32-bit PE's
     let (is_prx, is_elf) = (ghidra_rs::psp::is_prx(&data), data.starts_with(b"\x7fELF"));
+    let is_macho = !is_prx && !is_elf && analysis::macho::is_macho(&data);
     let lang = if let Some(img) = &flat_img {
         img.lang
     } else if is_prx {
         ghidra_rs::lang::for_prx().ok_or(format!("{path}: no language of the processor registry takes a PSP PRX"))?
     } else if is_elf {
         ghidra_rs::lang::for_elf(&data).map_err(|e| format!("{path}: {e}"))?
+    } else if is_macho {
+        ghidra_rs::lang::for_macho(&data).map_err(|e| format!("{path}: {e}"))?
     } else {
         <&ghidra_rs::lang::Language>::default()
     };
@@ -766,12 +780,18 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
         let prelude = if lang.decompiler { "" } else { " and --decomp-prelude" };
         return Err(format!("{path}: --abi-callers, --store, --facts{prelude} do not take {}", lang.stage));
     }
+    // a Mach-O file is loaded and analyzed, no more (docs/ports/macho.md)
+    if is_macho && (abi.is_some() || store.is_some() || facts.is_some() || prelude.is_some()) {
+        return Err(format!("{path}: --abi-callers, --store, --facts and --decomp-prelude do not take a Mach-O file"));
+    }
     let img = if let Some(img) = flat_img {
         Ok(img)
     } else if is_prx {
         analysis::Image::from_prx(&data)
     } else if is_elf {
         analysis::Image::from_elf(&data)
+    } else if is_macho {
+        analysis::Image::from_macho(&data)
     } else {
         analysis::Image::from_pe(&data)
     }

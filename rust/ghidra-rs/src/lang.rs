@@ -23,6 +23,7 @@ pub mod x86;
 #[rustfmt::skip]
 pub static LANGUAGES: &[&Language] = &[
     &aarch64::AARCH64,
+    &aarch64::AARCH64_APPLE,
     &arm::ARM,
     &mips::ALLEGREX,
     &mips::MIPS32LE,
@@ -117,6 +118,9 @@ pub struct Language {
     pub elf_machine: Option<&'static dyn ElfMachine>,
     /// PE: the `Machine` of the file header
     pub pe_machine: Option<u16>,
+    /// the CPU type of the Mach-O files that are the language's, as Java's opinion file has it
+    /// (`primary`, loader "Mac OS X Mach-O"): `analysis::macho`
+    pub macho_cpu: Option<u32>,
     /// the language of a PSP PRX (`psp::is_prx`)
     pub prx: bool,
 
@@ -228,6 +232,7 @@ impl Language {
         elf: None,
         elf_machine: None,
         pe_machine: None,
+        macho_cpu: None,
         prx: false,
         big_endian: false,
         ptr_size: 4,
@@ -342,6 +347,24 @@ pub fn for_pe(machine: u16) -> Option<&'static Language> {
     LANGUAGES.iter().copied().find(|l| l.pe_machine == Some(machine))
 }
 
+/// The language of a Mach-O file by the CPU type of its header (`Language::macho_cpu`).
+pub fn for_macho_cpu(cpu: u32) -> Option<&'static Language> {
+    LANGUAGES.iter().copied().find(|l| l.macho_cpu == Some(cpu))
+}
+
+/// The language of a Mach-O file; of a universal one, that of the slice Java loads
+/// (`analysis::macho::thin`).
+pub fn for_macho(bytes: &[u8]) -> Result<&'static Language, String> {
+    use crate::analysis::macho;
+    let cpu = macho::Header::parse(macho::thin(bytes)?)?.cputype;
+    for_macho_cpu(cpu).ok_or_else(|| {
+        format!(
+            "Mach-O CPU type {cpu:#x} is no language of the processor registry that takes a Mach-O file ({})",
+            ids()
+        )
+    })
+}
+
 /// The language of a PSP PRX.
 pub fn for_prx() -> Option<&'static Language> {
     LANGUAGES.iter().copied().find(|l| l.prx)
@@ -372,9 +395,12 @@ mod tests {
                 assert!(l.elf.is_none() || (l.elf, l.big_endian) != (m.elf, m.big_endian), "{} {}", l.id, m.id);
                 assert!(l.arch.is_none() || (l.arch, l.big_endian, l.prx) != (m.arch, m.big_endian, m.prx), "{}", l.id);
                 assert!(l.pe_machine.is_none() || l.pe_machine != m.pe_machine, "{} {}", l.id, m.id);
+                assert!(l.macho_cpu.is_none() || l.macho_cpu != m.macho_cpu, "{} {}", l.id, m.id);
             }
         }
         assert_eq!(for_pe(object::pe::IMAGE_FILE_MACHINE_I386).map(|l| l.id), Some("x86:LE:32:default"));
+        assert_eq!(for_macho_cpu(0x0100_0007).map(|l| l.id), Some("x86:LE:64:default"));
+        assert_eq!(for_macho_cpu(0x0100_000c).map(|l| l.id), Some("AARCH64:LE:64:AppleSilicon"));
         assert_eq!(for_prx().map(|l| l.id), Some("Allegrex:LE:32:default"));
         assert_eq!(for_object(Architecture::Mips, true, false).map(|l| l.id), Some("MIPS:LE:32:default"));
         // ELFCLASS64, little endian, EM_AARCH64; the same bytes as a big-endian file are no language
