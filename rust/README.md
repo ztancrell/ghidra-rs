@@ -18,6 +18,8 @@ first big-endian target; `analyze` finds 330 of Java's 433 functions on Debian p
 `ls`, 11 extra ("PowerPC, step 1").
 ARM step 1 (2026-12-14): `disasm` and `analyze` take a little-endian ARM ELF32, ARM and Thumb
 ("ARM, step 1").
+PowerPC step 2 (2026-12-14): Repair Flow Damage runs on PowerPC, and `analyze` finds 406 of the
+433, 7 extra, with the disassembly Java starts at `.eh_frame`'s FDEs ("PowerPC, step 2").
 See `../DESIGN.md` for the scope and plan.
 
 ## Status (2026-12-06)
@@ -31,7 +33,7 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
 | 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-07, desktop, branch `own-gap` on master `9af12022f8`, "The own-facts gap on master `9af12022f8`"): 452 / 499 (90.6%) with Java's function list (2026-12-09, branch `own-gap-both` on master `30db070b4e`: the suspect-constant rule, the zero read from memory and a register's own symbol for no value, "Both rules together"; Superseded: 447 / 499 (89.6%) on branch `own-gap2` alone, "The suspect-constant rule", and 447 / 499 on branch `own-gap3` alone, "The zero read from memory, and the two open groups traced"; 442 / 499 (88.6%), 2026-12-07) and 265 / 499 (53.1%) with plain discovery (not rerun with these rules) (after master `4c6e25c532` merged) (with `--exports`, "The loader's purge of an import"). Superseded (2026-12-06): 425 / 499 (85.2%) with Java's function list on master `f86c2fdf00` (branch `own-silent`), 423 / 499 (84.8%) on branch `m3-rest` with master `a0dd7ff5e3`; the two together are not measured at this merge. With plain discovery 255 / 499 (51.1%) on both. Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
 | 3. Decompiler | most stages ported | M500 with Java's facts on branch `m3-loud5` with master `57b9fda692` merged (desktop, 2026-12-07, `d0dc9d1579`, "Java-facts gap, the float-extension join"): 487 / 499 (97.6%; loud 3, silent 9) against the Java C captured on the Mac; Superseded: 484 / 499 (loud 6, silent 9), branch `m3-rest` with master `a0dd7ff5e3` merged (desktop, 2026-12-06, "`m3-rest` brought up to master"), the code of master `57b9fda692`; 480 / 499 (loud 10, silent 9), master `a0dd7ff5e3` before `m3-rest`; 489 / 499, 0 silent, against an earlier capture not on the desktop now; branch `m3-rest` 493 / 499 (2026-11-25), against that earlier capture too; branch `m3-loud6` (from `m3-rest` with master merged in) 494 / 499 and branch `m3-loud5` (from `m3-loud6`) 496 / 499 (MacBook, 2026-12-04), against that earlier capture too |
-| 4. More processors, project DB | in part | MIPS-1, -2, -5 done; on the retail SOCOM `BOOT.BIN` (2026-12-09): MIPS-3 13,592 / 13,593 of Java's functions, 13,559 with Java's body (switch tables by pattern), MIPS-4 first step 500 / 500 `print C` identical on `socom-retail500`, 49 / 50 on `socom-retail50` (branch `mips-m4-all`; Superseded: 499 / 500 before the join of two call inputs, and the beta's 11,398 / 11,399 and 497 / 500); AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 3 (2026-12-14): `analyze` finds 430 / 439 of Java 12.3's functions on it, 6 extra (Function Start Search, the PLT thunks, the FDE starts, switch tables by pattern: "AArch64, step 3"; Superseded: step 2's 258 / 439, 0 extra), decompiler not started (Superseded: "analysis and decompiler not started"); PowerPC step 1 (2026-12-14): `disasm` identical to the C++ engine on 34,248 / 34,248 words of Debian ports' powerpc `ls` (PowerPC:BE:32:default, the first big-endian target), `analyze` finds 330 / 433 of Java 12.3's functions on it, 11 extra (no thunks, switch recovery, address analyzer or Repair Flow Damage yet: "PowerPC, step 1"), decompiler not started; ARM step 1 (2026-12-14, branch `arm32-s1`): `disasm` identical to the C++ engine on the whole `.text` of Debian's armhf `ls`, as an ARM sweep (17,762 decoded) and as a Thumb sweep (20,798), 0 differing lines; `analyze` finds 185 / 283 of Java 12.3's functions on it, 13 extra (no pattern search, ARM constant analyzer or PLT thunks yet: "ARM, step 1"), decompiler not started (Superseded: "ARM (32-bit) not started"); project store in part |
+| 4. More processors, project DB | in part | MIPS-1, -2, -5 done; on the retail SOCOM `BOOT.BIN` (2026-12-09): MIPS-3 13,592 / 13,593 of Java's functions, 13,559 with Java's body (switch tables by pattern), MIPS-4 first step 500 / 500 `print C` identical on `socom-retail500`, 49 / 50 on `socom-retail50` (branch `mips-m4-all`; Superseded: 499 / 500 before the join of two call inputs, and the beta's 11,398 / 11,399 and 497 / 500); AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 3 (2026-12-14): `analyze` finds 430 / 439 of Java 12.3's functions on it, 6 extra (Function Start Search, the PLT thunks, the FDE starts, switch tables by pattern: "AArch64, step 3"; Superseded: step 2's 258 / 439, 0 extra), decompiler not started (Superseded: "analysis and decompiler not started"); PowerPC step 1 (2026-12-14): `disasm` identical to the C++ engine on 34,248 / 34,248 words of Debian ports' powerpc `ls` (PowerPC:BE:32:default, the first big-endian target), PowerPC step 2 (2026-12-14): `analyze` finds 406 / 433 of Java 12.3's functions on it, 7 extra, with GCC Exception Handlers' disassembly at the FDEs and Repair Flow Damage on (no thunks, switch recovery or address analyzer yet: "PowerPC, step 2"; Superseded: 330 / 433, 11 extra, the repair off, "PowerPC, step 1"), decompiler not started; ARM step 1 (2026-12-14, branch `arm32-s1`): `disasm` identical to the C++ engine on the whole `.text` of Debian's armhf `ls`, as an ARM sweep (17,762 decoded) and as a Thumb sweep (20,798), 0 differing lines; `analyze` finds 185 / 283 of Java 12.3's functions on it, 13 extra (no pattern search, ARM constant analyzer or PLT thunks yet: "ARM, step 1"), decompiler not started (Superseded: "ARM (32-bit) not started"); project store in part |
 
 There is no single overall percentage: two of four milestones are done, and the open work
 in 3 and 4 is not sized. The `m3-rest` `tools/bars.sh` pass is measured (2026-12-07, desktop):
@@ -11073,6 +11075,8 @@ PowerPC files are refused.
   Tables as Java has it (runs of 2+ code pointers stand in, as on x86-64), the PowerPC address
   analyzer, switch recovery (the cases of a `bctr` are not followed), thunks of the PLT call
   stubs, `get_pc_thunk_lr`, the exception tables, Function ID, DWARF.
+  Superseded: Repair Flow Damage runs, and the exception tables' FDEs are disassembled at
+  ("PowerPC, step 2").
 
 ### The sample
 
@@ -11161,6 +11165,10 @@ between them was not measured:
 - Switch cases: 16 `bctr` outside the 241 stubs, none followed.
 - Not checked: what else stops a flow.
 
+Superseded: the trace of step 2 names what brings that code in Java. It is the disassembly GCC
+Exception Handlers starts at each FDE (26,925 of the 31,630 instructions), then the switch
+cases; no instruction comes from a code pointer in data ("PowerPC, step 2").
+
 The 11 only ghidra-rs has (0x16420, 0x17450, 0x19580, 0x197b0, 0x1a040, 0x1c040, 0x1c1e0,
 0x1c390, 0x1c440, 0x1c4f0, 0x2edf0): Java has an instruction at each and no function; 8 are
 targets of a relocated pointer. Which step makes them here was not traced (7 were there
@@ -11183,9 +11191,138 @@ listing holds no such reference outside the tables' runs, Java does. So it is no
 PowerPC (`lean:` in `Analysis::run`) until those references are there. Why the port of
 AddressTableAnalyzer finds fewer tables here than the runs of 2+ was not examined.
 
+Superseded: the repair runs on PowerPC and the `lean:` note is gone ("PowerPC, step 2"). What
+it lacked was not pointer data but the code and the references of the exception tables.
+
 Tests: `discover_functions_ppc32be`, `load_elf_ppc32be_header` (`tests/analysis.rs`). The
 loader's relocations and EXTERNAL block have no test of their own; the sample above is their
 check. No other PowerPC file was tried.
+
+## PowerPC, step 2 (branch `ppc-s2`, 2026-12-14)
+
+Repair Flow Damage runs on PowerPC, and `analyze` finds 406 of Java's 433 functions on Debian
+ports' powerpc `ls`, 7 extra (step 1: 330, 11 extra, the repair off). What step 1 took for the
+missing piece, references from pointer data, was not it: a trace of Java's analyzers shows that
+Java gets this file's code from the exception tables, and that their references are what keeps
+the repair from clearing it.
+
+### What Java does on this file (traced)
+
+`tools/ghidra/TraceCode.java` is a pre-script like `TraceCreators.java`: it wraps every
+analyzer's `added` and `removed` and logs the code units, memory references and functions each
+call makes or clears, and first the listing as the loader left it. The traced run's functions
+and instructions are the reference's (`cmp` of both dumps). A project directory under `.claude/`
+is refused by Ghidra, so the throwaway project goes elsewhere.
+
+```sh
+T=$PWD/target/ppc-trace; mkdir -p $T
+JAVA_HOME=/usr/lib/jvm/java-25-openjdk target/java123/ghidra_12.3_DEV/support/analyzeHeadless <project dir> p \
+  -import target/corpus-ppc/x/usr/bin/ls -processor PowerPC:BE:32:default -scriptPath $PWD/tools/ghidra \
+  -preScript TraceCode.java $T/trace.log -postScript TraceCode.java $T/final.log final \
+  -postScript DumpPurges.java $T/ls.java -postScript DumpInstructions.java $T/ls.java.insns
+```
+
+| | |
+|---|---|
+| instructions from the disassembly GCC Exception Handlers queues, one at each FDE's PcBegin | 26,925 |
+| instructions from Decompiler Switch Analysis (the switch cases) | 4,720 |
+| instructions from Disassemble Entry Points | 147 |
+| instructions from Reference, Data Reference or Create Address Tables (code at a pointer in data) | 0 |
+| pointers the loader makes | 414: every entry of `.got2` (408) and `.got` (4), the init and fini arrays (2); 412 keep a reference |
+| pointers the Reference analyzer makes | 141 |
+| pointers Create Address Tables makes | 209 |
+| entries of `.eh_frame_hdr`'s table, each with an INDIRECTION reference to its function | 323 |
+| functions made | 391 after Subroutine References, 14 by the delayed creator of possible starts (after Data Reference), 11 after Shared Return Calls, 4 after Function Start Search After Data, 12 others |
+| non-returning functions | 16: 0x31aa0, 0x33fa0 and 14 PLT call stubs, thunks of non-returning imports (ghidra-rs finds the two and one stub, 0x34d70) |
+| Repair Flow Damage | 20 ranges cleared, 50 instructions, each of them twice; no function removed |
+
+`RefType.INDIRECTION` is a flow type. So a function `.eh_frame_hdr` lists is never a repair
+location (`hasFlowRefInto`), is no part of a cleared flow (a flow comes in from outside), and
+would be disassembled again if it were cleared (`repairFlowsInto`). With that the repair clears
+only the dead instructions after a call that does not return.
+
+### What is ported
+
+- GCC Exception Handlers' disassembly (`GccExceptionAnalyzer`; `FrameDescriptionEntry.create`,
+  FrameDescriptionEntry.java:467-477): a task at the analyzer's priority
+  (FORMAT_ANALYSIS.after().after()) disassembles at each FDE's PcBegin where the loader made
+  no function. No function is made there; the calls of the new code make theirs.
+  `gccexcept::frames` reads `.eh_frame_hdr` (EhFrameHeaderSection.analyzeSection,
+  FdeTable.create) and `.eh_frame` in the image's byte order, with the 4-byte PcRange of a
+  32-bit program: 323 FDEs and 323 table entries on the sample, as in Java.
+- Its references to code (`Analysis::frame_refs`): the INDIRECTION reference of each table
+  entry's `initial_loc` (FdeTable.java:163-166) and the DATA reference of each FDE's PcBegin
+  field (createPcBegin). The repair has them as `Ref::Indirection`, a flow that is no call and
+  no jump, in `findRepairLocations`, the prune test and `repairFlowsInto`.
+- The loader's `.got*` pointers (ElfDefaultGotPltMarkup.processGOTSections, processGOT,
+  createPointer; `Image::elf_pointers`): 410 keep their reference on the sample, Java's 412
+  less the two arrays'. They are pointer data (`table_slots`), which the repair goes by.
+  PowerPC_ElfExtension.processDynamicPpcGotEntry moves the GOT entry DT_PPC_GOT names.
+- Repair Flow Damage is on for PowerPC (`Analysis::run`). Its warning about references from
+  pointer data it does not hold (98 addresses in step 1) no longer fires on the sample.
+- A possible function start at an instruction (FunctionStartAction.applyActionToSet,
+  FunctionStartAnalyzer.java:296-323): a `<possiblefuncstart/>` match at an instruction in no
+  function is a possible start unless checkAlreadyInFunctionAbove, which counts the table's
+  INDIRECTION references. The delayed creator then makes it a function.
+
+Each is PowerPC only and marked `lean:` where Java does the same on other targets: the
+exception analyzer's disassembly and references and the loader's pointers on x86-64 and
+AArch64, the possible start at an instruction on MIPS. Not ported, named in the warning: the
+analyzer's disassembly at call sites and landing pads with their protected locations
+(`disassembleIfNeeded`; the sample has no LSDA), `.debug_frame`, the pointers the Reference
+analyzer and Create Address Tables make. A `DW_EH_PE_absptr` value in a 32-bit image stops the
+reading loudly (4 bytes there, DwarfDecoderFactory.java:136-152; the sample has none).
+
+### Against Java 12.3 (2026-12-14)
+
+The reference run of step 1, and `tools/aarch64-ref.sh` as there.
+
+| | |
+|---|---|
+| Java's functions (outside EXTERNAL) | 433 |
+| ghidra-rs's functions | 413 |
+| in both | 406 |
+| only Java | 27 |
+| only ghidra-rs | 7 |
+| lines identical (entry, thunk, body, no-return) | 152 |
+| instructions | Java 31,630, ghidra-rs 26,771 |
+
+| variant | in both | only Java | only ghidra-rs | instructions |
+|---|---|---|---|---|
+| step 1: runs of 2+ pointers, pattern pairs, no repair | 330 | 103 | 11 | 20,217 |
+| the FDEs' disassembly and references, the `.got*` pointers, repair on | 397 | 36 | 7 | 26,771 |
+| and possible starts at instructions (this branch) | 406 | 27 | 7 | 26,771 |
+
+The repair ran 3 times, cleared 134 instructions, removed no function and disassembled none
+again (Java: 50 instructions). Which instructions it clears beyond Java's was not broken down.
+
+The 27 only Java has:
+
+| count | what | cause |
+|---|---|---|
+| 11 | 0x177a0, 0x18c90, 0x1d380, 0x2c260, 0x307d0 and the PLT call stubs 0x34380, 0x34510, 0x347c0, 0x34850, 0x34e50, 0x34e80 | each `bl` to them (23, all checked against the trace) lies in a switch case, code Java's Decompiler Switch Analysis disassembles: the cases of a `bctr` are not followed |
+| 7 | 0x173f0, 0x291e0, 0x29290, 0x294d0, 0x2b9e0, 0x2fab0, 0x2fc90 | no `bl` or `b` names them, a `.got2` pointer does (looked up for 3). Java makes each in a command queued in its second pass, after the PowerPC address analyzer's references (a PARAM reference of an instruction to 0x173f0 was seen); the address analyzer is not ported, and the command was not traced further |
+| 5 | 0x17360, 0x19070, 0x26980, 0x2f610, 0x31510 | `stwu r1; mfspr r0,LR` right after a `bl` to a non-returning function: no pattern pair (a `bl` is no pre-pattern); the `<pattern>` with `after="defined"` matches, which is not applied (`StartAct::NotApplied`) |
+| 4 | 0x173a0, 0x254b0, 0x2fba0, 0x2fd80 | a pattern pair right after the end of a function Java makes late (0x17360, 0x25430, 0x2fab0, 0x2fc90): Java finds it when it searches again after new functions; here the search runs once, when the code above is in no function |
+
+The 7 only ghidra-rs has (0x16420, 0x17450, 0x197b0, 0x19e50, 0x19f60, 0x1a040, 0x1a2a0): the
+Shared Return Calls port makes them in its first run (390 functions), each the target of
+unconditional `b`s in FDE code that lies in no function. Java has these `b`s, no conditional
+branch to the targets, and "assume contiguous functions" on (no `.pspec` property turns it
+off), and makes no function there. Why its SharedReturnAnalysisCmd does not was not traced.
+
+ghidra-rs holds 4,859 instructions fewer than Java, net: Java's Decompiler Switch Analysis
+brings 4,720 (16 `bctr`, none followed here). The rest was not broken down: what the repair
+clears beyond Java's 50, less the code ghidra-rs goes on disassembling after a call of one of
+the 13 non-returning PLT stubs it does not know as such (a stub is no thunk here); 24 words in
+its function ranges held no Java instruction, counted before the last change.
+
+What this run does not show: one file, C, with no LSDA (the call sites, landing pads and
+protected locations of the exception analyzer were not exercised), no `absptr` encoding and
+`DT_PPC_GOT`'s GOT; no other PowerPC file was tried, and x86-64, AArch64 and MIPS run as before.
+
+Tests: `frames_of_a_big_endian_image` (`src/gccexcept.rs`),
+`repair_leaves_a_fallthrough_an_indirection_refers_to` (`src/analysis/repair.rs`).
 
 ## Verifying against the C++ engine
 
