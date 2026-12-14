@@ -309,10 +309,10 @@ The steps, in order. `<p>` is a short name of the processor (`ppc`), `<P>` its d
    (`ghidra-rs/src/analysis/elf.rs`), which the entry's `elf_machine` names: `tables` (which of
    `SHT_RELA`, `SHT_REL` and `SHT_RELR` the port reads) and `relocate`, a port of Java's
    `<P>_ElfRelocationHandler` on the helpers of `RelocCx` (`bind`, `put`, `add_in_place`,
-   `dynamic`, `defined`, `moved`); `evaluate_symbol`, `creating_function` and `process_got_plt`
+   `dynamic`, `defined`, `symbol_address`, `moved`); `evaluate_symbol`, `creating_function` and `process_got_plt`
    where Java's `<P>_ElfExtension` has them (`Ppc32Elf` and `ArmElf` are the models). The loader
    (`Image::from_elf`) is shared and is not edited. An
-   entry without `elf_machine` is decoded only (`MIPS32LE`). Another file format is a loader of
+   entry without `elf_machine` is decoded only. Another file format is a loader of
    its own that sets `Image::lang` and `Image::format`.
 4. **The reference disassembler.** `tools/sleigh_ref.cc` picks the context defaults by the
    name of the `.sla`: add the processor's (the `<context_set>` of its `.pspec`) and rebuild
