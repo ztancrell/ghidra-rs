@@ -749,6 +749,8 @@ pub struct Analysis {
     /// MIPS: computed jumps (`jr` of a register other than `ra`) `mips_switch_table` found no
     /// table and bound for.
     pub mips_switch_misses: BTreeSet<u32>,
+    /// AArch64: the `br` of a switch whose table or bound `aarch64_switch_table` did not find.
+    pub aarch64_switch_misses: BTreeSet<u32>,
     /// MIPS: every code address a walk of `propagate` found a `jalr` to call. An instruction
     /// has one `computed`; Java makes a COMPUTED_CALL reference for each value a flow brings
     /// (cases of a switch that set a register and share one `jalr`).
@@ -787,6 +789,9 @@ pub struct Analysis {
     pub thunks: HashMap<u32, Option<u32>>,
     /// The thunks CreateFunctionCmd made (`resolve_thunk`): thunk -> thunked function.
     pub thunk_of: BTreeMap<u32, u32>,
+    /// AArch64: the thunks of an external function that `plt_thunks` and `pattern_thunk` made:
+    /// thunk -> the import slot its PLT entry jumps through.
+    pub ext_thunks: HashMap<u32, u32>,
     /// During `run`: the function whose body holds each instruction (Ghidra's bodies do not
     /// overlap); emptied when `run` ends.
     body_owner: HashMap<u32, u32>,
@@ -976,7 +981,35 @@ enum StartAct {
     FuncAfterDefined,
     Boundary,
     PossibleFunc,
+    /// `<possiblefuncstart after="defined" .../>` (AARCH64_LE_patterns.xml)
+    PossibleFuncAfterDefined,
+    /// no action: the patterns of aarch64-pltThunks.xml, which their analyzer applies itself
+    Nothing,
 }
+
+/// The actions of one pattern, in the file's order: an optional `<codeboundary/>`, then at most
+/// one `<funcstart/>` or `<possiblefuncstart/>` with its attributes
+/// (FunctionStartAction.restoreXmlAttributes, FunctionStartAnalyzer.java:564-679).
+#[derive(Clone, Copy, Debug)]
+struct StartActs {
+    kind: StartAct,
+    /// a `<codeboundary/>` stands before the function action
+    boundary: bool,
+    /// `validcode="N"`: that many instructions must decode in a row from the match
+    /// (validCodeMin, and validCodeMax with it); 0 for none
+    validcode: u32,
+    /// `validcode="function"`: only at the entry of a function (validFunction)
+    valid_function: bool,
+    /// `thunk="true"`: the function there becomes a thunk (isThunk)
+    thunk: bool,
+}
+
+/// AARCH64_LE_patterns.xml, the pattern file of AARCH64:*:64:* (patternconstraints.xml), read as
+/// data at build time
+const AARCH64_PATTERNS: &str = include_str!("../../../Ghidra/Processors/AARCH64/data/patterns/AARCH64_LE_patterns.xml");
+
+/// aarch64-pltThunks.xml, the patterns of AARCH64PltThunkAnalyzer, read as data at build time
+const AARCH64_PLT_PATTERNS: &str = include_str!("../../../Ghidra/Processors/AARCH64/data/aarch64-pltThunks.xml");
 
 /// A `<patternpairs>` set (prepatterns end right before the candidate), or a `<pattern>`: no
 /// prepatterns and no bit counts.
@@ -986,7 +1019,7 @@ struct StartSet {
     post: u32,
     pres: Vec<Vec<(u8, u8)>>,
     posts: Vec<Vec<(u8, u8)>>,
-    act: StartAct,
+    act: StartActs,
 }
 
 impl StartSet {
@@ -1045,21 +1078,58 @@ fn start_patterns(xml: &str) -> Result<Vec<StartSet>, String> {
         rest = after.split_once("-->").ok_or("pattern file: a comment does not end")?.1;
     }
     text.push_str(rest);
+    // a `#` starts a comment to the end of its line (aarch64-pltThunks.xml)
     let datas = |s: &str| -> Result<Vec<Vec<(u8, u8)>>, String> {
-        s.split("<data>").skip(1).map(|d| ditted(d.split_once("</data>").map_or(d, |(d, _)| d))).collect()
+        s.split("<data>")
+            .skip(1)
+            .map(|d| {
+                let d = d.split_once("</data>").map_or(d, |(d, _)| d);
+                ditted(&d.lines().map(|l| l.split_once('#').map_or(l, |(l, _)| l)).collect::<Vec<_>>().join(" "))
+            })
+            .collect()
     };
     let attr = |tag: &str, name: &str| -> Option<u32> {
         tag.split_once(&format!("{name}=\""))?.1.split_once('"')?.0.parse().ok()
     };
-    let act = |s: &str| -> Result<StartAct, String> {
+    let act = |s: &str| -> Result<StartActs, String> {
         let tags: Vec<&str> = s.split('<').skip(1).filter(|t| !t.starts_with("data>") && !t.starts_with('/')).collect();
-        match tags.as_slice() {
-            [t] if t.starts_with("codeboundary") => Ok(StartAct::Boundary),
-            [t] if t.starts_with("funcstart") && t.contains("after=\"defined\"") => Ok(StartAct::FuncAfterDefined),
-            [t] if t.trim_end().trim_end_matches('>').trim_end() == "funcstart/" => Ok(StartAct::Func),
-            [t] if t.trim_end().trim_end_matches('>').trim_end() == "possiblefuncstart/" => Ok(StartAct::PossibleFunc),
-            _ => Err(format!("pattern file: not ported: the actions {tags:?}")),
+        let bad = || format!("pattern file: not ported: the actions {tags:?}");
+        let boundary = tags.iter().any(|t| t.starts_with("codeboundary"));
+        let funcs: Vec<&str> = tags.iter().copied().filter(|t| !t.starts_with("codeboundary")).collect();
+        let mut acts = StartActs {
+            kind: if boundary { StartAct::Boundary } else { StartAct::Nothing },
+            boundary,
+            validcode: 0,
+            valid_function: false,
+            thunk: false,
+        };
+        let tag = match funcs.as_slice() {
+            [] => return Ok(acts),
+            [t] => t.trim_end().trim_end_matches('>').trim_end().trim_end_matches('/'),
+            _ => return Err(bad()),
+        };
+        let (name, attrs) = tag.split_once(char::is_whitespace).unwrap_or((tag, ""));
+        let mut after = false;
+        for kv in attrs.split_whitespace() {
+            let (k, v) = kv.split_once('=').ok_or_else(bad)?;
+            match (k, v.trim_matches('"')) {
+                ("after", "defined") => after = true,
+                ("validcode", "function") => acts.valid_function = true,
+                ("validcode", n) => acts.validcode = n.parse().map_err(|_| bad())?,
+                // the default (FunctionStartAnalyzer.java:209)
+                ("contiguous", "true") => {}
+                ("thunk", _) => acts.thunk = true,
+                _ => return Err(bad()),
+            }
         }
+        acts.kind = match (name, after) {
+            ("funcstart", false) => StartAct::Func,
+            ("funcstart", true) => StartAct::FuncAfterDefined,
+            ("possiblefuncstart", false) => StartAct::PossibleFunc,
+            ("possiblefuncstart", true) => StartAct::PossibleFuncAfterDefined,
+            _ => return Err(bad()),
+        };
+        Ok(acts)
     };
     let mut sets = Vec::new();
     let mut rest = text.as_str();
@@ -1121,6 +1191,7 @@ impl Analysis {
             slot_jumps_inside: HashSet::new(),
             pic_switch_misses: BTreeSet::new(),
             mips_switch_misses: BTreeSet::new(),
+            aarch64_switch_misses: BTreeSet::new(),
             computed_calls: BTreeSet::new(),
             possible_starts: BTreeSet::new(),
             start_after_defined: BTreeSet::new(),
@@ -1140,6 +1211,7 @@ impl Analysis {
             fixed_bodies: BTreeMap::new(),
             thunks: HashMap::new(),
             thunk_of: BTreeMap::new(),
+            ext_thunks: HashMap::new(),
             body_owner: HashMap::new(),
             warnings: Vec::new(),
             wide_flows: Default::default(),
@@ -1193,7 +1265,7 @@ impl Analysis {
             an.noreturn.extend(named.filter(|(_, n)| listed(n)).map(|(a, _)| a).collect::<Vec<_>>());
             an.warnings.push(
                 if img.aarch64 {
-                    "not ported for AArch64: Function Start Search (AARCH64_LE_patterns.xml), the AARCH64 ELF PLT Thunks analyzer (a PLT stub is a function only where a call names it, and no thunk), the decompiler's jump-table recovery (the cases of a `br` are not followed), the constant analyzer's references and computed calls (`adrp` pairs, `blr`), the GCC exception tables, Function ID, DWARF"
+                    "not ported for AArch64: the constant analyzer's references and computed calls (`adrp` pairs, `blr`), the GCC exception tables but the disassembly at each FDE's PcBegin, Function ID, DWARF"
                 } else {
                     "not ported for x86-64: Function ID, the PLT markup, the EXTERNAL block (in the facts only), DWARF; the X86 Function Callee Purge analyzer does not run on 64-bit (Java's canAnalyze)"
                 }
@@ -1328,13 +1400,18 @@ impl Analysis {
         // lean: not on x86-64, whose `<funcstart after="defined"/>` patterns are not applied
         // (`start_search_gcc64`). Upgrade: with those patterns
         let after_code = !img.elf64 && !img.mips;
-        if after_code {
+        // AArch64: AARCH64_LE_patterns.xml has `after="defined"` too; the instructions added
+        // are tracked for it (`told`), the x86-32 Reference analyzer below does not run
+        let told_code = after_code || img.aarch64;
+        if told_code {
             analyzers.push(analyzer(
                 "Function Start Search After Code",
                 Kind::Instruction,
                 priority::DATA_TYPE_PROPOGATION - 2,
                 Task::StartSearchAfterCode,
             ));
+        }
+        if after_code {
             // OperandReferenceAnalyzer ("Reference", an INSTRUCTION_ANALYZER at
             // REFERENCE_ANALYSIS, OperandReferenceAnalyzer.java:133-138): on the instructions
             // each task added.
@@ -1346,7 +1423,7 @@ impl Analysis {
         // pointers in data it has asked about
         let (mut op_refs, mut asked) = (Refs::default(), HashSet::new());
         // the instruction starts the instruction analyzers were told of (codeDefined)
-        let mut told = vec![false; if after_code { (an.code_hi - an.code_lo) as usize } else { 0 }];
+        let mut told = vec![false; if told_code { (an.code_hi - an.code_lo) as usize } else { 0 }];
         if img.mips {
             // the Reference and Data Reference analyzers (REFERENCE_ANALYSIS, after the constants
             // of the address analyzer): on each batch of functions
@@ -1367,6 +1444,33 @@ impl Analysis {
                 while a < end && owner[(a - an.code_lo) as usize] != 0 {
                     a += 1;
                 }
+            }
+        }
+        // AARCH64 ELF PLT Thunks (a byte analyzer at FORMAT_ANALYSIS: the first to run), and
+        // the patterns of Function Start Search
+        // PcBegin of each FDE, for `start_hits_aarch64`
+        let mut eh_starts: HashSet<u32> = HashSet::new();
+        let a64_sets = if img.aarch64 { start_patterns(AARCH64_PATTERNS)? } else { Vec::new() };
+        if img.aarch64 {
+            let made = an.plt_thunks(img)?;
+            mgr.notify(Kind::Function, &made);
+            // GCC Exception Handlers (FORMAT_ANALYSIS.after().after()): the code at each FDE's
+            // PcBegin is disassembled where no function is (FrameDescriptionEntry.java:471-477);
+            // no function is made there.
+            // lean: only this of the analyzer, and only on AArch64 (x86-64: gccexcept.rs, "Not
+            // ported"); the call sites and landing pads of an LSDA are not disassembled
+            // (GccExceptionAnalyzer.java:226, 232). Upgrade: on x86-64 too, with those
+            match crate::gccexcept::pc_begins(img) {
+                Ok(starts) => {
+                    for a in starts.into_iter().filter_map(|a| u32::try_from(a).ok()) {
+                        eh_starts.insert(a);
+                        if !an.bodies.contains_key(&a) {
+                            queue.push(a);
+                            an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
+                        }
+                    }
+                }
+                Err(e) => an.warnings.push(format!("GCC exception tables: {e}")),
             }
         }
         mgr.notify(Kind::Byte, &exec().map(|s| s.addr).collect());
@@ -1431,9 +1535,25 @@ impl Analysis {
                     queue.append(&mut tables_queue);
                     an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
                 }
-                // AArch64: AARCH64_LE_patterns.xml is not ported (its actions carry `validcode`,
-                // `contiguous` and `thunk`, which `start_patterns` does not read)
-                Task::StartSearch | Task::StartSearchAfterData if img.aarch64 => {}
+                // AArch64, AARCH64_LE_patterns.xml. Function Start Search (402): one search of the
+                // executable blocks, as the program is then. After Code (898,
+                // FunctionStartPostAnalyzer: the file has `after="defined"`): the search again
+                // at the instructions added.
+                // lean: After Data (FunctionStartDataPostAnalyzer, on data added) does not run:
+                // no analyzer here defines data in an AArch64 executable block
+                Task::StartSearchAfterData if img.aarch64 => {}
+                Task::StartSearch | Task::StartSearchAfterCode if img.aarch64 => {
+                    let (addrs, pure): (Vec<u32>, _) = match task {
+                        Task::StartSearch => {
+                            (exec().flat_map(|s| s.addr..s.addr + s.data.len() as u32).collect(), HashSet::new())
+                        }
+                        _ => (set.iter().copied().collect(), an.pure_data_refs()),
+                    };
+                    let hits =
+                        an.start_hits_aarch64(img, sl, &mut p, &owner, &a64_sets, addrs.into_iter(), &pure, &eh_starts);
+                    an.start_apply(img, sl, &mut p, &mut owner, &mut queue, hits, false);
+                    mgr.notify(Kind::OneTime, &an.possible_starts);
+                }
                 // x86win_patterns.xml is the PE's, x86-64gcc_patterns.xml the ELF's
                 Task::StartSearch | Task::StartSearchAfterData if img.elf64 => {
                     an.start_search_gcc64(img, sl, &mut p, &mut owner, &mut queue)?
@@ -1535,7 +1655,9 @@ impl Analysis {
                 let mut defined = BTreeSet::new();
                 let new: Vec<u32> = an.funcs.iter().copied().filter(|f| !an.bodies.contains_key(f)).collect();
                 for f in new {
-                    an.create_function(f, allowed.as_ref(), &mut Vec::new(), &mut defined);
+                    if an.create_function(f, allowed.as_ref(), &mut Vec::new(), &mut defined) && img.aarch64 {
+                        an.pattern_thunk(img, &a64_sets, f);
+                    }
                 }
                 // CreateFunctionCmd again on the function, now a thunk (functionDefined)
                 for (f, t) in slot_thunks {
@@ -1568,7 +1690,7 @@ impl Analysis {
                 mgr.notify(Kind::Function, &defined);
             }
             // AutoAnalysisManager.codeDefined: the instructions the task added
-            if after_code {
+            if told_code {
                 let mut added = BTreeSet::new();
                 for (o, (&b, t)) in owner.iter().zip(told.iter_mut()).enumerate() {
                     if b == 1 && !*t {
@@ -1631,6 +1753,13 @@ impl Analysis {
                 "not ported: Function Start Search's `after=\"defined\"` patterns (x86-64gcc_patterns.xml): {} matches at undefined bytes after something defined, no function made, first at 0x{:x}",
                 an.start_after_defined.len(),
                 an.start_after_defined.first().copied().unwrap_or(0)
+            ));
+        }
+        if !an.aarch64_switch_misses.is_empty() {
+            an.warnings.push(format!(
+                "not ported: the decompiler's jump-table recovery (DecompilerSwitchAnalyzer): {} switch jumps (`br` of a table offset added to an `adr`) whose table or bound the AArch64 pattern did not find, first at 0x{:x}",
+                an.aarch64_switch_misses.len(),
+                an.aarch64_switch_misses.first().copied().unwrap_or(0)
             ));
         }
         if !an.mips_switch_misses.is_empty() {
@@ -2110,6 +2239,9 @@ impl Analysis {
     /// CreateThunkFunctionCmd.getThunkedAddr steps over (CreateThunkFunctionCmd.java:568-572).
     /// The PE path keeps the one-instruction body.
     pub fn slot_thunk(&self, f: u32) -> Option<u32> {
+        if let Some(&slot) = self.ext_thunks.get(&f) {
+            return Some(slot);
+        }
         let (body, first) = (self.bodies.get(&f)?, self.insns.get(&f)?);
         let (jmp, n) = match first.nop && self.width == 8 {
             true => (self.insns.get(&(f + first.len as u32))?, 2),
@@ -2323,7 +2455,7 @@ impl Analysis {
                         continue;
                     }
                     let Some(set) = sets.iter().find(|s| s.hit(d, o)) else { continue };
-                    match set.act {
+                    match set.act.kind {
                         StartAct::FuncAfterDefined => {
                             if o == 0 || owner[at - 1] != 0 {
                                 self.start_after_defined.insert(a);
@@ -2332,7 +2464,10 @@ impl Analysis {
                         }
                         StartAct::Func => drop(self.funcs.insert(a)),
                         // none in x86-64gcc_patterns.xml
-                        StartAct::Boundary | StartAct::PossibleFunc => {}
+                        StartAct::Boundary
+                        | StartAct::PossibleFunc
+                        | StartAct::PossibleFuncAfterDefined
+                        | StartAct::Nothing => {}
                     }
                     queue.push(a);
                     self.descend(img, sl, p, owner, queue, &mut Vec::new());
@@ -2343,6 +2478,254 @@ impl Analysis {
                 return Ok(());
             }
         }
+    }
+
+    /// The slot a PLT entry at or right after `f` jumps through: `adrp x16, page` then
+    /// `ldr x17, [x16, #off]` among its first instructions (the value AARCH64PltThunkAnalyzer's
+    /// propagation has in x17 at the `br x17` is this slot's word).
+    fn plt_slot(img: &Image, f: u32) -> Option<u32> {
+        (0..3).map(|k| f + 4 * k).find_map(|a| {
+            let (adrp, ldr) = (img.read_u32(a)?, img.read_u32(a + 4)?);
+            if adrp & 0x9f00_001f != 0x9000_0010 || ldr & 0xffc0_03ff != 0xf940_0211 {
+                return None;
+            }
+            let imm = i64::from((adrp >> 5 & 0x7_ffff) << 2 | adrp >> 29 & 3);
+            let page = (i64::from(a) & !0xfff) + ((imm << 43 >> 43) << 12);
+            u32::try_from(page + i64::from(ldr >> 10 & 0xfff) * 8).ok()
+        })
+    }
+
+    /// AARCH64PltThunkAnalyzer.added (AARCH64PltThunkAnalyzer.java:118-160) on `.plt`, which
+    /// the loader disassembled: each match of aarch64-pltThunks.xml outside every function is a
+    /// thunk of the external function its slot names, its body the pattern's four instructions
+    /// (analyzePltThunk, CreateThunkFunctionCmd with thunkBody). Returns the thunks made.
+    // lean: the slot is read from the `adrp` and `ldr` words (`plt_slot`), where Java runs its
+    // SymbolicPropogator over the four instructions; only a slot that is an import makes a
+    // thunk (Java: any destination in memory, made a function first), the others are counted.
+    // Upgrade: the fold's value of x17 at the `br`, and createDestinationFunction
+    fn plt_thunks(&mut self, img: &Image) -> Result<BTreeSet<u32>, String> {
+        let mut made = BTreeSet::new();
+        let Some(plt) = img.section(".plt") else { return Ok(made) };
+        let sets = start_patterns(AARCH64_PLT_PATTERNS)?;
+        let mut unresolved = 0;
+        for o in (0..plt.data.len()).step_by(4) {
+            let a = plt.addr + o as u32;
+            if self.body_owner.contains_key(&a) || !sets.iter().any(|s| s.hit(&plt.data, o)) {
+                continue;
+            }
+            let body: Vec<u32> = (0..4).map(|k| a + 4 * k).collect();
+            let slot = Self::plt_slot(img, a).filter(|s| img.imports.contains_key(s));
+            match slot.filter(|_| body.iter().all(|b| self.insns.contains_key(b))) {
+                Some(slot) => {
+                    self.ext_thunks.insert(a, slot);
+                    self.set_body(a, body, &mut made);
+                }
+                None => unresolved += 1,
+            }
+        }
+        if unresolved > 0 {
+            self.warnings.push(format!(
+                "not ported: AARCH64 ELF PLT Thunks: {unresolved} PLT entries whose slot is no import, no thunk made"
+            ));
+        }
+        Ok(made)
+    }
+
+    /// FunctionStartAction's `thunk="true"` on the function at `f` (FunctionStartAnalyzer.java:
+    /// 331-335, CreateThunkFunctionCmd(addr, false)): where a thunk pattern of
+    /// AARCH64_LE_patterns.xml matches at its entry and the PLT slot it jumps through is an
+    /// import, the function is a thunk of that external function; its body stays.
+    // lean: applied when CreateFunctionCmd makes the function; Java applies it in the search at
+    // 402 to a function there already, and in FunctionStartFuncAnalyzer (498) to one made
+    // later. The slot is `plt_slot`'s, as in `plt_thunks`
+    fn pattern_thunk(&mut self, img: &Image, sets: &[StartSet], f: u32) {
+        let Some(s) = img.block_of(f) else { return };
+        if !sets.iter().any(|x| x.act.thunk && x.hit(&s.data, (f - s.addr) as usize)) {
+            return;
+        }
+        if let Some(slot) = Self::plt_slot(img, f).filter(|s| img.imports.contains_key(s)) {
+            self.ext_thunks.insert(f, slot);
+        }
+    }
+
+    /// PseudoDisassembler.checkValidSubroutine(entry, context, true, false, true) with
+    /// setMaxInstructions(max) (PseudoDisassembler.java:609-842), as FunctionStartAction asks
+    /// for `validcode="N"` (FunctionStartAnalyzer.java:271-281): at most `max` instructions
+    /// from `entry`, following fallthroughs, then jump targets. Returns the instructions in one
+    /// run from the entry (getLastCheckValidInstructionCount), or `None` where the code is not
+    /// valid: an instruction that does not decode, a conditional jump to its own fallthrough,
+    /// a call out of the executable blocks, a jump into the middle of an instruction, defined
+    /// data in the body.
+    // lean: checkPseudoBody's offcut references are not tested (no reference store).
+    // Upgrade: with `valid_subroutine`'s `dests`
+    fn valid_code_run(
+        &self,
+        img: &Image,
+        sl: &Sleigh,
+        p: &mut crate::sleigh::Parse,
+        owner: &[u8],
+        entry: u32,
+        max: u32,
+    ) -> Option<u32> {
+        if img.read_u32(entry) == Some(0) && img.read_u32(entry + 4) == Some(0) {
+            return None;
+        }
+        let mut body: BTreeMap<u32, u8> = BTreeMap::new();
+        let inside = |body: &BTreeMap<u32, u8>, t: u32| {
+            body.range(..=t).next_back().is_some_and(|(&s, &l)| t < s + u32::from(l))
+        };
+        // getNextTarget: the first untried target outside the body
+        let next_untried = |body: &BTreeMap<u32, u8>, untried: &mut Vec<u32>| {
+            while !untried.is_empty() {
+                let t = untried.remove(0);
+                if !inside(body, t) {
+                    return Some(t);
+                }
+            }
+            None
+        };
+        let (mut targets, mut untried) = (Vec::new(), Vec::new());
+        let mut fold = Fold::default();
+        let (mut count, mut run_end) = (0, entry);
+        let mut target = Some(entry);
+        for _ in 0..max {
+            let Some(a) = target else { break };
+            if !self.is_code(img, a) || img.aarch64 && !a.is_multiple_of(4) {
+                return None;
+            }
+            let i = self.decode(img, sl, p, a, &mut fold)?;
+            let next = a + u32::from(i.len);
+            if a == run_end {
+                run_end = next;
+                count += 1;
+            }
+            body.insert(a, i.len);
+            let jump = matches!(i.flow, Flow::Jump | Flow::CondJump).then_some(i.target).flatten();
+            let (mut new_target, mut fall) = (None, None);
+            if i.falls_through() {
+                // checkNonReturning
+                if i.flow == Flow::Call && i.target.is_some_and(|t| self.bodies.contains_key(&t) && self.is_noreturn(t))
+                {
+                    target = next_untried(&body, &mut untried);
+                    continue;
+                }
+                (new_target, fall) = (Some(next), Some(next));
+            } else {
+                if targets.contains(&next) {
+                    new_target = Some(next);
+                } else if let Some(t) = jump.filter(|&t| !inside(&body, t)) {
+                    new_target = Some(t);
+                }
+                if new_target.is_none() {
+                    new_target = next_untried(&body, &mut untried);
+                }
+            }
+            if let Some(t) = jump {
+                if fall == Some(t) {
+                    return None;
+                }
+                if self.bodies.contains_key(&t) {
+                    new_target = next_untried(&body, &mut untried);
+                } else {
+                    targets.push(t);
+                    untried.push(t);
+                }
+            }
+            if i.flow == Flow::Call && i.target.is_some_and(|t| !self.is_code(img, t) && img.block_of(t).is_some()) {
+                return None;
+            }
+            target = new_target;
+        }
+        if targets.iter().any(|&t| inside(&body, t) && !body.contains_key(&t)) {
+            return None;
+        }
+        // checkPseudoBody: no defined data in the body
+        let data = |(&s, &l): (&u32, &u8)| {
+            let o = (s - self.code_lo) as usize;
+            owner.get(o..o + l as usize).is_none_or(|b| b.iter().any(|&b| b >= 3))
+        };
+        (!body.iter().any(data)).then_some(count)
+    }
+
+    /// The search of FunctionStartAnalyzer.added (FunctionStartAnalyzer.java:795-833) over
+    /// `addrs` with AARCH64_LE_patterns.xml (`sets`), at instruction alignment (applyActionToSet
+    /// refuses another address, and nothing disassembles there). Every pattern that matches
+    /// applies its actions in order: `<codeboundary/>` schedules undefined bytes for
+    /// disassembly (CodeBoundaryAction.apply); the function action goes through
+    /// checkPreRequisites (`validcode="function"`: a function there, else nothing;
+    /// `after="defined"`: `after_defined`; `validcode="N"`: `valid_code_run`) and
+    /// applyActionToSet (undefined bytes: disassemble and take; an instruction in no function:
+    /// take unless `in_function_above`; in a function: nothing). `pure_data`: as
+    /// `start_hits_x86`.
+    // lean: `thunk="true"` is applied by `pattern_thunk` when the function is made
+    #[allow(clippy::too_many_arguments)]
+    fn start_hits_aarch64(
+        &self,
+        img: &Image,
+        sl: &Sleigh,
+        p: &mut crate::sleigh::Parse,
+        owner: &[u8],
+        sets: &[StartSet],
+        addrs: impl Iterator<Item = u32>,
+        pure_data: &HashSet<u32>,
+        eh_starts: &HashSet<u32>,
+    ) -> StartHits {
+        let mut flows: HashSet<u32> = self.tables.values().flatten().copied().collect();
+        for i in self.insns.values() {
+            flows.extend(i.target);
+            flows.extend(i.computed);
+            flows.extend(&i.rw);
+        }
+        let mut hits = StartHits::default();
+        // lean: measured, not ported. A match at code an FDE started (PcBegin), with no function
+        // right above, makes no function in Java 12.3 on arm64 `ls` (39 such starts); here its
+        // PcBegin counts as a reference that is no plain data reference
+        // (checkAlreadyInFunctionAbove). Java's own reference there is RefType.DATA
+        // (FrameDescriptionEntry.java:272), which that check passes over, so the cause in Java is
+        // not this one and is not traced. Upgrade: trace it (TraceCreators.java) and port it
+        flows.extend(eh_starts);
+        for a in addrs.filter(|&a| a >= self.code_lo && a < self.code_hi && a.is_multiple_of(4)) {
+            let Some(s) = img.block_of(a).filter(|s| s.exec) else { continue };
+            let (d, o) = (&s.data, (a - s.addr) as usize);
+            let state = owner[(a - self.code_lo) as usize];
+            for set in sets.iter().filter(|x| x.hit(d, o)) {
+                if set.act.boundary && state == 0 {
+                    hits.disassemble.insert(a);
+                }
+                let (possible, after) = match set.act.kind {
+                    StartAct::Func => (false, false),
+                    StartAct::FuncAfterDefined => (false, true),
+                    StartAct::PossibleFunc => (true, false),
+                    StartAct::PossibleFuncAfterDefined => (true, true),
+                    StartAct::Boundary | StartAct::Nothing => continue,
+                };
+                // checkPreRequisites; at a function (`validcode="function"`) nothing is taken
+                if set.act.valid_function
+                    || after && !self.after_defined(img, owner, a, &flows, pure_data)
+                    || set.act.validcode > 0
+                        && self
+                            .valid_code_run(img, sl, p, owner, a, set.act.validcode)
+                            .is_none_or(|n| n < set.act.validcode)
+                {
+                    continue;
+                }
+                let take = match state {
+                    0 => {
+                        hits.disassemble.insert(a);
+                        true
+                    }
+                    1 => !self.body_owner.contains_key(&a) && !self.in_function_above(owner, a, &flows),
+                    _ => false,
+                };
+                if take {
+                    let set = if possible { &mut hits.possible } else { &mut hits.funcs };
+                    set.insert(a);
+                }
+            }
+        }
+        // potentialFuncResult.subtract(funcResult)
+        hits.possible.retain(|a| !hits.funcs.contains(a));
+        hits
     }
 
     /// Function Start Search on MIPS, with ghidra-allegrex's `Allegrex_patterns.xml`
@@ -2368,7 +2751,7 @@ impl Analysis {
                 if owner[(a - self.code_lo) as usize] != 0 {
                     continue;
                 }
-                match sets.iter().find(|s| s.hit(&sec.data, o)).map(|s| s.act) {
+                match sets.iter().find(|s| s.hit(&sec.data, o)).map(|s| s.act.kind) {
                     Some(StartAct::Func) => starts.push(a),
                     Some(StartAct::PossibleFunc) => possible.push(a),
                     _ => {}
@@ -3744,7 +4127,16 @@ impl Analysis {
                             }
                         },
                         // AArch64: `switch_table` and `pic_switch_table` are x86 byte patterns
-                        false if img.aarch64 => None,
+                        false if img.aarch64 => {
+                            match self.aarch64_switch_table(img, a, &[&before[..], &recent[..]].concat()) {
+                                Some(Ok((table, cases, width))) => Some(((table, cases), width)),
+                                Some(Err(())) => {
+                                    self.aarch64_switch_misses.insert(a);
+                                    None
+                                }
+                                None => None,
+                            }
+                        }
                         false => self.switch_table(img, a, &recent).map(|t| (t, img.ptr_size())),
                     };
                     if found.is_none() && img.elf64 && !img.aarch64 {
@@ -3780,6 +4172,108 @@ impl Analysis {
                 a += len;
             }
         }
+    }
+
+    /// A switch of GCC on AArch64: `ldrb`/`ldrh`/`ldr`/`ldrsw off, [table, index, UXTW #s]`,
+    /// `adr base, label`, `add r, base, off, SXTB/SXTH/SXTW/UXTB/UXTH/UXTW #2`, `br r`: the
+    /// table holds each case's distance from `label` in instructions. The table is the
+    /// `adrp table, page; add table, table, #lo` before the load; the entry count is the
+    /// `cmp index, #N` whose `b.hi` (or `b.ls`, where the jump was reached through it) comes
+    /// right before, N + 1. Between that branch and the load only the table's `adrp` and `add`
+    /// and a `bti` may stand. Every case must lie in the jump's own section. `hist` is the
+    /// straight-line history before the jump, after that of the first jump that reached its
+    /// run. Returns the table, the cases and the entry width; Err: the jump has the form, but
+    /// its table or its bound was not found.
+    // lean: a pattern over the instruction words, as `mips_switch_table`. Java recovers the
+    // tables with the decompiler (DecompilerSwitchAnalyzer, at CODE_ANALYSIS on each function);
+    // a switch this does not resolve (the table's address kept in another register or on the
+    // stack, an index that is no plain `cmp`) is counted (`aarch64_switch_misses`). Upgrade:
+    // the decompiler's jump-table recovery, once it runs on AArch64
+    #[allow(clippy::type_complexity)]
+    fn aarch64_switch_table(&self, img: &Image, at: u32, hist: &[u32]) -> Option<Result<(u32, Vec<u32>, u32), ()>> {
+        let word = |a: u32| img.read_u32(a);
+        let hist: Vec<u32> = hist.iter().copied().filter(|&h| h != at).collect();
+        let [.., load_at, adr_at, add_at] = hist[..] else { return None };
+        let (br, add, adr, load) = (word(at)?, word(add_at)?, word(adr_at)?, word(load_at)?);
+        // add r, base, off, <extend> #2
+        let (r, base, off) = (br >> 5 & 31, add >> 5 & 31, add >> 16 & 31);
+        let extend = add >> 13 & 7;
+        if br & 0xffff_fc1f != 0xd61f_0000
+            || add & 0xffe0_1c00 != 0x8b20_0800
+            || add & 31 != r
+            || adr & 0x9f00_001f != 0x1000_0000 | base
+        {
+            return None;
+        }
+        let label = {
+            let imm = i64::from((adr >> 5 & 0x7_ffff) << 2 | adr >> 29 & 3);
+            i64::from(adr_at) + (imm << 43 >> 43)
+        };
+        // ldrb/ldrh/ldr/ldrsw off, [table, index, UXTW or LSL #s]
+        let width = match load & 0xffe0_0c00 {
+            0x3860_0800 => 1,
+            0x7860_0800 => 2,
+            0xb860_0800 | 0xb8a0_0800 => 4,
+            _ => return None,
+        };
+        if load & 31 != off || !matches!(load >> 13 & 7, 2 | 3) {
+            return None;
+        }
+        let (table_reg, index) = (load >> 5 & 31, load >> 16 & 31);
+        let found = (|| {
+            let mut k = hist.len() - 3;
+            let (mut lo, mut table) = (None, None);
+            // back over `bti`, and the table's `add` and `adrp`, to the bound's branch
+            let branch = loop {
+                k = k.checked_sub(1)?;
+                let w = word(hist[k])?;
+                if w & 0xffff_ff3f == 0xd503_241f {
+                    continue;
+                }
+                if w & 0xffc0_0000 == 0x9100_0000 && w & 31 == table_reg && w >> 5 & 31 == table_reg && lo.is_none() {
+                    lo = Some(w >> 10 & 0xfff);
+                } else if w & 0x9f00_001f == 0x9000_0000 | table_reg && table.is_none() {
+                    let imm = i64::from((w >> 5 & 0x7_ffff) << 2 | w >> 29 & 3);
+                    table = Some((i64::from(hist[k]) & !0xfff) + ((imm << 43 >> 43) << 12) + i64::from(lo?));
+                } else {
+                    break w;
+                }
+            };
+            // b.hi or b.ls, after cmp index, #N
+            let cmp = word(hist[k.checked_sub(1)?])?;
+            if !matches!(branch & 0xff00_001f, 0x5400_0008 | 0x5400_0009)
+                || cmp & 0x7fc0_001f != 0x7100_001f
+                || cmp >> 5 & 31 != index
+            {
+                return None;
+            }
+            let (table, n) = (u32::try_from(table?).ok()?, (cmp >> 10 & 0xfff) + 1);
+            let sec = img.block_of(at)?;
+            let data = img.block_of(table)?;
+            let mut cases = Vec::new();
+            for i in 0..n {
+                let o = (table - data.addr + i * width) as usize;
+                let b = data.data.get(o..o + width as usize)?;
+                let raw = b.iter().rev().fold(0u64, |v, &x| v << 8 | u64::from(x));
+                let bits = match extend & 3 {
+                    0 => 8,
+                    1 => 16,
+                    _ => 32,
+                };
+                let shift = 64 - bits.min(width * 8);
+                // SXTB, SXTH, SXTW (4..=6) sign-extend; a load narrower than the extension
+                // zero-extends first, but for `ldrsw`
+                let signed = extend >= 4 && (bits <= width * 8 || load & 0xffe0_0c00 == 0xb8a0_0800);
+                let v = if signed { ((raw << shift) as i64) >> shift } else { (raw << shift >> shift) as i64 };
+                let t = u32::try_from(label + v * 4).ok()?;
+                if !t.is_multiple_of(4) || t < sec.addr || (t - sec.addr) as usize >= sec.data.len() {
+                    return None;
+                }
+                cases.push(t);
+            }
+            Some((table, cases, width))
+        })();
+        Some(found.ok_or(()))
     }
 
     /// A PIC switch of GCC and clang on x86-64: `LEA base,[RIP + table]`, `MOVSXD r,dword ptr
@@ -4656,6 +5150,7 @@ mod tests {
             slot_jumps_inside: HashSet::new(),
             pic_switch_misses: BTreeSet::new(),
             mips_switch_misses: BTreeSet::new(),
+            aarch64_switch_misses: BTreeSet::new(),
             computed_calls: BTreeSet::new(),
             possible_starts: BTreeSet::new(),
             start_after_defined: BTreeSet::new(),
@@ -4675,6 +5170,7 @@ mod tests {
             fixed_bodies: BTreeMap::new(),
             thunks: HashMap::new(),
             thunk_of: BTreeMap::new(),
+            ext_thunks: HashMap::new(),
             body_owner: HashMap::new(),
             warnings: Vec::new(),
             wide_flows: Default::default(),
@@ -4726,7 +5222,7 @@ mod tests {
         assert_eq!(ditted("0xe9..").unwrap(), [(0xe9, 0xff), (0, 0)]);
         assert!(ditted("0x4").is_err() && ditted("0101").is_err() && ditted("0xzz").is_err());
         let sets = start_patterns(GCC64_PATTERNS).unwrap();
-        let acts: Vec<StartAct> = sets.iter().map(|s| s.act).collect();
+        let acts: Vec<StartAct> = sets.iter().map(|s| s.act.kind).collect();
         assert_eq!(acts[..2], [StartAct::Func, StartAct::Boundary]);
         assert!(acts.len() > 2 && acts[2..].iter().all(|&a| a == StartAct::FuncAfterDefined));
         assert_eq!((sets[0].total, sets[0].post, sets[0].pres.len()), (40, 24, 21));
@@ -4834,5 +5330,42 @@ mod tests {
         // 0x60 was called from the cleared code only: its function goes (ClearCmd)
         assert!(!an.bodies.contains_key(&0x60) && an.bodies.contains_key(&0x40));
         assert_eq!(owner[0x11..0x13], [0, 0]);
+    }
+
+    /// AARCH64_LE_patterns.xml and aarch64-pltThunks.xml read as Java reads them, a pair's
+    /// match, and the slot of a PLT entry.
+    #[test]
+    fn aarch64_patterns_and_plt_slot() {
+        use StartAct::{Func, PossibleFunc, PossibleFuncAfterDefined as AfterDefined};
+        let sets = start_patterns(crate::analysis::AARCH64_PATTERNS).unwrap();
+        let kinds: Vec<StartAct> = sets.iter().map(|s| s.act.kind).collect();
+        let want = [
+            PossibleFunc,
+            AfterDefined,
+            AfterDefined,
+            AfterDefined,
+            AfterDefined,
+            PossibleFunc,
+            PossibleFunc,
+            Func,
+            Func,
+            Func,
+        ];
+        assert_eq!(kinds, want);
+        assert_eq!((sets[0].pres.len(), sets[0].posts.len(), sets[0].act.boundary), (6, 7, true));
+        assert!(sets[1..5].iter().all(|s| s.act.validcode == 3 && !s.act.boundary));
+        assert!(sets[7..].iter().all(|s| s.act.thunk && s.act.valid_function && s.act.boundary));
+        // ret, then bti c: a pair; nothing stands before the ret
+        let code: Vec<u8> = [0xd65f_03c0u32, 0xd503_245f].iter().flat_map(|w| w.to_le_bytes()).collect();
+        assert!(sets[0].hit(&code, 4) && !sets[0].hit(&code, 0));
+        let plt = start_patterns(crate::analysis::AARCH64_PLT_PATTERNS).unwrap();
+        assert_eq!(plt.iter().map(|s| s.act.kind).collect::<Vec<_>>(), [StartAct::Nothing, StartAct::Nothing]);
+        // bti c; adrp x16, 0x13f000; ldr x17, [x16, #0xb50]; add x16, x16, #0xb50; br x17
+        let words = [0xd503_245fu32, 0x9000_01f0, 0xf945_aa11, 0x912d_4210, 0xd61f_0220];
+        let data: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        assert!(plt[0].hit(&data, 4) && !plt[0].hit(&data, 0) && sets[8].hit(&data, 0));
+        let text = Section { name: ".plt".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x10_39b0, data };
+        let img = Image { sections: vec![text], elf64: true, aarch64: true, ..Image::default() };
+        assert_eq!(Analysis::plt_slot(&img, 0x10_39b0), Some(0x13_fb50));
     }
 }
