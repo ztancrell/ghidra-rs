@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 const USAGE: &str = "usage: ghidra-rs disasm <binary|psp-prx> [--func <symbol>|--addr <hex>] [--count N] [--pcode] [--sla <file>]
-       ghidra-rs analyze <pe32|elf64|aarch64-elf|psp-prx> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
+       ghidra-rs analyze <pe32|elf64|aarch64-elf|ppc32be-elf|psp-prx> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
                          [--decomp-prelude <out>] [--facts <out> [--protos <file> | --gdt <archive>] [--exports <dir>]...] [--seeds <csv> | --functions-from <csv>]... [--store <file>] [--sla <file>]
        ghidra-rs edit <pe32> --store <file> [--new-store] [--seeds <csv> | --functions-from <csv>]... [--sla <file>] <command>
            commands: add-relocated-entries <securom_functions.csv>
@@ -139,6 +139,7 @@ fn run() -> Result<(), String> {
     let own_sla = std::env::var_os("GHIDRA_RS_SLA").is_some() || args.iter().any(|a| a == "--sla");
     let mips = file.architecture() == Architecture::Mips;
     let aarch64 = file.architecture() == Architecture::Aarch64;
+    let ppc = file.architecture() == Architecture::PowerPc;
     match file.architecture() {
         Architecture::X86_64 => {}
         Architecture::I386 if !own_sla => sla = Sleigh::sla_path("x86"),
@@ -152,9 +153,12 @@ fn run() -> Result<(), String> {
         // AARCH64:LE:64:v8A of AARCH64.ldefs; its processor spec is `AARCH64.pspec`, which `load` finds
         Architecture::Aarch64 if file.is_little_endian() && !own_sla => sla = Sleigh::aarch64_sla_path(),
         Architecture::Aarch64 if file.is_little_endian() => {}
+        // PowerPC:BE:32:default of ppc.ldefs (the ELF opinion of PowerPC.opinion: machine 20, 32-bit)
+        Architecture::PowerPc if !file.is_little_endian() && !own_sla => sla = Sleigh::ppc32be_sla_path(),
+        Architecture::PowerPc if !file.is_little_endian() => {}
         a => {
             return Err(format!(
-                "{path}: only x86, x86-64, little-endian MIPS32 and little-endian AArch64 are supported (found {a:?})"
+                "{path}: only x86, x86-64, little-endian MIPS32, little-endian AArch64 and big-endian 32-bit PowerPC are supported (found {a:?})"
             ))
         }
     }
@@ -213,15 +217,16 @@ fn run() -> Result<(), String> {
     let sec_end = base + bytes.len() as u64;
     let end = sym_end.unwrap_or(sec_end).min(sec_end);
 
-    // the MIPS32 language's processor spec is not named after its .sla (mips.ldefs); Allegrex's
-    // is (`allegrex.pspec`)
-    let sl = match mips && !sla.with_extension("pspec").exists() {
-        true => Sleigh::load_with_pspec(&sla, Some(&sla.with_file_name("mips32.pspec")))?,
+    // the MIPS32 language's processor spec is not named after its .sla (mips.ldefs), nor is
+    // PowerPC's (`ppc_32.pspec`, ppc.ldefs); Allegrex's is (`allegrex.pspec`)
+    let named = if ppc { "ppc_32.pspec" } else { "mips32.pspec" };
+    let sl = match (mips || ppc) && !sla.with_extension("pspec").exists() {
+        true => Sleigh::load_with_pspec(&sla, Some(&sla.with_file_name(named)))?,
         false => Sleigh::load(&sla)?,
     };
-    // a word that does not decode is skipped whole on MIPS32, Allegrex and AArch64 (fixed 4-byte
-    // instructions)
-    let bad_step = if mips || aarch64 { 4 } else { 1 };
+    // a word that does not decode is skipped whole on MIPS32, Allegrex, AArch64 and PowerPC (fixed
+    // 4-byte instructions)
+    let bad_step = if mips || aarch64 || ppc { 4 } else { 1 };
     // the names of a PRX's import stubs and exported functions: a `<name>:` line at the address
     // and `  ; <name>` after a `j` or `jal` to it (no other file gets names in `disasm`)
     let names = prx.as_ref().and_then(|p| p.module.as_ref().ok()).map(|m| m.names()).unwrap_or_default();
@@ -676,6 +681,17 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
             ));
         }
         analysis::Image::from_prx(&data).map_err(|e| format!("{path}: {e}"))?
+    } else if data.starts_with(b"\x7fELF\x01\x02") && data.get(18..20) == Some(&object::elf::EM_PPC.to_be_bytes()[..]) {
+        // PowerPC:BE:32:default, as `disasm` takes the file; `--sla` is taken as given
+        if !args.iter().any(|a| a == "--sla") && std::env::var_os("GHIDRA_RS_SLA").is_none() {
+            sla = Sleigh::ppc32be_sla_path();
+        }
+        if abi.is_some() || store.is_some() || facts.is_some() || prelude.is_some() {
+            return Err(format!(
+                "{path}: --abi-callers, --store, --facts and --decomp-prelude do not take a PowerPC file (PowerPC, step 1)"
+            ));
+        }
+        analysis::Image::from_elf_ppc32(&data).map_err(|e| format!("{path}: {e}"))?
     } else if data.starts_with(b"\x7fELF") && data.get(18..20) == Some(&object::elf::EM_AARCH64.to_le_bytes()[..]) {
         // AARCH64:LE:64:v8A, as `disasm` takes the file; `--sla` is taken as given
         if !args.iter().any(|a| a == "--sla") && std::env::var_os("GHIDRA_RS_SLA").is_none() {
@@ -746,7 +762,11 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
     } else {
         Default::default()
     };
-    let sl = Sleigh::load(&sla)?;
+    // PowerPC's processor spec is not named after its .sla (`ppc_32.pspec`, ppc.ldefs)
+    let sl = match img.ppc && !sla.with_extension("pspec").exists() {
+        true => Sleigh::load_with_pspec(&sla, Some(&sla.with_file_name("ppc_32.pspec")))?,
+        false => Sleigh::load(&sla)?,
+    };
     let t = std::time::Instant::now();
     // --facts: the functions discovery finds without the seeds are the ones Ghidra's
     // auto-analysis worked on; a seeded one stands for a function a script made afterwards

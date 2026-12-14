@@ -547,3 +547,63 @@ fn discover_functions_aarch64() {
     assert_eq!(an.insns.len(), 8);
     assert!(!an.insns.contains_key(&0x10_1020));
 }
+
+// PowerPC (step 1): the words of the image are big endian; the entry point and a `bl` target
+// are functions, `beq` and `blr` end and split the flow as their p-code says; a `stwu r1` right
+// after a `blr` is a `<possiblefuncstart/>` of PPC_BE_patterns.xml, code nothing reaches and no
+// pattern matches stays out.
+#[test]
+fn discover_functions_ppc32be() {
+    let path = Sleigh::ppc32be_sla_path();
+    assert!(path.exists(), "{} is missing: run rust/build-sla.sh first", path.display());
+    let sl = Sleigh::load_with_pspec(&path, Some(&path.with_file_name("ppc_32.pspec"))).unwrap();
+    let words: [u32; 14] = [
+        0x9421_fff0, // 101000 stwu r1,-0x10(r1)
+        0x7c08_02a6, // 101004 mfspr r0,LR
+        0x4800_0019, // 101008 bl 0x101020
+        0x2c03_0000, // 10100c cmpwi r3,0x0
+        0x4182_0008, // 101010 beq 0x101018
+        0x6000_0000, // 101014 ori r0,r0,0x0
+        0x7c08_03a6, // 101018 mtspr LR,r0
+        0x4e80_0020, // 10101c blr
+        0x3860_0001, // 101020 li r3,0x1
+        0x4e80_0020, // 101024 blr
+        0x3860_0002, // 101028 li r3,0x2: reached by nothing, no pattern
+        0x4e80_0020, // 10102c blr
+        0x9421_fff0, // 101030 stwu r1,-0x10(r1): after a blr
+        0x4e80_0020, // 101034 blr
+    ];
+    let text = Section {
+        name: ".text".into(),
+        exec: true,
+        readonly: true,
+        zero_tail: 0,
+        addr: 0x10_1000,
+        data: words.iter().flat_map(|w| w.to_be_bytes()).collect(),
+    };
+    let img = Image { sections: vec![text], entry: Some(0x10_1000), ppc: true, ..Image::default() };
+    assert_eq!(img.read_u32(0x10_1000), Some(0x9421_fff0));
+    let an = Analysis::run(&img, &sl, &[], false).unwrap();
+    assert_eq!(an.funcs.iter().copied().collect::<Vec<_>>(), [0x10_1000, 0x10_1020, 0x10_1030]);
+    assert_eq!([an.body_size(0x10_1000), an.body_size(0x10_1020), an.body_size(0x10_1030)], [32, 8, 8]);
+    assert_eq!(an.insns.len(), 12);
+    assert!(!an.insns.contains_key(&0x10_1028));
+}
+
+// The PowerPC loader on the smallest file it takes: a big-endian ELF32 header of a PIE with no
+// program header and no section. The entry point moves by 0x10000, the image base Java gives a
+// 32-bit PIE linked at 0; a little-endian header is refused.
+#[test]
+fn load_elf_ppc32be_header() {
+    let mut h = vec![0x7f, b'E', b'L', b'F', 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    h.extend([0, 3, 0, 20]); // ET_DYN, EM_PPC
+    h.extend(1u32.to_be_bytes()); // e_version
+    h.extend(0x5c00u32.to_be_bytes()); // e_entry
+    h.extend([0; 12]); // e_phoff, e_shoff, e_flags
+    h.extend([0, 52, 0, 32, 0, 0, 0, 40, 0, 0, 0, 0]); // sizes and counts
+    let img = Image::from_elf_ppc32(&h).unwrap();
+    assert!(img.ppc);
+    assert_eq!((img.entry, img.elf_adjust), (Some(0x1_5c00), 0x1_0000));
+    h[5] = 1;
+    assert!(Image::from_elf_ppc32(&h).is_err());
+}
