@@ -1,0 +1,353 @@
+//! The processor registry: one [`Language`] per Ghidra language ghidra-rs takes, each in its
+//! own file under `lang/`. What depends on the processor is read from its entry: which files
+//! are the language's (ELF machine, class and byte order, PE machine, PSP PRX), its `.sla`,
+//! `.pspec` and `.cspec`, and the rules and hooks of the loader, of a sweep and of the
+//! analysis. Adding a processor is a new file here and one line in [`LANGUAGES`]:
+//! rust/README.md, "Adding a processor".
+
+use crate::analysis::elf::ElfMachine;
+use crate::analysis::{Analysis, Image};
+use crate::sleigh::Sleigh;
+use object::Architecture;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+pub mod aarch64;
+pub mod arm;
+pub mod mips;
+pub mod ppc;
+pub mod x86;
+
+/// Every language ghidra-rs takes, one line each, by the alphabet. The order decides nothing;
+/// it keeps two branches that each add a language off the same line.
+#[rustfmt::skip]
+pub static LANGUAGES: &[&Language] = &[
+    &aarch64::AARCH64,
+    &arm::ARM,
+    &mips::ALLEGREX,
+    &mips::MIPS32LE,
+    &ppc::PPC32BE,
+    &x86::X86,
+    &x86::X86_64,
+];
+
+/// The processor spec of a language, a file next to its `.sla`.
+#[derive(Clone, Copy)]
+pub enum Pspec {
+    /// `<name of the .sla>.pspec`, where there is one (`Sleigh::load`)
+    SameName,
+    /// this file, always (ARM: `ARMt.pspec`)
+    Named(&'static str),
+    /// this file, where no `.pspec` has the name of the `.sla` (PowerPC: `ppc_32.pspec`)
+    Fallback(&'static str),
+}
+
+/// How the fold of the analysis finds the stack pointer and the registers a call kills.
+#[derive(Clone, Copy)]
+pub enum CallRules {
+    /// x86win.cspec's, written out where `Analysis::run` makes its state: ESP; EAX, ECX, EDX
+    X86Win,
+    /// read from the default prototype of the compiler spec, whose text this is: its
+    /// `<killedbycall>` registers, extrapop and stackshift
+    Cspec(&'static str),
+    /// these registers, with a stack shift of 0 (a compiler spec that is not in this repository)
+    Named(&'static [&'static str]),
+}
+
+/// The ported form of Function Start Search for a language.
+#[derive(Clone, Copy)]
+pub enum StartSearch {
+    /// not ported: no search
+    None,
+    /// x86win_patterns.xml as `analysis.rs` has it written out (the 32-bit PE), with the search
+    /// again after code and the Reference analyzer on the instructions each task adds
+    X86Win,
+    /// x86-64gcc_patterns.xml (`Analysis::start_search_gcc64`)
+    Gcc64,
+    /// the `<patternpairs>` of this pattern file, as possible function starts; its `<pattern>`s
+    /// are not applied (`Analysis::start_search_mips`)
+    Pairs(&'static str),
+    /// the patterns of this pattern file with their attributes, searched again after code
+    /// (`Analysis::start_hits_aarch64`; checked on AArch64 only)
+    Patterns(&'static str),
+}
+
+/// A switch table a hook recovered at an indirect jump: its address, the targets of its cases
+/// and the bytes of one entry.
+pub struct SwitchTable {
+    pub table: u32,
+    pub cases: Vec<u32>,
+    pub width: u32,
+}
+
+/// The switch idiom of a language, asked at the indirect jump at an address: the instructions
+/// that led to the start of this run of code (kept with `switch_history`), then those of the run.
+pub type SwitchFn = fn(&mut Analysis, &Image, u32, &[u32], &[u32]) -> Option<SwitchTable>;
+/// The thunks of the PLT stubs, made before any other analyzer runs: the functions made.
+pub type PltThunksFn = fn(&mut Analysis, &Image) -> Result<BTreeSet<u32>, String>;
+/// The GOT slot the PLT stub at an address jumps through.
+pub type PltSlotFn = fn(&Image, u32) -> Option<u32>;
+
+/// One language: a row of the registry. An entry names what differs from [`Language::BASE`].
+pub struct Language {
+    // --- the language and its files
+    /// Ghidra's language id (`x86:LE:64:default`)
+    pub id: &'static str,
+    /// the description of its `.ldefs`, which the console prints; empty where `decompiler` is off
+    pub desc: &'static str,
+    /// its `.sla`, as `rust/build-sla.sh` makes it: the path from `rust/ghidra-rs`
+    pub sla: &'static str,
+    /// its processor spec, next to the `.sla`
+    pub pspec: Pspec,
+    /// its compiler spec, a file name next to the `.sla`
+    pub cspec: &'static str,
+
+    // --- which files are the language's
+    /// `disasm`: the architecture of the file as the `object` crate names it (with `big_endian`
+    /// and `prx`)
+    pub arch: Option<Architecture>,
+    /// ELF: `e_machine`, and whether the class is 64-bit (with `big_endian`)
+    pub elf: Option<(u16, bool)>,
+    /// ELF: the machine's relocation handler and extension; None: `analyze` does not load the file
+    pub elf_machine: Option<&'static dyn ElfMachine>,
+    /// PE: the `Machine` of the file header
+    pub pe_machine: Option<u16>,
+    /// the language of a PSP PRX (`psp::is_prx`)
+    pub prx: bool,
+
+    // --- decoding
+    pub big_endian: bool,
+    /// the bytes of a pointer in the image
+    pub ptr_size: u32,
+    /// the bytes of a general register: the width of the values the fold of the analysis keeps
+    pub reg_size: u32,
+    /// the instruction alignment the disassembly enforces (Java's Disassembler refuses another
+    /// address). lean: 1 for Allegrex, whose flows are not checked; ARM has Thumb's 2, so an ARM
+    /// start at 2 past a multiple of 4 is not refused
+    pub insn_align: u32,
+    /// the bytes a sweep (`disasm`, the MCP server) skips at a word that does not decode
+    pub bad_step: u32,
+    /// a sweep that starts with this context register at this value skips this many bytes
+    /// instead (ARM: `TMode` 1, Thumb, 2 bytes)
+    pub short_step: Option<(&'static str, u32, u32)>,
+    /// a branch and the instruction in its delay slot are decoded as one unit
+    pub delay_slot: bool,
+    /// the context is kept by address and goes with the flow (ARM's TMode): the loader's marks
+    /// (`Image::context_marks`) and `Sleigh::use_program_context`
+    pub context_by_address: bool,
+
+    // --- what else takes the language
+    /// the console and the MCP server load its files (`load file`)
+    pub decompiler: bool,
+    /// `analyze` takes `--facts` and `--decomp-prelude` on its files
+    pub facts: bool,
+    /// how `analyze` names a file of the language where it refuses `--facts`, `--decomp-prelude`,
+    /// `--store` and `--abi-callers`: the file and the step its port is at
+    pub stage: &'static str,
+    /// `analyze` takes `--store` and `--abi-callers` on its files (the 32-bit PE only)
+    pub store: bool,
+    /// the Function ID databases are applied (they are x86:LE:32's)
+    pub fid: bool,
+
+    // --- the analysis (`Analysis::run`)
+    /// the stack pointer register
+    pub sp: &'static str,
+    pub call_rules: CallRules,
+    /// the warning of `analyze`: what of Ghidra's analysis is not ported for the language
+    pub not_ported: Option<&'static str>,
+    pub start_search: StartSearch,
+    /// ElfDefaultGotPltMarkup.processPLTSection: `.plt` is disassembled at load, past this many
+    /// bytes
+    pub plt_code: Option<u32>,
+    pub plt_thunks: Option<PltThunksFn>,
+    /// used where a `thunk="true"` pattern of `StartSearch::Patterns` matches at a function
+    pub plt_slot: Option<PltSlotFn>,
+    /// GCC Exception Handlers: the code at each FDE's PcBegin is disassembled
+    pub eh_frame_code: bool,
+    /// a byte that tells the no-return analyzer a call does not come back (x86: INT3, 0xcc)
+    pub trap_byte: Option<u8>,
+    /// the X86 Function Callee Purge analyzer runs (Java's canAnalyze: 32-bit x86)
+    pub callee_purge: bool,
+    /// the stack purge of each function is derived after the queue (`Analysis::stack_purges`)
+    pub stack_purges: bool,
+    /// Repair Flow Damage runs after a non-returning function is found
+    pub repair_flow_damage: bool,
+    /// the stand-in for the processor's constant analyzer, as MIPS has it (MipsAddressAnalyzer):
+    /// a register set to a constant plus an immediate is a reference, a call through a register
+    /// the fold knows makes a function, and the Reference analyzer runs on each batch of functions
+    pub const_analyzer: bool,
+    /// a p-code branch to the instruction's own address is a jump (`b .`), not a loop inside the
+    /// instruction (x86's REP)
+    pub self_branch_jumps: bool,
+    /// a jump the p-code of its instruction may skip is conditional
+    pub skip_jumps: bool,
+    /// and so is a return or a computed jump: a conditionally executed instruction (ARM)
+    pub skip_returns: bool,
+    pub switch_table: Option<SwitchFn>,
+    /// the switch idiom reads the instructions that led to a jump target
+    pub switch_history: bool,
+}
+
+impl Language {
+    /// A language with nothing but decoding ported: x86's sizes, every rule and hook off.
+    pub const BASE: Language = Language {
+        id: "",
+        desc: "",
+        sla: "",
+        pspec: Pspec::SameName,
+        cspec: "",
+        arch: None,
+        elf: None,
+        elf_machine: None,
+        pe_machine: None,
+        prx: false,
+        big_endian: false,
+        ptr_size: 4,
+        reg_size: 4,
+        insn_align: 1,
+        bad_step: 1,
+        short_step: None,
+        delay_slot: false,
+        context_by_address: false,
+        decompiler: false,
+        facts: false,
+        stage: "a file of this language (step 1)",
+        store: false,
+        fid: false,
+        sp: "",
+        call_rules: CallRules::Named(&[]),
+        not_ported: None,
+        start_search: StartSearch::None,
+        plt_code: None,
+        plt_thunks: None,
+        plt_slot: None,
+        eh_frame_code: false,
+        trap_byte: None,
+        callee_purge: false,
+        stack_purges: true,
+        repair_flow_damage: true,
+        const_analyzer: false,
+        self_branch_jumps: false,
+        skip_jumps: false,
+        skip_returns: false,
+        switch_table: None,
+        switch_history: false,
+    };
+
+    /// Where `rust/build-sla.sh` puts the language's `.sla`.
+    pub fn sla_path(&self) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(self.sla)
+    }
+
+    /// Load `sla` (the language's, or one given in its place) with the processor spec the
+    /// language names.
+    pub fn load_sleigh(&self, sla: &Path) -> crate::sla::Result<Sleigh> {
+        match self.pspec {
+            Pspec::Named(name) => Sleigh::load_with_pspec(sla, Some(&sla.with_file_name(name))),
+            Pspec::Fallback(name) if !sla.with_extension("pspec").exists() => {
+                Sleigh::load_with_pspec(sla, Some(&sla.with_file_name(name)))
+            }
+            _ => Sleigh::load(sla),
+        }
+    }
+
+    /// The `.sla` to use where `x86_sla` is x86's (`GHIDRA_RS_SLA` names it): that file for
+    /// x86 itself, the file of this language's name next to it for a language Ghidra keeps in
+    /// the same directory (x86-64). None for any other language.
+    pub fn sla_beside_x86(&self, x86_sla: &Path) -> Option<PathBuf> {
+        let (own, x86) = (Path::new(self.sla), Path::new(x86::X86.sla));
+        match own.parent() == x86.parent() {
+            true if own == x86 => Some(x86_sla.to_path_buf()),
+            true => Some(x86_sla.with_file_name(own.file_name()?)),
+            false => None,
+        }
+    }
+
+    /// The bytes a sweep skips at a word that does not decode, with the context it starts in
+    /// (`disasm --context`).
+    pub fn sweep_step(&self, context: &[(String, u32)]) -> u32 {
+        let short = self.short_step.filter(|s| context.iter().any(|c| c.0 == s.0 && c.1 == s.1));
+        short.map_or(self.bad_step, |s| s.2)
+    }
+}
+
+/// x86:LE:32:default, the language of an image no loader made (`Image::default()`).
+impl Default for &'static Language {
+    fn default() -> Self {
+        &x86::X86
+    }
+}
+
+/// The language `disasm` takes a file of this architecture and byte order as; `prx`: a PSP PRX.
+pub fn for_object(arch: Architecture, little_endian: bool, prx: bool) -> Option<&'static Language> {
+    LANGUAGES.iter().copied().find(|l| l.arch == Some(arch) && l.big_endian != little_endian && l.prx == prx)
+}
+
+/// The language of an ELF file, by the class and byte order of its `e_ident` and its `e_machine`.
+pub fn for_elf(bytes: &[u8]) -> Result<&'static Language, String> {
+    let (Some(&[class, data]), Some(&[m0, m1])) = (bytes.get(4..6), bytes.get(18..20)) else {
+        return Err("no ELF header".into());
+    };
+    let (class64, big) = (class == object::elf::ELFCLASS64, data == object::elf::ELFDATA2MSB);
+    let machine = if big { u16::from_be_bytes([m0, m1]) } else { u16::from_le_bytes([m0, m1]) };
+    LANGUAGES.iter().copied().find(|l| l.elf == Some((machine, class64)) && l.big_endian == big).ok_or_else(|| {
+        format!(
+            "ELF machine {machine}, {}-bit, {} endian, is no language of the processor registry ({})",
+            if class64 { 64 } else { 32 },
+            if big { "big" } else { "little" },
+            ids()
+        )
+    })
+}
+
+/// The language of a PE with this `Machine`.
+pub fn for_pe(machine: u16) -> Option<&'static Language> {
+    LANGUAGES.iter().copied().find(|l| l.pe_machine == Some(machine))
+}
+
+/// The language of a PSP PRX.
+pub fn for_prx() -> Option<&'static Language> {
+    LANGUAGES.iter().copied().find(|l| l.prx)
+}
+
+/// The ids of the registry, for a message.
+pub fn ids() -> String {
+    LANGUAGES.iter().map(|l| l.id).collect::<Vec<_>>().join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Each entry is complete, no two share an id or what names their files, and each lookup
+    // finds its language.
+    #[test]
+    fn registry_keys_are_unique_and_found() {
+        for (i, l) in LANGUAGES.iter().enumerate() {
+            assert!(!l.id.is_empty() && l.sla.ends_with(".sla") && !l.cspec.is_empty() && !l.sp.is_empty(), "{}", l.id);
+            for m in &LANGUAGES[i + 1..] {
+                assert_ne!(l.id, m.id);
+                assert!(l.elf.is_none() || (l.elf, l.big_endian) != (m.elf, m.big_endian), "{} {}", l.id, m.id);
+                assert!(l.arch.is_none() || (l.arch, l.big_endian, l.prx) != (m.arch, m.big_endian, m.prx), "{}", l.id);
+                assert!(l.pe_machine.is_none() || l.pe_machine != m.pe_machine, "{} {}", l.id, m.id);
+            }
+        }
+        assert_eq!(for_pe(object::pe::IMAGE_FILE_MACHINE_I386).map(|l| l.id), Some("x86:LE:32:default"));
+        assert_eq!(for_prx().map(|l| l.id), Some("Allegrex:LE:32:default"));
+        assert_eq!(for_object(Architecture::Mips, true, false).map(|l| l.id), Some("MIPS:LE:32:default"));
+        // ELFCLASS64, little endian, EM_AARCH64; the same bytes as a big-endian file are no language
+        let mut h = [0u8; 20];
+        (h[4], h[5], h[18]) = (2, 1, 183);
+        assert_eq!(for_elf(&h).map(|l| l.id), Ok("AARCH64:LE:64:v8A"));
+        h[5] = 2;
+        assert!(for_elf(&h).is_err());
+        // `GHIDRA_RS_SLA` names x86's .sla: x86-64's is next to it, AArch64's is not
+        let given = Path::new("/a/custom.sla");
+        assert_eq!(x86::X86.sla_beside_x86(given), Some(given.to_path_buf()));
+        assert_eq!(x86::X86_64.sla_beside_x86(given), Some(PathBuf::from("/a/x86-64.sla")));
+        assert_eq!(aarch64::AARCH64.sla_beside_x86(given), None);
+        // a Thumb sweep skips 2 bytes at a bad word, an ARM one 4
+        assert_eq!(arm::ARM.sweep_step(&[("TMode".to_string(), 1)]), 2);
+        assert_eq!(arm::ARM.sweep_step(&[]), 4);
+    }
+}

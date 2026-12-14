@@ -1,0 +1,18 @@
+# Port notes
+
+One file per ported item of the breadth work (`../../DESIGN.md`, Decided, 2026-12-14): a
+processor, a loader or an analyzer. The file is `<item>.md`, named after the item
+(`m68k.md`, `macho-loader.md`).
+
+A file holds, for its item:
+
+- what was ported, and from which Java or C++ sources;
+- how it is wired: the registry entry (`rust/ghidra-rs/src/lang/`) and the files it added;
+- the measurements with their commands and counts: decoding and p-code against the C++ SLEIGH
+  engine (`rust/tools/sleigh_ref.cc`), analysis against Java 12.3, the decompiler against the
+  C++ reference (`decomp_dbg`);
+- what is not ported, and what was not run.
+
+`rust/README.md` keeps the status table and a link to each file; its "Adding a processor" has
+the steps. The sections of the processors ported before this layout (MIPS, AArch64, ARM,
+PowerPC) are still in `rust/README.md`.

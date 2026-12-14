@@ -727,7 +727,8 @@ mod tests {
         // (start 0x10, length 5, landing pad 0x30, no action)
         let lsda = vec![0xff, 0xff, 0x01, 4, 0x10, 5, 0x30, 0];
         let img = Image {
-            elf64: true,
+            lang: &crate::lang::x86::X86_64,
+            format: crate::analysis::Format::Elf,
             sections: vec![
                 Section { name: ".eh_frame".into(), exec: false, readonly: true, zero_tail: 0, addr: eh, data: d },
                 Section {

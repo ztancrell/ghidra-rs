@@ -43,7 +43,7 @@ pub fn prelude(img: &Image, an: &Analysis, fid: &BTreeMap<u32, crate::fid::Appli
     }
     // ELF: bfd marks the sections without SHF_WRITE read-only itself (LoadImageBfd::getReadonly,
     // loadimage_bfd.cc:286-301); `.got` and `.got.plt` are read-only in ghidra-rs's image too
-    let marked = |sec: &crate::analysis::Section| match img.elf64 {
+    let marked = |sec: &crate::analysis::Section| match img.is_elf() {
         true => sec.name.starts_with(".got") || (img.elf_adjust != 0 && sec.readonly),
         false => sec.name == ".rdata",
     };
@@ -118,13 +118,14 @@ pub struct Console {
 fn language(image: &Image) -> Result<(Sleigh, String, &'static str), String> {
     let path =
         std::env::var_os("GHIDRA_RS_SLA").map(std::path::PathBuf::from).unwrap_or_else(|| Sleigh::sla_path("x86"));
-    let (path, cspec, desc) = if image.mips {
-        (Sleigh::allegrex_sla_path(), "allegrex.cspec", "Allegrex 32-bit processor, little endian")
-    } else if image.elf64 {
-        (path.with_file_name("x86-64.sla"), "x86-64-gcc.cspec", "Intel/AMD 64-bit x86")
-    } else {
-        (path, "x86win.cspec", "Intel/AMD 32-bit x86")
-    };
+    let lang = image.lang;
+    if !lang.decompiler {
+        return Err(format!("the decompiler is not ported for {}", lang.id));
+    }
+    // `GHIDRA_RS_SLA` names x86's `.sla`: x86-64's is next to it, another processor's is where
+    // `build-sla.sh` puts it
+    let path = lang.sla_beside_x86(&path).unwrap_or_else(|| lang.sla_path());
+    let (cspec, desc) = (lang.cspec, lang.desc);
     let cspec_path = path.with_file_name(cspec);
     let cspec = std::fs::read_to_string(&cspec_path).map_err(|e| format!("{}: {e}", cspec_path.display()))?;
     Sleigh::refuse_truncated(&path)?;
@@ -160,7 +161,7 @@ fn binaryimage(text: &str) -> Result<Image, String> {
         let readonly = el.attr("readonly") == Some("true");
         sections.push(Section { name: String::new(), exec: false, readonly, zero_tail: 0, addr, data });
     }
-    Ok(Image { sections, mips: true, ..Image::default() })
+    Ok(Image { sections, lang: &crate::lang::mips::ALLEGREX, format: crate::analysis::Format::Prx, ..Image::default() })
 }
 
 impl Console {

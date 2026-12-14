@@ -773,40 +773,40 @@ impl Sleigh {
     /// Default location of `mips32le.sla` (MIPS32 little endian, built by `rust/build-sla.sh`).
     /// Its processor spec is `mips32.pspec` next to it: load it with `load_with_pspec`.
     pub fn mips32le_sla_path() -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Ghidra/Processors/MIPS/data/languages/mips32le.sla")
+        crate::lang::mips::MIPS32LE.sla_path()
     }
 
     /// Default location of `allegrex.sla` (the PSP's Allegrex, with the VFPU; the spec is
     /// ghidra-allegrex's, in `rust/processors/Allegrex`, built by `rust/build-sla.sh`). Its
     /// processor spec is `allegrex.pspec` next to it, which `load` finds.
     pub fn allegrex_sla_path() -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../processors/Allegrex/data/languages/allegrex.sla")
+        crate::lang::mips::ALLEGREX.sla_path()
     }
 
     /// Default location of `AARCH64.sla` (AArch64 little endian, the language AARCH64:LE:64:v8A of
     /// `AARCH64.ldefs`; built by `rust/build-sla.sh`). Its processor spec is `AARCH64.pspec` next
     /// to it, which `load` finds.
     pub fn aarch64_sla_path() -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Ghidra/Processors/AARCH64/data/languages/AARCH64.sla")
+        crate::lang::aarch64::AARCH64.sla_path()
     }
 
     /// Default location of `ppc_32_be.sla` (32-bit PowerPC big endian, the language
     /// PowerPC:BE:32:default of `ppc.ldefs`; built by `rust/build-sla.sh`). Its processor spec is
     /// `ppc_32.pspec` next to it: load it with `load_with_pspec`.
     pub fn ppc32be_sla_path() -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Ghidra/Processors/PowerPC/data/languages/ppc_32_be.sla")
+        crate::lang::ppc::PPC32BE.sla_path()
     }
 
     /// Default location of `ARM8_le.sla` (ARM and Thumb, little endian: the language ARM:LE:32:v8
     /// of `ARM.ldefs`, Ghidra's choice for an ARM ELF; built by `rust/build-sla.sh`). Its
     /// processor spec is `ARMt.pspec` next to it (`arm_load`).
     pub fn arm_sla_path() -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Ghidra/Processors/ARM/data/languages/ARM8_le.sla")
+        crate::lang::arm::ARM.sla_path()
     }
 
     /// Load an ARM `.sla` with `ARMt.pspec` (TMode 0, LRset 0), which is not named after it.
     pub fn arm_load(path: &Path) -> Result<Sleigh> {
-        Self::load_with_pspec(path, Some(&path.with_file_name("ARMt.pspec")))
+        crate::lang::arm::ARM.load_sleigh(path)
     }
 
     fn ctx_sym(&self, name: &str) -> Result<(usize, u32, u32)> {

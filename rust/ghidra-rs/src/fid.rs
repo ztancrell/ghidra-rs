@@ -541,7 +541,7 @@ fn plate_comment(kind: &str, names: &[String], versions: &HashMap<&str, Versions
 /// [`apply`] with the [`default_files`] databases, and the number of databases read. None on
 /// x86-64 or MIPS: the databases are x86:LE:32's (Function ID on x86-64 is not ported).
 pub fn apply_default(img: &Image, an: &Analysis, sl: &Sleigh) -> Result<(BTreeMap<u32, Applied>, usize), String> {
-    if img.elf64 || img.mips {
+    if !img.lang.fid {
         return Ok((BTreeMap::new(), 0));
     }
     let dbs = default_files().iter().map(|f| FidDb::open(f)).collect::<Result<Vec<_>, _>>()?;
