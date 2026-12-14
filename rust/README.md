@@ -11,6 +11,8 @@ MIPS (MIPS-3)"); it uses the PRX's exports and import stubs ("The module tables 
 AArch64 step 1 (2026-12-05): `disasm` also takes a little-endian AArch64 ELF ("AArch64, step 1").
 AArch64 step 2 (2026-12-06): `analyze` takes one too and finds 258 of Java's 439 functions on
 Debian's arm64 `ls`, none extra ("AArch64, step 2").
+AArch64 step 3 (2026-12-14): with Function Start Search, the PLT thunks, the FDE starts and
+switch tables by pattern it finds 430 of the 439, 6 extra ("AArch64, step 3").
 See `../DESIGN.md` for the scope and plan.
 
 ## Status (2026-12-06)
@@ -10563,6 +10565,8 @@ How it is wired (`analysis.rs`; the rest is the code the x86-64 ELF images run):
   Return Calls, the no-return discovery and Repair Flow Damage run as on x86-64.
 
 Not handled in this step (each named in the run's first warning):
+Superseded (2026-12-14): Function Start Search, the PLT thunks and the switch tables run since
+"AArch64, step 3"; the run's first warning names what is left.
 
 - **Function Start Search** (`AARCH64_LE_patterns.xml`): not run. Its actions carry
   `validcode`, `contiguous`, `thunk` and two actions per pattern, which `start_patterns` does
@@ -10647,6 +10651,92 @@ Provenance: the desktop, through `heavy-run` (the Ghidra build 7 min 37 s; Java'
 `rust/target/aarch64-ref/` (`ls.java`, `ls.java.insns`, `ls.rs`, `ls.only-java`,
 `ls.only-rs`, the logs). Test: `discover_functions_aarch64` (`tests/analysis.rs`), a
 hand-made image: the entry and a `bl` target are functions, unreached code is not decoded.
+
+## AArch64, step 3 (branch `aarch64-s3`, 2026-12-14)
+
+`analyze` on a little-endian AArch64 ELF runs four more of Java's analyzers. On Debian's arm64
+`ls` it finds 430 of Java 12.3's 439 functions, with 6 Java does not have (step 2: 258, 0
+extra). Superseded: step 2's "Not handled" entries for Function Start Search, the PLT thunks
+and the switch tables.
+
+What runs now (`analysis.rs`):
+
+- **AARCH64 ELF PLT Thunks** (`AARCH64PltThunkAnalyzer.java`, first of all analyzers):
+  `plt_thunks` reads `aarch64-pltThunks.xml` as data; each match in `.plt` outside a function is
+  a thunk of the external function its slot names, its body the pattern's four instructions.
+- **GCC exception tables, one part** (`FrameDescriptionEntry.java:471-477`): the code at each
+  FDE's PcBegin of `.eh_frame` is disassembled before the entry points; no function is made
+  there (`gccexcept::pc_begins`). AArch64 only.
+- **Function Start Search** (`FunctionStartAnalyzer.java`) with `AARCH64_LE_patterns.xml` read
+  as data: `start_patterns` now reads two actions per pattern and the attributes `after`,
+  `validcode` (a count or `function`), `contiguous` and `thunk`. `start_hits_aarch64` is the
+  search at 402 and again on the instructions added (After Code, 898), with
+  checkPreRequisites (`after_defined`; `valid_code_run`, PseudoDisassembler.checkValidSubroutine
+  with an instruction limit) and applyActionToSet; the possible starts go to the delayed
+  creator as on MIPS and the PE. A function made where a `thunk="true"` pattern matches (the
+  `bti c` before a PLT entry) is a thunk of the entry's external function (`pattern_thunk`).
+- **Switch tables**, by pattern (`aarch64_switch_table`): GCC's `ldrb/ldrh/ldr off, [table,
+  index, UXTW #s]; adr base, label; add r, base, off, SXTH #2; br r`, the table from the
+  `adrp`/`add` before the load, the entry count from the `cmp index, #N; b.hi` before that.
+
+To confirm (choices made without the user; none is a straight port of Java):
+
+- **The FDE rule is measured, not ported.** A pattern match at code an FDE started, with no
+  function right above it, makes no function here: its PcBegin counts as a reference that is no
+  plain data reference (checkAlreadyInFunctionAbove). Java makes no function at 39 such starts
+  of `ls`, but its own reference there is RefType.DATA (`FrameDescriptionEntry.java:272`),
+  which that check passes over: the cause in Java is another one, not traced. Without the
+  rule: 434 in both, 5 only Java, 45 only ghidra-rs. With it: 430, 9, 6.
+- Switch tables are a pattern over the instruction words, as on MIPS; Java recovers them with
+  the decompiler (DecompilerSwitchAnalyzer). 4 of the 8 switches of `ls` resolve; the other 4
+  are counted in a warning (the table's address kept on the stack or in a register set far
+  before, an index that is a call's result).
+- `plt_thunks` and `pattern_thunk` read the slot from the `adrp` and `ldr` words where Java
+  runs its SymbolicPropogator; a PLT entry whose slot is no import makes no thunk (1 in `ls`:
+  the section's head, no thunk in Java either).
+- The thunk patterns are applied when the function is made, not at 402 and 498
+  (FunctionStartFuncAnalyzer); Function Start Search After Data does not run.
+- The disassembly at FDE starts runs on AArch64 only; x86-64 keeps "not ported" (`gccexcept.rs`).
+
+### Against Java (arm64 `ls`, 2026-12-14)
+
+Same sample, same Java output (`ls.java` of step 2, not run again) and same script:
+`tools/aarch64-ref.sh target/corpus-arm64/x/usr/bin/ls`.
+
+| | step 2 | step 3 |
+|---|---|---|
+| Java functions | 439 | 439 |
+| ghidra-rs functions | 258 | 436 |
+| entry in both | 258 | 430 |
+| only Java | 181 | 9 |
+| only ghidra-rs | 0 | 6 |
+| in both, the whole line identical | 155 | 257 |
+| instructions, Java | 23,666 | 23,666 |
+| instructions, ghidra-rs | 18,714 | 22,691 |
+
+The differences left, each with its cause as far as it is known:
+
+- **Only Java, 9.** 0x1100c0, 0x114fc0, 0x119488, 0x1194b0, 0x119f20 are missing with or
+  without the FDE rule: not traced (0x1100c0 is a `bti c` after a `bl`, which no pattern of the
+  file matches: a start Java has from a reference, likely the constant analyzer's `adrp`
+  pairs, not ported). 0x108460, 0x1088a8, 0x111308, 0x1180d0 are lost to the FDE rule (found
+  without it): the rule is broader than Java's cause.
+- **Only ghidra-rs, 6.** 0x111510, 0x11914c, 0x1191f4, 0x119224, 0x1194b4, 0x1194e4: a start
+  one instruction into a function Java has whole (0x11914c against Java's 0x119148, `paciasp`
+  then `stp`), or a start Java does not make; not traced, same unknown as the FDE rule.
+- **In both, 173 lines differ.** 168 are functions whose purge Java has as 0 and ghidra-rs as
+  unknown (thunks of external functions among them; what sets it in Java is not traced; no
+  purge analyzer runs on AArch64 here). The rest differ in the body: the 4 unresolved
+  switches (0x1067c0: 776 bytes in Java, 288 here) and bodies around the functions above.
+- **Instructions: 975 fewer than Java.** The cases of the 4 unresolved switches, and code only
+  the constant analyzer's references reach (`adrp`/`add` pairs, `blr` of a known register),
+  not ported.
+
+Still not ported on AArch64: the constant analyzer's references and computed calls, the rest
+of the GCC exception tables, Function ID, DWARF, a big-endian or ILP32 file, the decompiler,
+the facts. Provenance: the desktop, through `heavy-run` (release build 38 s, ghidra-rs 0.2 s),
+outputs in `rust/target/aarch64-ref/`. Tests: `aarch64_patterns_and_plt_slot` (`analysis.rs`),
+`discover_functions_aarch64` (`tests/analysis.rs`).
 
 ## Speed
 

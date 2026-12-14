@@ -794,6 +794,9 @@ Ghidra 1:1", the idea until 2026-12-05.
    Merged with R3b, R4, R2, S8, R5: rules on 498 / 499, types on 493 / 499 (a copySymbol type fix;
    superseded: 481 / 499). Open: `VariablePiece` groups, `dynamic.cc`, symbols.
 4. More processors (ARM/AArch64, MIPS, ...), batch mode, a persistent project DB.
+   AArch64 basic support (2026-12-14): a little-endian ELF loads, `disasm` matches the C++
+   engine and `analyze` finds 430 of Java 12.3's 439 functions on Debian's arm64 `ls`
+   (rust/README.md, "AArch64, step 3"); the decompiler on AArch64 is not started.
    Will need the engine parts not ported yet: delay slots, `crossbuild`, `inst_next2` and
    flowref/flowdest.
    Superseded (2026-11-26, branch `mips-m1`): delay slots are ported, and MIPS32 little-endian
