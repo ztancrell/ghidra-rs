@@ -1,6 +1,6 @@
 //! The loader of a big-endian 32-bit PowerPC ELF (the language PowerPC:BE:32:default, which
 //! PowerPC.opinion gives an ELF of machine 20), as ElfProgramBuilder lays it out with
-//! PowerPC_ElfRelocationHandler's relocations. See rust/README.md, "PowerPC, step 1".
+//! PowerPC_ElfRelocationHandler's relocations. See rust/README.md, "PowerPC, step 1" and "PowerPC, step 2".
 // lean: this follows `Image::elf` (the ELF64 loader) step by step with 4-byte words, big
 // endian; the two do not share code. Upgrade: one loader generic over object's `FileHeader`.
 
@@ -207,6 +207,36 @@ impl Image {
             }
         }
         img.unapplied_relocs = other;
+        // PowerPC_ElfExtension.processGotPlt (89-99). processDynamicPpcGotEntry (102-131): the
+        // first entry of the GOT that DT_PPC_GOT names, which the link editor points at the
+        // dynamic table, moves with the image
+        if let Some(got) = dyn_val(DT_PPC_GOT) {
+            let at = moved(got)?;
+            if let Some(v) = img.read_u32(at) {
+                put(&mut img, at, v.wrapping_add(adj));
+            }
+        }
+        // ElfDefaultGotPltMarkup.processGOTSections, processGOT and createPointer: every 4-byte
+        // entry of an initialized block named `.got*` becomes a pointer, and keeps its reference
+        // where the value is an address of the image (isValidPointer).
+        // lean: Java keeps the reference to an address outside the image that has a non-default
+        // symbol too; no such symbol is held here. Not ported: processGOT's `_DYNAMIC` fix of a
+        // first entry without relocation, and markupGotBLRL (`get_pc_thunk_lr`). Upgrade: both,
+        // with a sample that has them
+        let in_image = |img: &Image, v: u32| {
+            img.sections.iter().any(|s| v >= s.addr && ((v - s.addr) as usize) < s.data.len())
+                || img.external_block.is_some_and(|(lo, hi)| (lo..=hi).contains(&v))
+        };
+        let mut pointers = Vec::new();
+        for s in img.sections.iter().filter(|s| s.name.starts_with(".got") && s.zero_tail == 0) {
+            for (i, w) in s.data.as_chunks::<4>().0.iter().enumerate() {
+                let v = u32::from_be_bytes(*w);
+                if in_image(&img, v) {
+                    pointers.push((s.addr + 4 * i as u32, v));
+                }
+            }
+        }
+        img.elf_pointers = pointers;
         // the entry point, then the dynamic table's DT_INIT, DT_FINI and arrays
         // (ElfProgramBuilder.processEntryPoints, createDynamicEntryPoints)
         let mut entries = Vec::new();
