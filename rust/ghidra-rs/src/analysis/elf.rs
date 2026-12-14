@@ -62,6 +62,19 @@ pub struct Reloc {
     key: (usize, usize),
 }
 
+impl Reloc {
+    /// The index of the symbol it names, in its symbol table.
+    pub fn symbol(&self) -> usize {
+        self.key.1
+    }
+
+    /// The same relocation with another type and another symbol of the same table: an entry of
+    /// a 64-bit MIPS file packs three types and two symbols (MIPS_Elf64Relocation).
+    pub fn with(&self, kind: u32, symbol: usize) -> Reloc {
+        Reloc { at: self.at, kind, addend: self.addend, key: (self.key.0, symbol) }
+    }
+}
+
 /// What a machine's port adds to the loader: Java's ElfRelocationHandler (`relocate`) and
 /// ElfExtension (the rest).
 pub trait ElfMachine: Sync {
@@ -161,6 +174,14 @@ impl RelocCx<'_> {
     /// The symbol `r` names, where the file defines it.
     pub fn defined(&self, r: &Reloc) -> Option<&Defined> {
         self.defined.get(&r.key)
+    }
+
+    /// The address the symbol `r` names stands for: of a defined symbol its address in the
+    /// image, of an undefined one its entry in the EXTERNAL block. None where it has neither
+    /// (ElfRelocationContext.getSymbolValue gives 0 there).
+    pub fn symbol_address(&self, r: &Reloc) -> Option<u64> {
+        let external = || self.ext_of.get(&r.key).map(|x| u64::from(self.img.externals[*x].addr));
+        self.defined.get(&r.key).map(|d| d.addr).or_else(external)
     }
 
     /// Write the address of the symbol `r` names plus `addend` at its slot: of a defined symbol
