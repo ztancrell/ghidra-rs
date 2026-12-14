@@ -27,6 +27,8 @@ pub static LANGUAGES: &[&Language] = &[
     &mips::ALLEGREX,
     &mips::MIPS32LE,
     &ppc::PPC32BE,
+    &ppc::PPC64BE,
+    &ppc::PPC64LE,
     &x86::X86,
     &x86::X86_64,
 ];
