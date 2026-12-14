@@ -7,8 +7,9 @@
 //! (`cie_`, `fde_`, `lsda_exception_table_`), plate and EOL comments and references in
 //! `.eh_frame`, `.eh_frame_hdr` and `.gcc_except_table`; `.debug_frame` (its regions are never
 //! used for call sites, GccExceptionAnalyzer.java:144); the disassembly the analyzer starts at
-//! each PcBegin, call site and landing pad (FrameDescriptionEntry.java:474-477,
-//! GccExceptionAnalyzer.java:226, 232); the image base adjustment of an `absptr` value is taken
+//! each call site and landing pad (GccExceptionAnalyzer.java:226, 232; the one at each PcBegin
+//! is `pc_begins` on AArch64, and with the references to code `frames` on PowerPC); the
+//! image base adjustment of an `absptr` value is taken
 //! without Java's check for a relocation at the value (AbstractDwarfEHDecoder.java:234-236).
 
 use crate::analysis::Image;
@@ -58,22 +59,25 @@ impl Mem<'_> {
     fn contains(&self, a: u64) -> bool {
         self.byte(a).is_ok()
     }
-    fn le(&self, a: u64, n: u64) -> R<u64> {
+    /// An integer of `n` bytes in the program's byte order (Memory.getInt and the like): big
+    /// endian in the image of a big-endian language (PowerPC)
+    fn uint(&self, a: u64, n: u64) -> R<u64> {
         let mut v = 0u64;
         for i in (0..n).rev() {
-            v = v << 8 | u64::from(self.byte(a + i)?);
+            let at = if self.img.lang.big_endian { a + n - 1 - i } else { a + i };
+            v = v << 8 | u64::from(self.byte(at)?);
         }
         Ok(v)
     }
     /// Memory.getInt, sign-extended as Java's `long` gets it
     fn int(&self, a: u64) -> R<i64> {
-        Ok(i64::from(self.le(a, 4)? as u32 as i32))
+        Ok(i64::from(self.uint(a, 4)? as u32 as i32))
     }
     fn short(&self, a: u64) -> R<i64> {
-        Ok(i64::from(self.le(a, 2)? as u16 as i16))
+        Ok(i64::from(self.uint(a, 2)? as u16 as i16))
     }
     fn long(&self, a: u64) -> R<i64> {
-        Ok(self.le(a, 8)? as i64)
+        Ok(self.uint(a, 8)? as i64)
     }
     /// Memory.getBytes: the bytes up to the first one not in memory (none: an exception)
     fn bytes(&self, a: u64, n: u64) -> R<Vec<u8>> {
@@ -157,6 +161,12 @@ impl Decoder {
             return Ok((0, 0));
         }
         let (mut val, len) = match self.format {
+            // lean: an absptr is read as 8 bytes, x86-64's; the 4 bytes of a 32-bit program
+            // (DwarfDecoderFactory.java:136-152) are not. Upgrade: the pointer's size, with a
+            // 32-bit sample that has one
+            0x00 if img.ptr_size() != 8 => {
+                return Err(Fault::Fatal("DW_EH_PE_absptr in a 32-bit image is not ported".into()));
+            }
             0x00 => (m.long(at)?, 8),
             0x01 => {
                 let (v, n) = m.leb(at, false)?;
@@ -451,7 +461,7 @@ enum Fde {
 }
 
 /// FrameDescriptionEntry.create (441-515).
-fn fde(m: &Mem, img: &Image, at: u64, eh: u64, cies: &mut HashMap<u64, Cie>) -> R<Fde> {
+fn fde(m: &Mem, img: &Image, at: u64, eh: u64, cies: &mut HashMap<u64, Cie>, out: &mut Frames) -> R<Fde> {
     if m.int(at)? == 0 {
         return Ok(Fde::End);
     }
@@ -481,13 +491,22 @@ fn fde(m: &Mem, img: &Image, at: u64, eh: u64, cies: &mut HashMap<u64, Cie>) -> 
     a += 4;
     // createPcBegin (252-277)
     let (pc_begin, n) = decoder(c.fde_encoding).address(m, img, a, Ctx { eh_block: Some(eh), func: None })?;
+    if pc_begin != 0 {
+        out.pc_begins.push((a, pc_begin));
+    }
     cur_size += n as i64;
     a += n;
-    // createPcRange (288-339): 8 bytes, or 4 where the upper half is not 0
-    // getBytes leaves the bytes past memory 0
-    let mut range = m.bytes(a, 8)?;
-    range.resize(8, 0);
-    let mut pc_range = u64::from_le_bytes(range.try_into().unwrap()) as u32 as i32;
+    // createPcRange (288-339): the bytes of getAddressSizeDataType (8, or 4 in a 32-bit program)
+    // in the program's byte order, cut to an int; of 8 bytes, 4 are taken where the upper half is
+    // not 0. getBytes leaves the bytes past memory 0
+    let wide = img.ptr_size() == 8;
+    let width = if wide { 8 } else { 4 };
+    let mut range = m.bytes(a, width)?;
+    range.resize(width as usize, 0);
+    if !img.lang.big_endian {
+        range.reverse();
+    }
+    let mut pc_range = range.iter().fold(0u64, |v, &b| v << 8 | u64::from(b)) as u32 as i32;
     if pc_range < 0 {
         // pcEndAddr stays NO_ADDRESS: the AddressRangeImpl of create throws
         return Err(Fault::Fatal(format!("FDE {at:x}: PcRange {pc_range}")));
@@ -496,7 +515,9 @@ fn fde(m: &Mem, img: &Image, at: u64, eh: u64, cies: &mut HashMap<u64, Cie>) -> 
         pc_range = 1;
     }
     let _pc_end = pc_begin + pc_range as u64 - 1;
-    let dt = if m.int(a + 4)? != 0 { 4 } else { 8 };
+    let dt = if !wide || m.int(a + 4)? != 0 { 4 } else { 8 };
+    // create (467-477): a disassembly at PcBegin where no function is
+    out.starts.push(pc_begin);
     cur_size += dt;
     a += dt as u64;
     let mut next = Some(a);
@@ -550,7 +571,7 @@ fn fde(m: &Mem, img: &Image, at: u64, eh: u64, cies: &mut HashMap<u64, Cie>) -> 
 
 /// EhFrameSection.analyze (65-143): the regions of `.eh_frame`, or the exception that ends it
 /// (GccExceptionAnalyzer.handleStandardSections then writes nothing, 193-196).
-fn regions(img: &Image) -> R<Vec<Region>> {
+fn regions(img: &Image, out: &mut Frames) -> R<Vec<Region>> {
     let m = Mem { img };
     let Some(block) = img.section(".eh_frame") else { return Ok(Vec::new()) };
     let (start, end) = (u64::from(block.addr), u64::from(block.addr) + block.data.len() as u64 - 1);
@@ -571,7 +592,7 @@ fn regions(img: &Image) -> R<Vec<Region>> {
         }
         cur = c.next;
         while let Some(at) = cur.filter(|&a| a < end) {
-            match fde(&m, img, at, start, &mut cies) {
+            match fde(&m, img, at, start, &mut cies, out) {
                 Ok(Fde::End) => break,
                 Ok(Fde::Region(r, next)) => {
                     regions.push(r);
@@ -590,7 +611,80 @@ fn regions(img: &Image) -> R<Vec<Region>> {
 /// schedules disassembly (FrameDescriptionEntry.java:471-477). `Err`: the exception that ends
 /// EhFrameSection.analyze.
 pub fn pc_begins(img: &Image) -> Result<Vec<u64>, String> {
-    Ok(regions(img).map_err(Fault::text)?.iter().map(|r| r.start).collect())
+    Ok(regions(img, &mut Frames::default()).map_err(Fault::text)?.iter().map(|r| r.start).collect())
+}
+
+/// What the analyzer leaves in the listing that the analysis of a PowerPC file goes by: its
+/// references to code and the places it starts a disassembly at.
+#[derive(Default)]
+pub struct Frames {
+    /// the INDIRECTION references of `.eh_frame_hdr`'s table (FdeTable.java:155-166): an
+    /// entry's `initial_loc` field and the location it holds
+    pub table: Vec<(u64, u64)>,
+    /// the DATA references of the FDEs (FrameDescriptionEntry.createPcBegin, 261-273): the
+    /// PcBegin field and PcBegin
+    pub pc_begins: Vec<(u64, u64)>,
+    /// PcBegin of each FDE, in `.eh_frame`'s order: a disassembly starts there where no function
+    /// is (FrameDescriptionEntry.create, 467-477)
+    pub starts: Vec<u64>,
+    /// the exception that ended the reading of the header or of the frames, if one did; what
+    /// was read before it stays
+    pub stopped: Option<String>,
+}
+
+/// EhFrameHeaderSection.analyzeSection (74-107) and FdeTable.create (118-183), as far as the
+/// references to code go: the header's four bytes (version, then the encodings of eh_frame_ptr,
+/// fde_count and the table), the two encoded values, then `fde_count` entries of two values in
+/// the table's encoding, decoded with the block's start as the data base.
+fn frame_header(m: &Mem, img: &Image, out: &mut Frames) -> R<()> {
+    let Some(block) = img.section(".eh_frame_hdr") else { return Ok(()) };
+    let start = u64::from(block.addr);
+    let end = start + block.data.len() as u64 - 1;
+    let ctx = Ctx { eh_block: Some(start), func: None };
+    let enc = |i: u64| m.byte(start + i).map(i32::from);
+    let (ptr_enc, count_enc, table_enc) = (enc(1)?, enc(2)?, enc(3)?);
+    let mut a = start + 4;
+    // processEncodedFramePointer (153-177)
+    a += decoder(ptr_enc).address(m, img, a, ctx)?.1;
+    // markupEncodedFdeCount and getFdeTableCount
+    let (count, n) = decoder(count_enc).decode(m, img, a, ctx)?;
+    a += n;
+    // FdeTable.initFdeTableDataType: a value of no fixed size makes no structure
+    let table = decoder(table_enc);
+    let size = match table.size()? {
+        s if s > 0 => s as u64,
+        _ => return Err(Fault::Frame("Cannot build FDE structure with dynamically-sized value type".into())),
+    };
+    let mut done = 0;
+    while a < end && done < count {
+        let (loc, _) = table.address(m, img, a, ctx)?;
+        out.table.push((a, loc));
+        // the entry's second value refers to the FDE, which is data
+        table.address(m, img, a + size, ctx)?;
+        done += 1;
+        a += 2 * size;
+    }
+    Ok(())
+}
+
+/// The analyzer's references to code and its disassembly starts (handleStandardSections,
+/// GccExceptionAnalyzer.java:160-197): `.eh_frame_hdr`, then `.eh_frame`.
+pub fn frames(img: &Image) -> Frames {
+    let mut out = Frames::default();
+    match frame_header(&Mem { img }, img, &mut out) {
+        Ok(()) => {}
+        // a runtime exception ends the analyzer
+        Err(Fault::Fatal(e)) => {
+            out.stopped = Some(e);
+            return out;
+        }
+        // the others are logged, and `.eh_frame` is read all the same
+        Err(e) => out.stopped = Some(e.text()),
+    }
+    if let Err(e) = regions(img, &mut out) {
+        out.stopped = Some(e.text());
+    }
+    out
 }
 
 /// The call-site records with a landing pad of every region, in GccExceptionAnalyzer's order
@@ -600,7 +694,7 @@ pub fn pc_begins(img: &Image) -> Result<Vec<u64>, String> {
 pub fn call_sites(img: &Image) -> Result<Vec<CallSite>, String> {
     // canAnalyze (102-125): the gcc compiler spec of x86-64 ELF, with an .eh_frame_hdr,
     // .eh_frame or .debug_frame block; only .eh_frame gives call sites
-    let regions = regions(img).map_err(Fault::text)?;
+    let regions = regions(img, &mut Frames::default()).map_err(Fault::text)?;
     let mut out = Vec::new();
     for r in &regions {
         let Some(l) = &r.lsda else { continue };
@@ -696,6 +790,56 @@ pub fn comments(
 mod tests {
     use super::*;
     use crate::analysis::Section;
+
+    /// A big-endian 32-bit image as gcc writes it for PowerPC: `.eh_frame_hdr` with a table of
+    /// one entry (datarel sdata4), one CIE `zR` and one FDE (pcrel sdata4).
+    #[test]
+    fn frames_of_a_big_endian_image() {
+        let (hdr, eh) = (0x1000u32, 0x2000u32);
+        // CIE: length, id 0, version 1, "zR", code 4, data -4, RA 65, aug len 1, R = 0x1b, then
+        // instructions
+        let cie = [0, 0, 0, 0, 1, b'z', b'R', 0, 4, 0x7c, 0x41, 1, 0x1b, 0x0c, 1, 0];
+        let mut d = Vec::new();
+        d.extend((cie.len() as u32).to_be_bytes());
+        d.extend(cie);
+        // FDE: length, CIE pointer, PcBegin -> 0x3000, PcRange 0x40, aug len 0, instructions
+        let fde_at = eh + d.len() as u32;
+        let pc_at = fde_at + 8;
+        let mut fde = Vec::new();
+        fde.extend((fde_at + 4 - eh).to_be_bytes());
+        fde.extend((0x3000i32 - pc_at as i32).to_be_bytes());
+        fde.extend(0x40u32.to_be_bytes());
+        fde.extend([0, 0, 0, 0]);
+        d.extend((fde.len() as u32).to_be_bytes());
+        d.extend(&fde);
+        d.extend([0, 0, 0, 0]);
+        // the header: version 1, eh_frame_ptr pcrel sdata4, fde_count udata4, the table datarel
+        // sdata4; then the two values and the table's one entry
+        let mut h = vec![1, 0x1b, 0x03, 0x3b];
+        h.extend((eh - (hdr + 4)).to_be_bytes());
+        h.extend(1u32.to_be_bytes());
+        h.extend((0x3000 - hdr).to_be_bytes());
+        h.extend((fde_at - hdr).to_be_bytes());
+        let section = |name: &str, addr: u32, data: Vec<u8>| Section {
+            name: name.into(),
+            exec: false,
+            readonly: true,
+            zero_tail: 0,
+            addr,
+            data,
+        };
+        let sections = vec![section(".eh_frame_hdr", hdr, h), section(".eh_frame", eh, d)];
+        let f = frames(&Image {
+            lang: &crate::lang::ppc::PPC32BE,
+            format: crate::analysis::Format::Elf,
+            sections,
+            ..Image::default()
+        });
+        assert_eq!(f.stopped, None);
+        assert_eq!(f.table, [(0x100c, 0x3000)]);
+        assert_eq!(f.pc_begins, [(u64::from(pc_at), 0x3000)]);
+        assert_eq!(f.starts, [0x3000]);
+    }
 
     /// One CIE `zPLR` and one FDE with an LSDA of one call site, laid out as clang writes them.
     #[test]

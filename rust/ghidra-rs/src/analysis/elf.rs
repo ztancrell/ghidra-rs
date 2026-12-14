@@ -88,6 +88,12 @@ pub trait ElfMachine: Sync {
     fn creating_function(&self, _img: &mut Image, a: u32) -> u32 {
         a
     }
+
+    /// ElfExtension.processGotPlt, after the relocations: the machine's fixes of the GOT and of
+    /// the PLT, and the pointers it makes of their entries (`Image::elf_pointers`).
+    fn process_got_plt(&self, _cx: &mut RelocCx) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// What `ElfMachine::relocate` works with: the image, and the symbols and the dynamic table of
@@ -142,6 +148,11 @@ impl RelocCx<'_> {
         self.word(at).is_some_and(|v| self.put(at, v.wrapping_add(delta)))
     }
 
+    /// The address in the image of an address of the file: moved with the image base.
+    pub fn moved(&self, a: u64) -> Result<u32, String> {
+        moved_by(self.adjust, a)
+    }
+
     /// The value of the first entry of the dynamic table with this tag.
     pub fn dynamic(&self, tag: u64) -> Option<u64> {
         self.dynamic.iter().find(|x| x.0 == tag).map(|x| x.1)
@@ -174,6 +185,11 @@ impl RelocCx<'_> {
         }
         Ok(v.is_some_and(|v| self.put(r.at, v)))
     }
+}
+
+/// `a` moved by `adj`, where the image base was moved; an address past 32 bits is an error.
+fn moved_by(adj: u64, a: u64) -> Result<u32, String> {
+    a.checked_add(adj).and_then(|a| u32::try_from(a).ok()).ok_or(format!("address {a:#x} + {adj:#x} is past 32 bits"))
 }
 
 /// `v` as a word of `word` bytes holds it.
@@ -240,11 +256,7 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
         (true, 8) => 0x10_0000,
         (true, _) => 0x1_0000,
     };
-    let moved = |a: u64| {
-        a.checked_add(adj)
-            .and_then(|a| u32::try_from(a).ok())
-            .ok_or(format!("address {a:#x} + {adj:#x} is past 32 bits"))
-    };
+    let moved = |a: u64| moved_by(adj, a);
     let mut img = Image { lang, format: Format::Elf, elf_adjust: adj as u32, ..Image::default() };
     let sections = hdr.sections(e, bytes).map_err(|e| e.to_string())?;
     for s in sections.iter() {
@@ -476,6 +488,7 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
             }
         }
     }
+    machine.process_got_plt(&mut cx)?;
     img.unapplied_relocs = other;
     // the entry point (ElfProgramBuilder.processEntryPoints; of an executable or a shared
     // object it is a function, `entry`), then the dynamic table's DT_INIT, DT_FINI and arrays

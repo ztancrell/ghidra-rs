@@ -162,7 +162,8 @@ pub struct Language {
     pub plt_thunks: Option<PltThunksFn>,
     /// used where a `thunk="true"` pattern of `StartSearch::Patterns` matches at a function
     pub plt_slot: Option<PltSlotFn>,
-    /// GCC Exception Handlers: the code at each FDE's PcBegin is disassembled
+    /// GCC Exception Handlers, in part: before the queue runs, the code at each FDE's PcBegin
+    /// is disassembled (AArch64)
     pub eh_frame_code: bool,
     /// a byte that tells the no-return analyzer a call does not come back (x86: INT3, 0xcc)
     pub trap_byte: Option<u8>,
@@ -170,8 +171,15 @@ pub struct Language {
     pub callee_purge: bool,
     /// the stack purge of each function is derived after the queue (`Analysis::stack_purges`)
     pub stack_purges: bool,
-    /// Repair Flow Damage runs after a non-returning function is found
-    pub repair_flow_damage: bool,
+    /// GCC Exception Handlers as a task of the queue, as PowerPC has it: its references to code
+    /// (`.eh_frame_hdr`'s table, the PcBegin of each FDE) and the loader's `.got*` pointers
+    /// (`Image::elf_pointers`) are the listing's, and the code at each FDE's PcBegin is
+    /// disassembled. lean: beside `eh_frame_code`, AArch64's older part of the same analyzer.
+    /// Upgrade: one form, on every ELF language
+    pub eh_frame_refs: bool,
+    /// `StartSearch::Pairs`: a `<possiblefuncstart/>` match at an instruction in no function is
+    /// a possible start too (FunctionStartAnalyzer.java:296-323). lean: off for Allegrex
+    pub pairs_in_code: bool,
     /// the stand-in for the processor's constant analyzer, as MIPS has it (MipsAddressAnalyzer):
     /// a register set to a constant plus an immediate is a reference, a call through a register
     /// the fold knows makes a function, and the Reference analyzer runs on each batch of functions
@@ -225,7 +233,8 @@ impl Language {
         trap_byte: None,
         callee_purge: false,
         stack_purges: true,
-        repair_flow_damage: true,
+        eh_frame_refs: false,
+        pairs_in_code: false,
         const_analyzer: false,
         self_branch_jumps: false,
         skip_jumps: false,
