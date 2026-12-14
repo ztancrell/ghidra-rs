@@ -129,3 +129,44 @@ fn decode_allegrex() {
         ]
     );
 }
+
+// ARM (step 1): instructions of Debian's armhf `ls` (coreutils 9.7-3; bytes copied in) with
+// ARM8_le.sla and the context defaults of ARMt.pspec. Text and p-code are what sleigh_ref prints
+// for the same bytes. Then a Thumb sweep (TMode 1): a `blx` commits TMode 0 at its target, and
+// an `ite` commits the condition of the two instructions after it.
+#[test]
+fn decode_arm() {
+    use ghidra_rs::sleigh::Parse;
+    let path = Sleigh::arm_sla_path();
+    assert!(path.exists(), "{} is missing: run rust/build-sla.sh first", path.display());
+    let mut sl = Sleigh::arm_load(&path).unwrap();
+    let mut p = sl.new_parse();
+    let ins = sl.disasm(&mut p, 0x1e4c, &[0x00, 0xc6, 0x8f, 0xe2]).unwrap();
+    assert_eq!((ins.len, format!("{} {}", ins.mnemonic, ins.body)), (4, "adr r12,0x1e54".to_string()));
+    let ops: Vec<String> = sl.pcode(&p).unwrap().iter().map(|o| sl.fmt_op(o)).collect();
+    assert_eq!(ops, ["r12 = COPY 0x1e54:4"]);
+
+    sl.set_context_default("TMode", 1).unwrap();
+    let mut p = sl.new_parse();
+    let text = |p: &mut Parse, a: u64, b: &[u8]| {
+        let i = sl.disasm(p, a, b).unwrap();
+        (i.len, format!("{} {}", i.mnemonic, i.body))
+    };
+    assert_eq!(text(&mut p, 0x2438, &[0x70, 0xb5]), (2, "push {r4,r5,r6,lr}".to_string()));
+    assert_eq!(text(&mut p, 0x42d8, &[0xfd, 0xf7, 0xb8, 0xed]), (4, "blx 0x1e4c".to_string()));
+    // ARM at the target and after it, Thumb still before it
+    assert_eq!(text(&mut p, 0x1e4c, &[0x00, 0xc6, 0x8f, 0xe2]), (4, "adr r12,0x1e54".to_string()));
+    assert_eq!(text(&mut p, 0x1e50, &[0x00, 0xc6, 0x8f, 0xe2]).0, 4);
+    assert_eq!(text(&mut p, 0x1e48, &[0x70, 0xb5]), (2, "push {r4,r5,r6,lr}".to_string()));
+    // `movs r0,#1` is conditional (a CBRANCH over it) only in the two slots of `ite eq`, below the
+    // `blx` target (above it the sweep is ARM now)
+    let conditional = |p: &mut Parse, a: u64| {
+        sl.disasm(p, a, &[0x01, 0x20]).unwrap();
+        sl.pcode(p).unwrap().iter().any(|o| sl.fmt_op(o).contains("CBRANCH"))
+    };
+    assert!(!conditional(&mut p, 0x1000));
+    assert_eq!(text(&mut p, 0x1002, &[0x0c, 0xbf]).0, 2);
+    assert!(conditional(&mut p, 0x1004) && conditional(&mut p, 0x1006));
+    assert_eq!(text(&mut p, 0x1006, &[0x01, 0x20]).1, "mov.ne r0,#0x1");
+    assert!(!conditional(&mut p, 0x1008));
+}

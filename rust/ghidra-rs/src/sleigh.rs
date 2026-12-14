@@ -4,7 +4,8 @@
 //!
 //! Delay slots are ported (MIPS; `Sleigh::oneInstruction`, `SleighBuilder::delaySlot`). Not
 //! ported: crossbuild, inst_next2 and flowref/flowdest. Context starts from the `.pspec` defaults; context commits
-//! (globalset) are recorded in the `Parse` and apply to later decodes at their address.
+//! (globalset) are kept in the `Parse` as context.cc's ContextInternal keeps them (`ContextDb`) and apply to
+//! later decodes; `use_program_context` keeps them by address and flow instead (`analyze` on ARM).
 
 use crate::sla::{self, a, e, Elem, Result};
 use std::collections::{BTreeMap, HashMap};
@@ -106,6 +107,16 @@ pub const OPCODE_NAMES: [&str; 75] = [
 
 /// `<set name=".." val=".."/>` entries of the .pspec element `tag` (`context_set`: the context
 /// defaults; `tracked_set`: registers with a known value).
+/// The context stored by address: (value, mask of the bits stored) at each address.
+type CtxPoints = HashMap<u64, (Vec<u32>, Vec<u32>)>;
+
+/// The word, shift and mask of the context field of bits `low..=high` (bit 0: the top bit of
+/// word 0).
+fn ctx_field(low: u32, high: u32) -> (usize, u32, u32) {
+    let shift = 31 - high % 32;
+    ((low / 32) as usize, shift, (u32::MAX >> (low % 32 + shift)) << shift)
+}
+
 fn pspec_sets(root: &crate::xml::Element, tag: &str) -> Result<Vec<(String, u32)>> {
     let Some(set) = root.find(tag) else { return Ok(Vec::new()) };
     set.kids_named("set")
@@ -152,7 +163,7 @@ enum Kind {
     ValueMap(Expr, Vec<i64>),
     Name(Expr, Vec<String>),
     Varnode { space: u32, off: u64, size: u32 },
-    Context { exp: Expr, low: u32, high: u32 },
+    Context { exp: Expr, low: u32, high: u32, flow: bool },
     VarList(Expr, Vec<Option<usize>>),
     Operand(Operand),
     Start,
@@ -281,6 +292,12 @@ pub struct Sleigh {
     uniq_base: u64,
     uniq_mask: u64,
     ctx_default: Vec<u32>,
+    /// The context bits that flow from an instruction to the next: every bit but those of a
+    /// field declared `noflow`.
+    ctx_flow: Vec<u32>,
+    /// The context stored by address as Java's ProgramContext holds it for the Disassembler
+    /// (`use_program_context`): (value, bits set) by address. None: `Parse::changes`.
+    program_ctx: Option<std::sync::Mutex<CtxPoints>>,
     regnames: HashMap<(u32, u64, u32), usize>,
     /// the .pspec `<tracked_set>`: registers with a known value at every address (x86: DF = 0)
     pub tracked: Vec<(String, u32)>,
@@ -361,8 +378,8 @@ pub struct Parse {
     ctx: Vec<u32>,
     states: Vec<State>,
     pending: Vec<(usize, u32, usize, u32, u32, bool)>, // (sym, point, num, mask, value, flow)
-    /// Context changes committed by `globalset`, by address: (word, mask, value, flows).
-    pub changes: BTreeMap<u64, Vec<(usize, u32, u32, bool)>>,
+    /// Context changes committed by `globalset`, by address.
+    pub changes: ContextDb,
     /// Record the instruction bits the decode matched on, for `fid_parts` (Function ID).
     pub fid: bool,
     pats: std::cell::RefCell<Vec<(u32, u32, u32)>>, // (state, byte offset, mask word)
@@ -402,6 +419,49 @@ impl Parse {
             r = (r << 8) | ((w >> (24 - 8 * (b % 4))) & 0xff);
         }
         r
+    }
+}
+
+/// The context by address of a sweep: context.cc's ContextInternal, a map from an address to
+/// the context from there on (and the bits set there explicitly), over the defaults.
+#[derive(Default)]
+pub struct ContextDb {
+    points: BTreeMap<u64, (Vec<u32>, Vec<u32>)>, // (context, mask of the bits set at this point)
+}
+
+impl ContextDb {
+    /// ContextInternal::getContext
+    fn get<'a>(&'a self, addr: u64, default: &'a [u32]) -> &'a [u32] {
+        self.points.range(..=addr).next_back().map_or(default, |(_, v)| &v.0)
+    }
+
+    /// partmap::split: a point at `addr` with the context there, none of it marked as set
+    fn split(&mut self, addr: u64, default: &[u32]) {
+        if !self.points.contains_key(&addr) {
+            let v = self.get(addr, default).to_vec();
+            let set = vec![0; v.len()];
+            self.points.insert(addr, (v, set));
+        }
+    }
+
+    /// `end` None: ContextInternal::setContextChangePoint, the value from `addr` up to the
+    /// next point that set one of the bits. `end` Some: setContextRegion over `addr..end`.
+    fn commit(&mut self, addr: u64, end: Option<u64>, num: usize, mask: u32, value: u32, default: &[u32]) {
+        if num >= default.len() {
+            return;
+        }
+        self.split(addr, default);
+        if let Some(end) = end {
+            self.split(end, default);
+        }
+        for (i, (_, (ctx, set))) in self.points.range_mut(addr..end.unwrap_or(u64::MAX)).enumerate() {
+            match end {
+                None if i > 0 && set[num] & mask != 0 => break,
+                None if i > 0 => {}
+                _ => set[num] |= mask,
+            }
+            ctx[num] = (ctx[num] & !mask) | value;
+        }
     }
 }
 
@@ -730,6 +790,72 @@ impl Sleigh {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Ghidra/Processors/AARCH64/data/languages/AARCH64.sla")
     }
 
+    /// Default location of `ARM8_le.sla` (ARM and Thumb, little endian: the language ARM:LE:32:v8
+    /// of `ARM.ldefs`, Ghidra's choice for an ARM ELF; built by `rust/build-sla.sh`). Its
+    /// processor spec is `ARMt.pspec` next to it (`arm_load`).
+    pub fn arm_sla_path() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Ghidra/Processors/ARM/data/languages/ARM8_le.sla")
+    }
+
+    /// Load an ARM `.sla` with `ARMt.pspec` (TMode 0, LRset 0), which is not named after it.
+    pub fn arm_load(path: &Path) -> Result<Sleigh> {
+        Self::load_with_pspec(path, Some(&path.with_file_name("ARMt.pspec")))
+    }
+
+    fn ctx_sym(&self, name: &str) -> Result<(usize, u32, u32)> {
+        let field = |s: &Sym| match s.kind {
+            Kind::Context { low, high, .. } if s.name == name => Some(ctx_field(low, high)),
+            _ => None,
+        };
+        self.syms.iter().find_map(field).ok_or_else(|| format!("no context field {name}"))
+    }
+
+    /// Set the default of the context field `name`, as a `<context_set>` entry of the `.pspec`
+    /// does (`disasm --context`: `TMode=1` decodes Thumb where nothing says otherwise).
+    pub fn set_context_default(&mut self, name: &str, val: u32) -> Result<()> {
+        let (num, shift, mask) = self.ctx_sym(name)?;
+        self.ctx_default[num] = (self.ctx_default[num] & !mask) | ((val << shift) & mask);
+        Ok(())
+    }
+
+    /// Keep the context by address as Java's program does, for `analyze`: an instruction is
+    /// decoded with the context stored at its address (`set_context_at`, `flow_context` and the
+    /// `globalset` commits of the instructions decoded), not with the sweep's change points
+    /// in address order (`ContextDb`, the C++ engine's ContextInternal).
+    pub fn use_program_context(&mut self) {
+        self.program_ctx = Some(Default::default());
+    }
+
+    /// Store the context field `name` at `addr` (ProgramContext.setValue over one address).
+    pub fn set_context_at(&self, addr: u64, name: &str, val: u32) -> Result<()> {
+        let (num, shift, mask) = self.ctx_sym(name)?;
+        let pc = self.program_ctx.as_ref().ok_or("set_context_at without use_program_context")?;
+        let words = self.ctx_default.len();
+        let mut pc = pc.lock().map_err(|e| e.to_string())?;
+        let (v, set) = pc.entry(addr).or_insert_with(|| (vec![0; words], vec![0; words]));
+        v[num] = (v[num] & !mask) | ((val << shift) & mask);
+        set[num] |= mask;
+        Ok(())
+    }
+
+    /// The instruction at `from` flows to `to`: the flowing context bits not stored at `to` yet
+    /// become those `from` was decoded with (the Disassembler's flow context; the first flow
+    /// to reach an address sets it). Nothing without `use_program_context`.
+    pub fn flow_context(&self, from: u64, to: u64) {
+        let Some(Ok(mut pc)) = self.program_ctx.as_ref().map(|pc| pc.lock()) else { return };
+        let words = self.ctx_default.len();
+        let mut src = self.ctx_default.clone();
+        if let Some((v, set)) = pc.get(&from) {
+            src.iter_mut().zip(v.iter().zip(set)).for_each(|(w, (v, m))| *w = (*w & !m) | (v & m));
+        }
+        let (v, set) = pc.entry(to).or_insert_with(|| (vec![0; words], vec![0; words]));
+        for i in 0..words {
+            let m = self.ctx_flow[i] & !set[i];
+            v[i] = (v[i] & !m) | (src[i] & m);
+            set[i] |= m;
+        }
+    }
+
     /// ghidra-rs reads no `.ldefs`, whose `<truncate_space>` shortens a space's addresses
     /// (`SleighArchitecture::modifySpaces`) and puts `RulePtrFlow` to work. So a `.sla` that a
     /// language of an `.ldefs` next to it uses with a `<truncate_space>` is refused.
@@ -848,9 +974,12 @@ impl Sleigh {
                 e::VARNODE_SYM => {
                     Kind::Varnode { space: k.int(a::SPACE)? as u32, off: k.uint(a::OFF)?, size: k.int(a::SIZE)? as u32 }
                 }
-                e::CONTEXT_SYM => {
-                    Kind::Context { exp: expr(first()?)?, low: k.int(a::LOW)? as u32, high: k.int(a::HIGH)? as u32 }
-                }
+                e::CONTEXT_SYM => Kind::Context {
+                    exp: expr(first()?)?,
+                    low: k.int(a::LOW)? as u32,
+                    high: k.int(a::HIGH)? as u32,
+                    flow: k.boolean(a::FLOW)?,
+                },
                 e::VARLIST_SYM => Kind::VarList(
                     expr(first()?)?,
                     k.kids[1..]
@@ -906,10 +1035,15 @@ impl Sleigh {
         for (name, val) in context {
             let val = *val;
             if let Some(Sym { kind: Kind::Context { low, high, .. }, .. }) = syms.iter().find(|s| s.name == *name) {
-                let num = (*low / 32) as usize;
-                let shift = 31 - high % 32;
-                let mask = (u32::MAX >> (low % 32 + shift)) << shift;
+                let (num, shift, mask) = ctx_field(*low, *high);
                 ctx_default[num] = (ctx_default[num] & !mask) | ((val << shift) & mask);
+            }
+        }
+        let mut ctx_flow = vec![u32::MAX; words];
+        for s in &syms {
+            if let Kind::Context { low, high, flow: false, .. } = s.kind {
+                let (num, _, mask) = ctx_field(low, high);
+                ctx_flow[num] &= !mask;
             }
         }
         let mut userops: Vec<Option<String>> = Vec::new();
@@ -937,6 +1071,8 @@ impl Sleigh {
             big_endian: root.boolean(a::BIGENDIAN).unwrap_or(false),
             uniq_mask: root.uint(a::UNIQMASK).unwrap_or(0),
             ctx_default,
+            ctx_flow,
+            program_ctx: None,
             regnames,
             tracked: Vec::new(),
             incidental: Vec::new(),
@@ -976,7 +1112,7 @@ impl Sleigh {
             ctx: self.ctx_default.clone(),
             states: Vec::with_capacity(64),
             pending: Vec::new(),
-            changes: BTreeMap::new(),
+            changes: ContextDb::default(),
             fid: false,
             pats: Default::default(),
         }
@@ -1262,16 +1398,15 @@ impl Sleigh {
         p.addr = addr;
         p.naddr = addr;
         p.ctx.clear();
-        p.ctx.extend_from_slice(&self.ctx_default);
-        // ponytail: replays every earlier change point, O(changes); fine while specs commit rarely
-        for (&at, list) in p.changes.range(..=addr) {
-            for &(num, mask, value, flow) in list {
-                if flow || at == addr {
-                    if let Some(w) = p.ctx.get_mut(num) {
-                        *w = (*w & !mask) | value;
-                    }
+        match &self.program_ctx {
+            // the context stored at the address, over the defaults
+            Some(pc) => {
+                p.ctx.extend_from_slice(&self.ctx_default);
+                if let Some((v, set)) = pc.lock().map_err(|e| e.to_string())?.get(&addr) {
+                    p.ctx.iter_mut().zip(v.iter().zip(set)).for_each(|(w, (v, m))| *w = (*w & !m) | (v & m));
                 }
             }
+            None => p.ctx.extend_from_slice(p.changes.get(addr, &self.ctx_default)),
         }
         p.pending.clear();
         p.pats.borrow_mut().clear();
@@ -1346,7 +1481,25 @@ impl Sleigh {
         for i in 0..p.pending.len() {
             let (sym, point, num, mask, value, flow) = p.pending[i];
             let at = self.sym_handle(sym, p, point)?.offset_offset;
-            p.changes.entry(at).or_default().push((num, mask, value, flow));
+            match &self.program_ctx {
+                Some(pc) => {
+                    let words = self.ctx_default.len();
+                    let mut pc = pc.lock().map_err(|e| e.to_string())?;
+                    let (v, set) = pc.entry(at).or_insert_with(|| (vec![0; words], vec![0; words]));
+                    if num < words {
+                        v[num] = (v[num] & !mask) | value;
+                        set[num] |= mask;
+                    }
+                }
+                // a flowing change is a change point; one that does not flow covers the one
+                // address (sleigh.cc, ParserContext::applyCommits), a change point where the
+                // next address wraps
+                None => {
+                    let next = self.wrap(self.code_space, at.wrapping_add(1));
+                    let end = (!flow && next > at).then_some(next);
+                    p.changes.commit(at, end, num, mask, value, &self.ctx_default);
+                }
+            }
         }
         Ok(p.len)
     }

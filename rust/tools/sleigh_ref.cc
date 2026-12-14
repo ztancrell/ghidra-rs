@@ -2,10 +2,11 @@
 // `ghidra-rs disasm [--pcode]`, so the two outputs can be diffed line by line.
 // Build and use: see rust/README.md ("Verifying against the C++ engine").
 //
-// usage: sleigh_ref <x86-64.sla|x86.sla|mips32le.sla|allegrex.sla|AARCH64.sla> <raw code file> <base address hex> [pcode]
+// usage: sleigh_ref <x86-64.sla|x86.sla|mips32le.sla|allegrex.sla|AARCH64.sla|ARM8_le.sla> <raw code file> <base address hex> [pcode|text] [<context field>=<default> ...]
 #include "sleigh.hh"
 #include "loadimage.hh"
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 
@@ -64,10 +65,10 @@ struct Ops : public PcodeEmit {
 
 int main(int argc, char **argv) {
   if (argc < 4) {
-    fprintf(stderr, "usage: %s <.sla> <raw code file> <base hex> [pcode]\n", argv[0]);
+    fprintf(stderr, "usage: %s <.sla> <raw code file> <base hex> [pcode|text] [<context field>=<default> ...]\n", argv[0]);
     return 2;
   }
-  bool pcode = argc > 4;
+  bool pcode = argc > 4 && strcmp(argv[4], "text") != 0;
   AttributeId::initialize();
   ElementId::initialize();
   ifstream f(argv[2], ios::binary);
@@ -89,7 +90,13 @@ int main(int argc, char **argv) {
   // AARCH64.sla (AARCH64.pspec): its four context defaults are all 0
   bool aarch64 = strstr(argv[1], "AARCH64.sla") != 0;
   bool mips = !aarch64 && (allegrex || strstr(argv[1], "mips") != 0);
-  if (aarch64) {
+  // ARM8_le.sla (ARMt.pspec): TMode and LRset 0
+  bool arm = strstr(argv[1], "ARM8_le.sla") != 0;
+  bool thumb = false;
+  if (arm) {
+    context.setVariableDefault("TMode", 0);
+    context.setVariableDefault("LRset", 0);
+  } else if (aarch64) {
     context.setVariableDefault("ShowPAC", 0);
     context.setVariableDefault("PAC_clobber", 0);
     context.setVariableDefault("ShowBTI", 0);
@@ -106,8 +113,18 @@ int main(int argc, char **argv) {
     context.setVariableDefault("rexprefix", 0);
     context.setVariableDefault("longMode", 1);
   }
-  // a word that does not decode is skipped whole on MIPS32, Allegrex and AArch64, as `ghidra-rs disasm` does
-  int4 badstep = mips || aarch64 ? 4 : 1;
+  // the defaults given on the command line, as `ghidra-rs disasm --context` (TMode=1: a Thumb sweep)
+  for (int4 i = 5; i < argc; ++i) {
+    char *eq = strchr(argv[i], '=');
+    if (eq == 0) continue;
+    string name(argv[i], eq - argv[i]);
+    uintm v = strtoul(eq + 1, 0, 0);
+    context.setVariableDefault(name, v);
+    if (name == "TMode" && v == 1) thumb = true;
+  }
+  // a word that does not decode is skipped whole on MIPS32, Allegrex and AArch64, as `ghidra-rs disasm` does;
+  // on ARM 4 bytes, 2 in a Thumb sweep
+  int4 badstep = mips || aarch64 ? 4 : arm ? (thumb ? 2 : 4) : 1;
   AddrSpace *ram = trans.getDefaultCodeSpace();
   uintb a = base, end = base + data.size();
   Line line;
