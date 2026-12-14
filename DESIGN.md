@@ -808,6 +808,12 @@ Ghidra 1:1", the idea until 2026-12-05.
    loaded, disassembly and p-code identical to the C++ engine on the whole `.text`, `analyze`
    at 330 of Java 12.3's 433 functions with 11 extra (rust/README.md, "PowerPC, step 1").
    The decompiler does not take a PowerPC file; its big-endian stops stay loud.
+   ARM step 1 (2026-12-14, branch `arm32-s1`): 32-bit ARM and Thumb (`ARM:LE:32:v8`) load,
+   decode identically to the C++ engine on Debian's armhf `ls`, and `analyze` finds 185 of
+   Java's 283 functions (13 extra). The ARM spec needed none of the three unported parts; it
+   needed the C++ engine's context database for a sweep and a context that follows the flow
+   for `analyze` (`rust/README.md`, "ARM, step 1"). Open: Function Start Search, the ARM
+   constant analyzer, PLT thunks, the decompiler.
    MIPS-2 (2026-11-26, branch `mips-m2`): a PRX is decoded with ghidra-allegrex's Allegrex
    spec; every word of SOCOM FTB's `.text` decodes, identical to the C++ engine.
    MIPS-3 (2026-11-26, branch `mips-m3`): `analyze` takes a PRX; on SOCOM FTB 11,398 of Java's
