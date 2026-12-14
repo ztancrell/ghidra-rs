@@ -110,6 +110,59 @@ pub const OPCODE_NAMES: [&str; 75] = [
 /// The context stored by address: (value, mask of the bits stored) at each address.
 type CtxPoints = HashMap<u64, (Vec<u32>, Vec<u32>)>;
 
+/// The `<symbol>` elements of a processor spec's `<default_symbols>`, as
+/// `SleighArchitecture::buildSymbols` reads their attributes (sleigh_arch.cc:265-319): the
+/// name, the address as written, the size (0 without one) and whether `volatile` is given.
+fn pspec_default_symbols(root: &crate::xml::Element) -> Result<Vec<(String, String, u32, bool)>> {
+    let Some(list) = root.find("default_symbols") else { return Ok(Vec::new()) };
+    let mut out = Vec::new();
+    for s in list.kids_named("symbol") {
+        let name = s.attr("name").ok_or("Missing name attribute in <symbol> element")?;
+        let address = s.attr("address").ok_or("Missing address attribute in <symbol> element")?;
+        let size = match s.attr("size") {
+            Some(n) => n.parse::<u32>().map_err(|e| format!("<symbol size=\"{n}\">: {e}"))?,
+            None => 0,
+        };
+        out.push((name.to_string(), address.to_string(), size, s.attr("volatile").is_some()));
+    }
+    Ok(out)
+}
+
+/// What a trial decode stored over (`Sleigh::trial_context`): the address and what was there.
+type CtxJournal = Vec<(u64, Option<(Vec<u32>, Vec<u32>)>)>;
+
+/// The guard of a trial decode (`Sleigh::trial_context`): the context stored by address while
+/// it lives is taken back when it drops.
+pub struct TrialContext<'a> {
+    sl: &'a Sleigh,
+    /// the journal's length when the trial began (0: the outermost); None without a context
+    /// kept by address
+    mark: Option<usize>,
+}
+
+impl Drop for TrialContext<'_> {
+    fn drop(&mut self) {
+        let (Some(mark), Some(pc)) = (self.mark, self.sl.program_ctx.as_ref()) else { return };
+        let (Ok(mut pc), Ok(mut journal)) = (pc.lock(), self.sl.ctx_journal.lock()) else { return };
+        if let Some(j) = journal.as_mut() {
+            while j.len() > mark {
+                match j.pop() {
+                    Some((at, Some(old))) => {
+                        pc.insert(at, old);
+                    }
+                    Some((at, None)) => {
+                        pc.remove(&at);
+                    }
+                    None => break,
+                }
+            }
+        }
+        if mark == 0 {
+            *journal = None;
+        }
+    }
+}
+
 /// The word, shift and mask of the context field of bits `low..=high` (bit 0: the top bit of
 /// word 0).
 fn ctx_field(low: u32, high: u32) -> (usize, u32, u32) {
@@ -298,6 +351,15 @@ pub struct Sleigh {
     /// The context stored by address as Java's ProgramContext holds it for the Disassembler
     /// (`use_program_context`): (value, bits set) by address. None: `Parse::changes`.
     program_ctx: Option<std::sync::Mutex<CtxPoints>>,
+    /// While a trial decodes (`trial_context`): what `program_ctx` held where the trial stored.
+    ctx_journal: std::sync::Mutex<Option<CtxJournal>>,
+    /// The console's `set context` regions (`set_context_region`): start, end, the context
+    /// word, its mask and the value in place. Every `new_parse` starts with them.
+    ctx_regions: Vec<(u64, u64, usize, u32, u32)>,
+    /// the `.pspec` `<default_symbols>`, in the file's order: the name, the `address` attribute
+    /// as written (`ram:0x8`, or `next`), the `size` attribute (0 without one) and whether a
+    /// `volatile` attribute is given. The decompiler makes them symbols (`decomp::Arch::new`)
+    pub default_symbols: Vec<(String, String, u32, bool)>,
     regnames: HashMap<(u32, u64, u32), usize>,
     /// the .pspec `<tracked_set>`: registers with a known value at every address (x86: DF = 0)
     pub tracked: Vec<(String, u32)>,
@@ -833,12 +895,57 @@ impl Sleigh {
         self.program_ctx = Some(Default::default());
     }
 
+    /// The context field `name` an instruction at `addr` is decoded with where the context is
+    /// kept by address (`use_program_context`): what is stored there, over the default.
+    pub fn context_at(&self, addr: u64, name: &str) -> Result<u32> {
+        let (num, shift, mask) = self.ctx_sym(name)?;
+        let mut word = self.ctx_default[num];
+        if let Some(Ok(pc)) = self.program_ctx.as_ref().map(|pc| pc.lock()) {
+            if let Some((v, set)) = pc.get(&addr) {
+                word = (word & !set[num]) | (v[num] & set[num]);
+            }
+        }
+        Ok((word & mask) >> shift)
+    }
+
+    /// The console's `set context <name> <value> <start> <end>` (IfcSetcontextrange,
+    /// ContextDatabase::setVariableRegion): the context field over `start..end`, in the context
+    /// by address every decode from here on starts with (`new_parse`).
+    pub fn set_context_region(&mut self, name: &str, val: u32, start: u64, end: u64) -> Result<()> {
+        let (num, shift, mask) = self.ctx_sym(name)?;
+        self.ctx_regions.push((start, end, num, mask, (val << shift) & mask));
+        Ok(())
+    }
+
+    /// Before a write of the context stored at `at`: where a trial runs (`trial_context`), what
+    /// is there is kept, to be put back.
+    fn journal(&self, pc: &CtxPoints, at: u64) {
+        if let Ok(mut journal) = self.ctx_journal.lock() {
+            if let Some(j) = journal.as_mut() {
+                j.push((at, pc.get(&at).cloned()));
+            }
+        }
+    }
+
+    /// A trial decode's own context, as Java's PseudoDisassembler has one
+    /// (PseudoDisassemblerContext): what is stored by address while the guard lives
+    /// (`set_context_at`, the flow, the `globalset` commits of the instructions decoded) is
+    /// taken back when it drops. Nothing without `use_program_context`.
+    pub fn trial_context(&self) -> TrialContext<'_> {
+        let mark = match (&self.program_ctx, self.ctx_journal.lock()) {
+            (Some(_), Ok(mut journal)) => Some(journal.get_or_insert_with(Vec::new).len()),
+            _ => None,
+        };
+        TrialContext { sl: self, mark }
+    }
+
     /// Store the context field `name` at `addr` (ProgramContext.setValue over one address).
     pub fn set_context_at(&self, addr: u64, name: &str, val: u32) -> Result<()> {
         let (num, shift, mask) = self.ctx_sym(name)?;
         let pc = self.program_ctx.as_ref().ok_or("set_context_at without use_program_context")?;
         let words = self.ctx_default.len();
         let mut pc = pc.lock().map_err(|e| e.to_string())?;
+        self.journal(&pc, addr);
         let (v, set) = pc.entry(addr).or_insert_with(|| (vec![0; words], vec![0; words]));
         v[num] = (v[num] & !mask) | ((val << shift) & mask);
         set[num] |= mask;
@@ -855,6 +962,7 @@ impl Sleigh {
         if let Some((v, set)) = pc.get(&from) {
             src.iter_mut().zip(v.iter().zip(set)).for_each(|(w, (v, m))| *w = (*w & !m) | (v & m));
         }
+        self.journal(&pc, to);
         let (v, set) = pc.entry(to).or_insert_with(|| (vec![0; words], vec![0; words]));
         for i in 0..words {
             let m = self.ctx_flow[i] & !set[i];
@@ -896,10 +1004,12 @@ impl Sleigh {
     /// Load a `.sla` with the processor spec `pspec` (a language whose `.pspec` is not named
     /// after its `.sla`, as the 16-bit x86 languages on `x86.sla`); `None`: no processor spec.
     pub fn load_with_pspec(path: &Path, pspec: Option<&Path>) -> Result<Sleigh> {
+        let mut default_symbols = Vec::new();
         let (context, tracked, incidental, laned, userop_specs) = match pspec {
             Some(pspec) => {
                 let text = std::fs::read_to_string(pspec).map_err(|e| format!("{}: {e}", pspec.display()))?;
                 let mut root = crate::xml::parse(&text).map_err(|e| format!("{}: {e}", pspec.display()))?;
+                default_symbols = pspec_default_symbols(&root)?;
                 let incidental = root.find("incidentalcopy").map_or(Ok(Vec::new()), |el| {
                     el.kids_named("register").map(|r| r.req("name").map(str::to_string)).collect::<Result<Vec<_>>>()
                 })?;
@@ -923,6 +1033,7 @@ impl Sleigh {
         sl.incidental = incidental;
         sl.laned = laned;
         sl.userop_specs = userop_specs;
+        sl.default_symbols = default_symbols;
         Ok(sl)
     }
 
@@ -1083,6 +1194,9 @@ impl Sleigh {
             ctx_default,
             ctx_flow,
             program_ctx: None,
+            ctx_journal: Default::default(),
+            ctx_regions: Vec::new(),
+            default_symbols: Vec::new(),
             regnames,
             tracked: Vec::new(),
             incidental: Vec::new(),
@@ -1122,7 +1236,13 @@ impl Sleigh {
             ctx: self.ctx_default.clone(),
             states: Vec::with_capacity(64),
             pending: Vec::new(),
-            changes: ContextDb::default(),
+            changes: {
+                let mut db = ContextDb::default();
+                for &(start, end, num, mask, value) in &self.ctx_regions {
+                    db.commit(start, Some(end), num, mask, value, &self.ctx_default);
+                }
+                db
+            },
             fid: false,
             pats: Default::default(),
         }
@@ -1495,6 +1615,7 @@ impl Sleigh {
                 Some(pc) => {
                     let words = self.ctx_default.len();
                     let mut pc = pc.lock().map_err(|e| e.to_string())?;
+                    self.journal(&pc, at);
                     let (v, set) = pc.entry(at).or_insert_with(|| (vec![0; words], vec![0; words]));
                     if num < words {
                         v[num] = (v[num] & !mask) | value;
@@ -2280,5 +2401,28 @@ impl Builder<'_> {
             self.ops.push(PcodeOp { opc: OP_STORE, out: None, ins: vec![spc, ptr, vn] });
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod default_symbol_tests {
+    use super::pspec_default_symbols;
+
+    // The attributes `SleighArchitecture::buildSymbols` reads: the name, the address as written
+    // (`next` among them), the size and whether `volatile` is given; `entry` is read over.
+    #[test]
+    fn default_symbols_of_a_processor_spec() {
+        let spec = r#"<processor_spec><default_symbols>
+            <symbol name="Reset" address="ram:0x0" entry="true"/>
+            <symbol name="Port" address="next" size="4" volatile="true"/>
+        </default_symbols></processor_spec>"#;
+        let root = crate::xml::parse(spec).expect("the spec");
+        let reset = ("Reset".to_string(), "ram:0x0".to_string(), 0, false);
+        let port = ("Port".to_string(), "next".to_string(), 4, true);
+        assert_eq!(pspec_default_symbols(&root), Ok(vec![reset, port]));
+        let none = crate::xml::parse("<processor_spec/>").expect("the spec");
+        assert_eq!(pspec_default_symbols(&none), Ok(Vec::new()));
+        let unnamed = crate::xml::parse(r#"<s><default_symbols><symbol address="ram:0"/></default_symbols></s>"#);
+        assert!(pspec_default_symbols(&unnamed.expect("the spec")).is_err());
     }
 }

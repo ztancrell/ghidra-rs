@@ -5,6 +5,7 @@
 
 use crate::queue::{priority, Analyzer, Kind, Manager};
 
+pub(crate) mod arm;
 pub mod elf;
 pub(crate) mod hooks;
 mod repair;
@@ -460,6 +461,8 @@ pub struct Analysis {
     pub mips_switch_misses: BTreeSet<u32>,
     /// AArch64: the `br` of a switch whose table or bound `aarch64_switch_table` did not find.
     pub aarch64_switch_misses: BTreeSet<u32>,
+    /// ARM: the `tbb`/`tbh` of a switch whose bound or cases `arm::switch` did not find.
+    pub arm_switch_misses: BTreeSet<u32>,
     /// MIPS: every code address a walk of `propagate` found a `jalr` to call. An instruction
     /// has one `computed`; Java makes a COMPUTED_CALL reference for each value a flow brings
     /// (cases of a switch that set a register and share one `jalr`).
@@ -727,6 +730,25 @@ struct StartActs {
     valid_function: bool,
     /// `thunk="true"`: the function there becomes a thunk (isThunk)
     thunk: bool,
+    /// `after="data"`, `"ptr"` or `"function"` (checkAfterName); `"defined"` is in `kind`
+    after: After,
+    /// `validcodemax="N"`: how many instructions the validity check looks at; 0: `validcode`
+    validcode_max: u32,
+    /// `<align mark="0" bits="N"/>`: the match lies at a multiple of 2^N (ARM_LE_patterns.xml)
+    align: u32,
+    /// `<setcontext name=".." value="N"/>`: the context a match is disassembled with (ARM's
+    /// TMode, `lang::Language::mode_bit`)
+    setcontext: Option<u32>,
+}
+
+/// The `after` of a function action that is not `"defined"` (FunctionStartAction.checkAfterName).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum After {
+    #[default]
+    None,
+    Data,
+    Ptr,
+    Function,
 }
 
 /// AARCH64_LE_patterns.xml, the pattern file of AARCH64:*:64:* (patternconstraints.xml), read as
@@ -821,14 +843,27 @@ fn start_patterns(xml: &str) -> Result<Vec<StartSet>, String> {
         let tags: Vec<&str> = s.split('<').skip(1).filter(|t| !t.starts_with("data>") && !t.starts_with('/')).collect();
         let bad = || format!("pattern file: not ported: the actions {tags:?}");
         let boundary = tags.iter().any(|t| t.starts_with("codeboundary"));
-        let funcs: Vec<&str> = tags.iter().copied().filter(|t| !t.starts_with("codeboundary")).collect();
+        // `<align>` and `<setcontext>` are rules of the match, read below
+        let rule = |t: &&str| ["codeboundary", "align", "setcontext"].iter().any(|r| t.starts_with(r));
+        let funcs: Vec<&str> = tags.iter().copied().filter(|t| !rule(t)).collect();
         let mut acts = StartActs {
             kind: if boundary { StartAct::Boundary } else { StartAct::Nothing },
             boundary,
             validcode: 0,
             valid_function: false,
             thunk: false,
+            after: After::None,
+            validcode_max: 0,
+            align: 0,
+            setcontext: None,
         };
+        for t in &tags {
+            if t.starts_with("align") {
+                acts.align = attr(t, "bits").ok_or_else(bad)?;
+            } else if t.starts_with("setcontext") {
+                acts.setcontext = Some(attr(t, "value").ok_or_else(bad)?);
+            }
+        }
         let tag = match funcs.as_slice() {
             [] => return Ok(acts),
             [t] => t.trim_end().trim_end_matches('>').trim_end().trim_end_matches('/'),
@@ -840,6 +875,11 @@ fn start_patterns(xml: &str) -> Result<Vec<StartSet>, String> {
             let (k, v) = kv.split_once('=').ok_or_else(bad)?;
             match (k, v.trim_matches('"')) {
                 ("after", "defined") => after = true,
+                // ARM_LE_patterns.xml
+                ("after", "data") => acts.after = After::Data,
+                ("after", "ptr") => acts.after = After::Ptr,
+                ("after", "function") => acts.after = After::Function,
+                ("validcodemax", n) => acts.validcode_max = n.parse().map_err(|_| bad())?,
                 ("validcode", "function") => acts.valid_function = true,
                 ("validcode", n) => acts.validcode = n.parse().map_err(|_| bad())?,
                 // the default (FunctionStartAnalyzer.java:209)
@@ -921,6 +961,7 @@ impl Analysis {
             pic_switch_misses: BTreeSet::new(),
             mips_switch_misses: BTreeSet::new(),
             aarch64_switch_misses: BTreeSet::new(),
+            arm_switch_misses: BTreeSet::new(),
             computed_calls: BTreeSet::new(),
             possible_starts: BTreeSet::new(),
             start_after_defined: BTreeSet::new(),
@@ -1070,6 +1111,8 @@ impl Analysis {
         let mut owner = vec![0u8; (an.code_hi - an.code_lo) as usize];
         let mut queue: Vec<u32> = Vec::new();
         let mut tables_queue: Vec<u32> = Vec::new();
+        // those of them a pointer with the low bit set names (`lang::Language::mode_bit`)
+        let mut tables_modes: HashSet<u32> = HashSet::new();
         // Create Address Tables on x86-64 and MIPS (x86-32: `address_tables`, in its task):
         // runs of 2+ code pointers in data are disassembled after
         // everything else, without making functions. (Making functions of lone pointers or of
@@ -1082,7 +1125,14 @@ impl Analysis {
                 // in the byte order of the language (a PowerPC image's words are big endian)
                 let t = word.and_then(|b| ptr_value(b, lang.big_endian));
                 let t = t.unwrap_or(0);
+                // a code address with the low bit set is the other instruction set's (ARM:
+                // Thumb), at the address without it
+                let low = lang.mode_bit.is_some() && t & 1 == 1;
+                let t = if low { t & !1 } else { t };
                 if an.is_code(img, t) {
+                    if low {
+                        tables_modes.insert(t);
+                    }
                     run.push(t);
                     continue;
                 }
@@ -1175,6 +1225,17 @@ impl Analysis {
         let (mut op_refs, mut asked) = (Refs::default(), HashSet::new());
         // the instruction starts the instruction analyzers were told of (codeDefined)
         let mut told = vec![false; if told_code { (an.code_hi - an.code_lo) as usize } else { 0 }];
+        if lang.constants.is_some() {
+            // the processor's constant analyzer (ARM: a ConstantPropagationAnalyzer, at
+            // REFERENCE_ANALYSIS.before() x4) with the Reference analyzers behind it, the
+            // language's hook: on the instructions each task added
+            analyzers.push(analyzer(
+                "Constant Reference Analyzer of the language",
+                Kind::Instruction,
+                priority::REFERENCE_ANALYSIS - 4,
+                Task::Constants,
+            ));
+        }
         if lang.const_analyzer {
             // the Reference and Data Reference analyzers (REFERENCE_ANALYSIS, after the constants
             // of the address analyzer): on each batch of functions
@@ -1247,6 +1308,13 @@ impl Analysis {
             let mut slot_thunks = Vec::new();
             match task {
                 Task::EntryPoints => {
+                    // where the context goes with the flow (ARM's TMode): in address order, as
+                    // EntryPointAnalyzer's set is disassembled, since the first flow to reach an
+                    // address decides its mode (`descend` takes the last pushed first)
+                    let mut seeds = seeds.clone();
+                    if lang.context_by_address {
+                        seeds.sort_unstable_by(|a, b| b.cmp(a));
+                    }
                     for &s in &seeds {
                         an.funcs.insert(s);
                         queue.push(s);
@@ -1301,9 +1369,28 @@ impl Analysis {
                 // tables come after everything the seeds reach, so stray pointers cannot
                 // claim their bytes
                 Task::AddressTables => {
+                    // PseudoDisassembler.setTargetContextForDisassembly: the mode of the low bit
+                    if let Some(mode) = lang.mode_bit {
+                        for &t in tables_queue.iter().filter(|t| tables_modes.contains(t)) {
+                            if owner[(t - an.code_lo) as usize] == 0 {
+                                let _ = sl.set_context_at(t.into(), mode, 1);
+                            }
+                        }
+                    }
                     data.extend(&tables_queue);
                     queue.append(&mut tables_queue);
                     an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
+                }
+                // ARM, ARM_LE_patterns.xml (`analysis/arm.rs`): the search of the executable
+                // blocks (402), then again around the instructions (After Code) and the data
+                // (After Data) each task added (898)
+                Task::StartSearch | Task::StartSearchAfterCode | Task::StartSearchAfterData
+                    if lang.mode_bit.is_some() && matches!(lang.start_search, StartSearch::Patterns(_)) =>
+                {
+                    let around = (!matches!(task, Task::StartSearch)).then_some(&set);
+                    let hits = an.start_hits_arm(img, sl, &mut p, &owner, &pattern_sets, around);
+                    an.start_apply(img, sl, &mut p, &mut owner, &mut queue, hits, false);
+                    mgr.notify(Kind::OneTime, &an.possible_starts);
                 }
                 // AArch64, AARCH64_LE_patterns.xml: Function Start Search (402), After Code (898,
                 // FunctionStartPostAnalyzer: the file has `after="defined"`) and After Data (898,
@@ -1352,6 +1439,13 @@ impl Analysis {
                     an.start_search_gcc64(img, sl, &mut p, &mut owner, &mut queue)?
                 }
                 Task::StartSearchAfterCode if !after_code => {}
+                // ARM: the constant analyzer and the Reference analyzers behind it, the
+                // language's hook (`analysis/arm.rs`); the data it defines goes to After Data
+                Task::Constants if lang.constants.is_some() => {
+                    if let Some(hook) = lang.constants {
+                        data.extend(hook(&mut an, img, sl, &mut p, &mut owner, &mut queue));
+                    }
+                }
                 // MIPS: the code Java disassembles at the code addresses instructions make
                 // (`lui`/`addiu` pairs: callbacks) and at pointers in data, by `disassemble`'s
                 // rules; no function is made there, but its calls make theirs. Then the functions
@@ -1425,6 +1519,9 @@ impl Analysis {
                     mgr.notify(Kind::OneTime, &an.possible_starts);
                 }
                 Task::StartSearchAfterData => an.start_search(img, sl, &mut p, &mut owner, &mut queue),
+                // SharedReturnAnalyzer takes "assume contiguous functions" from the language
+                // (ARM's `.pspec`: off): without it no function is made at a jump's target
+                Task::SharedReturns if !lang.contiguous_functions => {}
                 // checkIfCouldHaveFallThruTo reads the listing as the no-return analyzer left it
                 Task::SharedReturns if lang.shared_returns_noreturn => {
                     std::mem::swap(&mut an.noreturn, &mut body_noreturn);
@@ -1554,6 +1651,13 @@ impl Analysis {
                 "not ported: the decompiler's jump-table recovery (DecompilerSwitchAnalyzer): {} switch jumps (`br` of a table offset added to an `adr`) whose table or bound the AArch64 pattern did not find, first at 0x{:x}",
                 an.aarch64_switch_misses.len(),
                 an.aarch64_switch_misses.first().copied().unwrap_or(0)
+            ));
+        }
+        if !an.arm_switch_misses.is_empty() {
+            an.warnings.push(format!(
+                "not ported: the decompiler's jump-table recovery (DecompilerSwitchAnalyzer): {} `tbb`/`tbh` switch jumps whose bound (a `cmp` of the index among the eight instructions before) or cases the ARM pattern did not find, first at 0x{:x}",
+                an.arm_switch_misses.len(),
+                an.arm_switch_misses.first().copied().unwrap_or(0)
             ));
         }
         if !an.mips_switch_misses.is_empty() {
@@ -1995,7 +2099,11 @@ impl Analysis {
     /// A function that does not return: marked, or a thunk of one (Function.hasNoReturn).
     pub fn is_noreturn(&self, f: u32) -> bool {
         let t = self.thunked_end(f);
-        self.noreturn.contains(&f) || self.noreturn.contains(&t) || self.width == 8 && self.import_thunk_noreturn(t)
+        // an ELF's PLT thunk of a non-returning import: x86-64's by its one jump, and the thunks
+        // the PLT hooks made (`ext_thunks`: AArch64, ARM)
+        self.noreturn.contains(&f)
+            || self.noreturn.contains(&t)
+            || (self.width == 8 || self.ext_thunks.contains_key(&t)) && self.import_thunk_noreturn(t)
     }
 
     /// A function of one `JMP [slot]` through a non-returning import's slot: Ghidra makes it a
@@ -2362,6 +2470,8 @@ impl Analysis {
         entry: u32,
         max: u32,
     ) -> Option<u32> {
+        // PseudoDisassemblerContext: the context the trial stores by address is its own (ARM)
+        let _trial = sl.trial_context();
         if img.read_u32(entry) == Some(0) && img.read_u32(entry + 4) == Some(0) {
             return None;
         }
@@ -3523,6 +3633,8 @@ impl Analysis {
         existing: bool,
         must_terminate: bool,
     ) -> bool {
+        // PseudoDisassemblerContext: the context the trial stores by address is its own (ARM)
+        let _trial = sl.trial_context();
         if img.read_u32(entry) == Some(0) && img.read_u32(entry + 4) == Some(0) {
             return false;
         }
@@ -3988,6 +4100,10 @@ impl Analysis {
                     // the switch idiom of the language (`lang::Language::switch_table`)
                     let found = img.lang.switch_table.and_then(|hook| hook(self, img, a, &before, &recent));
                     if let Some(SwitchTable { table, cases, width }) = found {
+                        // the context goes with the flow to the cases (ARM's TMode)
+                        if img.lang.context_by_address {
+                            cases.iter().for_each(|&c| sl.flow_context(a.into(), c.into()));
+                        }
                         queue.extend(&cases);
                         // the table is data: keep the pattern search out of it
                         if self.is_code(img, table) {
@@ -4995,6 +5111,7 @@ mod tests {
             pic_switch_misses: BTreeSet::new(),
             mips_switch_misses: BTreeSet::new(),
             aarch64_switch_misses: BTreeSet::new(),
+            arm_switch_misses: BTreeSet::new(),
             computed_calls: BTreeSet::new(),
             possible_starts: BTreeSet::new(),
             start_after_defined: BTreeSet::new(),

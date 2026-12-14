@@ -62,6 +62,9 @@ impl OpFlags {
     pub(crate) const NO_INDIRECT_COLLAPSE: OpFlags = OpFlags(1 << 22);
     /// `concat_root` (`isPartialRoot`): the output is the root of a CONCAT tree
     pub(crate) const PARTIAL_ROOT: OpFlags = OpFlags(1 << 23);
+    /// `incidental_copy`: a COPY of an injection that declares its copies incidental
+    /// (`PcodeOpBank::markIncidentalCopy`): no evidence for the parameter recovery
+    pub(crate) const INCIDENTAL_COPY: OpFlags = OpFlags(1 << 25);
 
     pub(crate) fn has(self, f: OpFlags) -> bool {
         self.0 & f.0 != 0

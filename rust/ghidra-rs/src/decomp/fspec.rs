@@ -239,9 +239,12 @@ pub(crate) struct ParamList {
     pub(crate) rules: Vec<ModelRule>,
 }
 
-/// Port of `ModelRule` (modelrules.cc) as far as the specs read here need it: a
-/// `<datatype>` filter (its `minsize`/`maxsize` kept, the filter itself never evaluated), one
-/// action and side effects that are decoded only. Qualifiers and preconditions fail to decode.
+/// Port of `ModelRule` (modelrules.cc) as far as the specs read here need it: the sizes of the
+/// data-type filter (`SizeRestrictedFilter`, `minsize`/`maxsize`) and one action, which is what
+/// `fillinOutputMap` goes by. The kind of the filter (checked by name, never evaluated), the
+/// qualifiers (`<varargs/>`: ARM.cspec) and the side effects (`<consume_extra/>`,
+/// `<extra_stack/>`, `<consume_remaining/>`) are decoded only: assigning storage to a prototype
+/// by the rules is not ported. Preconditions fail to decode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ModelRule {
     pub(crate) minsize: u32,
@@ -284,8 +287,12 @@ impl ModelRule {
     /// Port of `ModelRule::decode` (modelrules.cc:1820-1853) for the forms above: the filter,
     /// the action, then side effects.
     fn decode(el: &Element, list: &ParamList) -> Result<ModelRule> {
-        let [filter, action, effects @ ..] = &el.kids[..] else {
-            return err("<rule>: needs a data-type filter and an action");
+        // the filter, then the qualifiers (QualifierFilter::decodeFilter: read over), the action
+        // and the side effects (AssignAction::decodeSideeffect)
+        let Some((filter, rest)) = el.kids.split_first() else { return err("<rule>: no data-type filter") };
+        let qualifiers = rest.iter().take_while(|k| matches!(k.name.as_str(), "varargs" | "position" | "datatype_at"));
+        let Some((action, effects)) = rest[qualifiers.count()..].split_first() else {
+            return err("<rule>: no action");
         };
         // DatatypeFilter::decodeFilter: `any`, `homogeneous-float-aggregate`, else a metatype.
         // Only the name is checked: no filter is evaluated here, since storage is never assigned
@@ -305,6 +312,8 @@ impl ModelRule {
                         return err("Could not find matching resources for action: consume_extra");
                     }
                 }
+                // ExtraStack, ConsumeRemaining (ARM.cspec): decoded only, as above
+                "extra_stack" | "consume_remaining" => {}
                 n => return err(format!("<rule>: the side effect <{n}> is not supported")),
             }
         }
@@ -370,7 +379,7 @@ impl ModelRule {
                     match n {
                         "reversesignif" | "reversejustify" if !action.flag(n) => {}
                         "storage" => class = TypeClass::parse(action.attr(n).unwrap_or_default())?,
-                        "align" | "stackspill" | "backfill" => {}
+                        "align" | "stackspill" | "backfill" | "fill" => {}
                         _ => return err(format!("<join {n}=...> is not supported")),
                     }
                 }

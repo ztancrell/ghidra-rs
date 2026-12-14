@@ -142,6 +142,16 @@ pub(crate) struct Function {
     pub(crate) consume: u32,
 }
 
+/// A `<symbol>` of the processor spec's `<default_symbols>` (ARMt.pspec: the exception vectors,
+/// `Reset` at 0, `SupervisorCall` at 8): `Scope::addSymbol` with an unknown data-type of `size`
+/// bytes, so neither its type nor its name is locked.
+pub(crate) struct DefaultSymbol {
+    pub(crate) name: String,
+    pub(crate) space: u32,
+    pub(crate) addr: u64,
+    pub(crate) size: u32,
+}
+
 /// The program-wide state a decompilation reads (the parts of C++ `Architecture` used so far):
 /// the loaded image, the SLEIGH engine, the compiler spec, the functions and symbols the console
 /// mapped and the read-only ranges. Shared read-only by every [`Funcdata`].
@@ -184,6 +194,9 @@ pub struct Arch {
     /// `load facts` (stage S10): the facts of a Ghidra program, which stand in for the Java
     /// side of Ghidra's decompiler (names, data symbols, prototypes, memory properties)
     pub(crate) facts: Option<Box<facts::Facts>>,
+    /// the `<default_symbols>` of the processor spec, symbols of the console's global scope
+    /// (`SleighArchitecture::buildSymbols`)
+    default_symbols: Vec<DefaultSymbol>,
 }
 
 impl Arch {
@@ -209,6 +222,16 @@ impl Arch {
         fd.listing_comments = facts.comments(fd.entry)?;
         self.tracked = facts.tracked(self, fd.entry)?;
         Ok(())
+    }
+
+    /// The `<default_symbols>` symbol of the processor spec that holds `addr` in the space
+    /// (`Scope::queryContainer` on the console's global scope). None with facts: there the
+    /// symbols are those of Java's program.
+    pub(crate) fn default_symbol(&self, space: u32, addr: u64) -> Option<&DefaultSymbol> {
+        if self.facts.is_some() {
+            return None;
+        }
+        self.default_symbols.iter().find(|s| s.space == space && s.addr <= addr && addr - s.addr < u64::from(s.size))
     }
 
     /// Whether a data symbol of the facts holds the whole of `size` bytes at `off`
@@ -269,6 +292,31 @@ impl Arch {
             type_factory.align_map = m.clone();
         }
         let incidental = sleigh.incidental.iter().map(|n| names.register(n)).collect::<Result<_>>()?;
+        // SleighArchitecture::buildSymbols (sleigh_arch.cc:265-319): each `<symbol>` of the
+        // processor spec's `<default_symbols>` is a symbol of the global scope, at its address
+        // (`parseAddressSimple`; `next`: right after the symbol before)
+        let mut default_symbols: Vec<DefaultSymbol> = Vec::new();
+        for (name, address, size, volatile) in &sleigh.default_symbols {
+            let bad = |why: &str| LowlevelError(format!("<default_symbols>: <symbol name=\"{name}\">: {why}"));
+            if *volatile {
+                return Err(bad("the volatile attribute is not ported"));
+            }
+            let (space, addr) = match (address.as_str(), default_symbols.last()) {
+                ("next", Some(last)) => (last.space, last.addr + u64::from(last.size)),
+                _ => {
+                    let (space, offset) = address.split_once(':').ok_or_else(|| bad("an address without a space"))?;
+                    let parsed = match offset.strip_prefix("0x").or_else(|| offset.strip_prefix("0X")) {
+                        Some(hex) => u64::from_str_radix(hex, 16),
+                        None => offset.parse(),
+                    };
+                    (names.space(space)?, parsed.map_err(|e| bad(&e.to_string()))?)
+                }
+            };
+            // without a size: the word size of the space.
+            // lean: 1, the word size of every space of the languages read here. Upgrade: the space's
+            let size = if *size == 0 { 1 } else { *size };
+            default_symbols.push(DefaultSymbol { name: name.clone(), space, addr, size });
+        }
         if sleigh.big_endian {
             // the ported rules, heritage and lane division leave out the big-endian arithmetic
             return err("the decompiler does not support big-endian processors yet");
@@ -298,6 +346,7 @@ impl Arch {
             nan_ignore_all: false,
             types: type_factory,
             facts: None,
+            default_symbols,
         })
     }
 
@@ -361,7 +410,11 @@ impl Arch {
         // `isCompatible` compares when an indirect call is resolved to this function
         let mut proto = FuncProto::default();
         proto.set_model(&self.spec.models, self.spec.models.default);
-        self.functions.insert(entry, Function { name, proto, consume: 1 });
+        // `glb->min_funcsymbol_size`, the alignment of the SLEIGH spec (architecture.cc:640), as
+        // the registry has it: a Thumb function pointer, the entry plus 1, lies in the symbol.
+        // lean: `insn_align` is 1 for Allegrex, whose spec has 4. Upgrade: the `.sla`'s own
+        let consume = self.image.lang.insn_align;
+        self.functions.insert(entry, Function { name, proto, consume });
     }
 
     /// `map externalref <slot> ...`

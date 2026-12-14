@@ -155,8 +155,7 @@ const INDIRECTALT: u32 = 4;
 const LSB_TRUNCATED: u32 = 8;
 const CONCAT_HIGH: u32 = 0x10;
 
-/// Port of `TraverseNode::isAlternatePathValid` (no incidental COPYs exist without call
-/// fixups that declare them).
+/// Port of `TraverseNode::isAlternatePathValid`.
 fn alternate_path_valid(fd: &Funcdata, vn: VarnodeId, flags: u32) -> bool {
     if flags & (INDIRECT | INDIRECTALT) == INDIRECT {
         return true;
@@ -170,10 +169,19 @@ fn alternate_path_valid(fd: &Funcdata, vn: VarnodeId, flags: u32) -> bool {
     if fd.vn(vn).descend.len() != 1 {
         return false;
     }
-    match fd.vn(vn).def {
-        None => true,
-        Some(op) => !fd.op(op).is_marker(),
+    let Some(mut op) = fd.vn(vn).def else { return true };
+    // skip any incidental COPY
+    while fd.op(op).flags.has(OpFlags::INCIDENTAL_COPY) && fd.op(op).opc == Opcode::Copy {
+        let vn = fd.op(op).ins[0];
+        if fd.vn(vn).descend.len() != 1 {
+            return false;
+        }
+        match fd.vn(vn).def {
+            Some(def) => op = def,
+            None => return true,
+        }
     }
+    !fd.op(op).is_marker()
 }
 
 /// Port of `Funcdata::checkCallDoubleUse`: whether `vn`, reaching call `op` from the trial of
@@ -252,7 +260,7 @@ fn only_op_use(fd: &Funcdata, invn: VarnodeId, opmatch: OpId, trial: &ParamTrial
                 }
                 Opcode::Indirect => cur |= INDIRECTALT,
                 Opcode::Copy => {
-                    if !is_internal(fd, o.out) && !incidental(fd, vn) {
+                    if !is_internal(fd, o.out) && !o.flags.has(OpFlags::INCIDENTAL_COPY) && !incidental(fd, vn) {
                         cur |= ACTIONALT;
                     }
                 }
@@ -300,7 +308,7 @@ fn is_internal(fd: &Funcdata, vn: Option<VarnodeId>) -> bool {
     vn.is_some_and(|v| fd.ram.is_some() && is_unique(fd, v))
 }
 
-/// `Varnode::isIncidentalCopy` (no op is an incidental COPY without a call fixup declaring it).
+/// `Varnode::isIncidentalCopy`; the op's own mark is `OpFlags::INCIDENTAL_COPY`.
 fn incidental(fd: &Funcdata, vn: VarnodeId) -> bool {
     fd.vn(vn).has(VnFlags::INCIDENTAL_COPY)
 }
@@ -354,7 +362,7 @@ fn ancestor_op_use(
             return Ok(false);
         }
         Opcode::Copy => {
-            if is_unique(fd, invn) || incidental(fd, d.ins[0]) {
+            if is_unique(fd, invn) || d.flags.has(OpFlags::INCIDENTAL_COPY) || incidental(fd, d.ins[0]) {
                 return ancestor_op_use(fd, maxlevel - 1, d.ins[0], op, trial, offset, main, marks);
             }
         }
@@ -376,7 +384,11 @@ fn ancestor_op_use(
                     }
                 }
             }
-            if is_unique(fd, invn) || incidental(fd, d.ins[0]) || vn_overlap(fd, invn, d.ins[0]) == Some(newoff) {
+            if is_unique(fd, invn)
+                || d.flags.has(OpFlags::INCIDENTAL_COPY)
+                || incidental(fd, d.ins[0])
+                || vn_overlap(fd, invn, d.ins[0]) == Some(newoff)
+            {
                 return ancestor_op_use(fd, maxlevel - 1, d.ins[0], op, trial, offset + newoff, main, marks);
             }
         }
@@ -500,7 +512,11 @@ fn enter_node(
         }
         Opcode::Subpiece => {
             let suboff = fd.vn(op.ins[1]).offset as u32;
-            if is_unique(fd, vn) || incidental(fd, op.ins[0]) || vn_overlap(fd, vn, op.ins[0]) == Some(suboff) {
+            if is_unique(fd, vn)
+                || op.flags.has(OpFlags::INCIDENTAL_COPY)
+                || incidental(fd, op.ins[0])
+                || vn_overlap(fd, vn, op.ins[0]) == Some(suboff)
+            {
                 stack.push(State { op: def, slot: 0, flags: 0, offset: state.offset + suboff });
                 return Cmd::Enter;
             }
@@ -523,7 +539,11 @@ fn enter_node(
         }
         Opcode::Copy => {
             let inv = fd.vn(op.ins[0]);
-            if is_unique(fd, vn) || incidental(fd, op.ins[0]) || (inv.space == v.space && inv.offset == v.offset) {
+            if is_unique(fd, vn)
+                || op.flags.has(OpFlags::INCIDENTAL_COPY)
+                || incidental(fd, op.ins[0])
+                || (inv.space == v.space && inv.offset == v.offset)
+            {
                 stack.push(State { op: def, slot: 0, flags: 0, offset: 0 });
                 return Cmd::Enter;
             }
