@@ -1914,6 +1914,15 @@ line equal to the desktop's. With the Mac's ssh killed in the middle: `lost: fun
 the other 44 run locally and equal, `INCOMPLETE`, exit 1. Not yet run: a full pass through the
 queue, and the local worker under the heavy-run lock.
 
+### Decompiler breadth
+
+`tools/breadth.sh` measures `print C` beyond mercs2, and changes nothing. Per function of a
+committed sample (`tools/corpus/breadth-<name>.txt`, drawn by `breadth.sh draw`), it runs
+ghidra-rs against `decomp_dbg` with ghidra-rs's own prelude (`breadth.sh cxx`), or with Java's
+facts against Java's C captured before (`breadth.sh java`); `breadth.sh rank` ranks the causes of
+what is not identical over every run under `OUT` (default `target/breadth`). The usage is in the
+script's header. No sample is committed yet.
+
 ## Decompiler (Milestone 3)
 
 Stage S1a (branch `m3-s1a`): flow and raw p-code. `decompile` follows the function's flow with
