@@ -67,7 +67,7 @@ pub enum CallRules {
 pub enum StartSearch {
     /// not ported: no search
     None,
-    /// x86win_patterns.xml as `analysis.rs` has it written out (the 32-bit PE), with the search
+    /// x86win_patterns.xml as `analysis/start_search.rs` has it written out (the 32-bit PE), with the search
     /// again after code and the Reference analyzer on the instructions each task adds
     X86Win,
     /// x86-64gcc_patterns.xml (`Analysis::start_search_gcc64`)

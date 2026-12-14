@@ -148,7 +148,7 @@ amount is in `Image::macho_rebase` and in a warning of `analyze`.
   `AARCH64.pspec` and `AARCH64_apple.cspec`. Its other columns are v8A's.
 - `rust/ghidra-rs/src/main.rs`: `analyze` takes a file with a Mach-O magic; `disasm` takes
   the slice of a universal file and the Mach-O language of the CPU type.
-- `rust/ghidra-rs/src/analysis.rs`: `Format::MachO`; `Image::macho_rebase` and
+- `rust/ghidra-rs/src/analysis.rs` (Superseded: split, now `analysis/image.rs` and `analysis/driver.rs`): `Format::MachO`; `Image::macho_rebase` and
   `Image::macho_notes` (the loader's log, shown as warnings); the code section of a Mach-O
   file is `__text` where the analysis asks for `.text`; the loader's functions go in
   `Image::elf_funcs`. `rust/ghidra-rs/src/mcp.rs`: the name of the format.

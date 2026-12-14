@@ -1,0 +1,127 @@
+//! AArch64 PLT thunks: AARCH64PltThunkAnalyzer, and the `thunk` action of a start pattern.
+
+use super::start_search::{start_patterns, StartSet};
+use super::{Analysis, Image};
+use std::collections::BTreeSet;
+
+/// aarch64-pltThunks.xml, the patterns of AARCH64PltThunkAnalyzer, read as data at build time
+const AARCH64_PLT_PATTERNS: &str = include_str!("../../../../Ghidra/Processors/AARCH64/data/aarch64-pltThunks.xml");
+
+impl Analysis {
+    /// The slot a PLT entry at or right after `f` jumps through: `adrp x16, page` then
+    /// `ldr x17, [x16, #off]` among its first instructions (the value AARCH64PltThunkAnalyzer's
+    /// propagation has in x17 at the `br x17` is this slot's word).
+    pub(super) fn plt_slot(img: &Image, f: u32) -> Option<u32> {
+        (0..3).map(|k| f + 4 * k).find_map(|a| {
+            let (adrp, ldr) = (img.read_u32(a)?, img.read_u32(a + 4)?);
+            if adrp & 0x9f00_001f != 0x9000_0010 || ldr & 0xffc0_03ff != 0xf940_0211 {
+                return None;
+            }
+            let imm = i64::from((adrp >> 5 & 0x7_ffff) << 2 | adrp >> 29 & 3);
+            let page = (i64::from(a) & !0xfff) + ((imm << 43 >> 43) << 12);
+            u32::try_from(page + i64::from(ldr >> 10 & 0xfff) * 8).ok()
+        })
+    }
+
+    /// AARCH64PltThunkAnalyzer.added (AARCH64PltThunkAnalyzer.java:118-160) on `.plt`, which
+    /// the loader disassembled: each match of aarch64-pltThunks.xml outside every function is a
+    /// thunk of the external function its slot names, its body the pattern's four instructions
+    /// (analyzePltThunk, CreateThunkFunctionCmd with thunkBody). Returns the thunks made.
+    // lean: the slot is read from the `adrp` and `ldr` words (`plt_slot`), where Java runs its
+    // SymbolicPropogator over the four instructions; only a slot that is an import makes a
+    // thunk (Java: any destination in memory, made a function first), the others are counted.
+    // Upgrade: the fold's value of x17 at the `br`, and createDestinationFunction
+    pub(super) fn plt_thunks(&mut self, img: &Image) -> Result<BTreeSet<u32>, String> {
+        let mut made = BTreeSet::new();
+        let Some(plt) = img.section(".plt") else { return Ok(made) };
+        let sets = start_patterns(AARCH64_PLT_PATTERNS)?;
+        let mut unresolved = 0;
+        for o in (0..plt.data.len()).step_by(4) {
+            let a = plt.addr + o as u32;
+            if self.body_owner.contains_key(&a) || !sets.iter().any(|s| s.hit(&plt.data, o)) {
+                continue;
+            }
+            let body: Vec<u32> = (0..4).map(|k| a + 4 * k).collect();
+            let slot = Self::plt_slot(img, a).filter(|s| img.imports.contains_key(s));
+            match slot.filter(|_| body.iter().all(|b| self.insns.contains_key(b))) {
+                Some(slot) => {
+                    self.ext_thunks.insert(a, slot);
+                    self.set_body(a, body, &mut made);
+                }
+                None => unresolved += 1,
+            }
+        }
+        if unresolved > 0 {
+            self.warnings.push(format!(
+                "not ported: AARCH64 ELF PLT Thunks: {unresolved} PLT entries whose slot is no import, no thunk made"
+            ));
+        }
+        Ok(made)
+    }
+
+    /// FunctionStartAction's `thunk="true"` on the function at `f` (FunctionStartAnalyzer.java:
+    /// 331-335, CreateThunkFunctionCmd(addr, false)): where a thunk pattern of
+    /// AARCH64_LE_patterns.xml matches at its entry and the PLT slot it jumps through is an
+    /// import, the function is a thunk of that external function; its body stays.
+    // lean: applied when CreateFunctionCmd makes the function; Java applies it in the search at
+    // 402 to a function there already, and in FunctionStartFuncAnalyzer (498) to one made
+    // later. The slot is `plt_slot`'s, as in `plt_thunks`
+    pub(super) fn pattern_thunk(&mut self, img: &Image, sets: &[StartSet], f: u32) {
+        let Some(s) = img.block_of(f) else { return };
+        if !sets.iter().any(|x| x.act.thunk && x.hit(&s.data, (f - s.addr) as usize)) {
+            return;
+        }
+        let Some(plt_slot) = img.lang.plt_slot else { return };
+        if let Some(slot) = plt_slot(img, f).filter(|s| img.imports.contains_key(s)) {
+            self.ext_thunks.insert(f, slot);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::analysis::start_search::{start_patterns, StartAct};
+    use crate::analysis::{Analysis, Image, Section};
+
+    /// AARCH64_LE_patterns.xml and aarch64-pltThunks.xml read as Java reads them, a pair's
+    /// match, and the slot of a PLT entry.
+    #[test]
+    fn aarch64_patterns_and_plt_slot() {
+        use StartAct::{Func, PossibleFunc, PossibleFuncAfterDefined as AfterDefined};
+        let sets = start_patterns(crate::analysis::AARCH64_PATTERNS).unwrap();
+        let kinds: Vec<StartAct> = sets.iter().map(|s| s.act.kind).collect();
+        let want = [
+            PossibleFunc,
+            AfterDefined,
+            AfterDefined,
+            AfterDefined,
+            AfterDefined,
+            PossibleFunc,
+            PossibleFunc,
+            Func,
+            Func,
+            Func,
+        ];
+        assert_eq!(kinds, want);
+        assert_eq!((sets[0].pres.len(), sets[0].posts.len(), sets[0].act.boundary), (6, 7, true));
+        assert!(sets[1..5].iter().all(|s| s.act.validcode == 3 && !s.act.boundary));
+        assert!(sets[7..].iter().all(|s| s.act.thunk && s.act.valid_function && s.act.boundary));
+        // ret, then bti c: a pair; nothing stands before the ret
+        let code: Vec<u8> = [0xd65f_03c0u32, 0xd503_245f].iter().flat_map(|w| w.to_le_bytes()).collect();
+        assert!(sets[0].hit(&code, 4) && !sets[0].hit(&code, 0));
+        let plt = start_patterns(super::AARCH64_PLT_PATTERNS).unwrap();
+        assert_eq!(plt.iter().map(|s| s.act.kind).collect::<Vec<_>>(), [StartAct::Nothing, StartAct::Nothing]);
+        // bti c; adrp x16, 0x13f000; ldr x17, [x16, #0xb50]; add x16, x16, #0xb50; br x17
+        let words = [0xd503_245fu32, 0x9000_01f0, 0xf945_aa11, 0x912d_4210, 0xd61f_0220];
+        let data: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        assert!(plt[0].hit(&data, 4) && !plt[0].hit(&data, 0) && sets[8].hit(&data, 0));
+        let text = Section { name: ".plt".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x10_39b0, data };
+        let img = Image {
+            sections: vec![text],
+            lang: &crate::lang::aarch64::AARCH64,
+            format: crate::analysis::Format::Elf,
+            ..Image::default()
+        };
+        assert_eq!(Analysis::plt_slot(&img, 0x10_39b0), Some(0x13_fb50));
+    }
+}

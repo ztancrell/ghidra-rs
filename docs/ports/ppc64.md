@@ -122,7 +122,7 @@ Not ported:
   (`patternconstraints.xml` picks by byte order), `eh_frame_refs`, `pairs_in_code`. Off:
   `decompiler`, `switch_table` (the 32-bit hook asks the decompiler), `fid`.
 - Shared lines: the two entries in `LANGUAGES` (`lang.rs`); `ElfSym::other` and the header's
-  `e_flags` into `Image::elf_flags` (`analysis/elf.rs`, `analysis.rs`); the four `.sla` in
+  `e_flags` into `Image::elf_flags` (`analysis/elf.rs`, `analysis.rs`; Superseded: `Image` is in `analysis/image.rs`); the four `.sla` in
   `build-sla.sh`; `tools/sleigh_ref.cc` takes any `ppc_*.sla` as a PowerPC one (no x86 context
   defaults); `USAGE` (`main.rs`).
 - New files: `ghidra-rs/tests/ppc64.rs`; and the import check, `tools/elf-import-ppc64.sh` with

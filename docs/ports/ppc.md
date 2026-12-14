@@ -114,7 +114,7 @@ is counted in a warning (none on the sample).
 - New files: `tools/ppc-decomp.sh` (the decompiler check), `tools/corpus/ppc-ls100.txt` (the
   sample), `ghidra-rs/tests/data/ppc-be.xml` and `ppc-be-c.txt`.
 - Shared files touched: the decompiler sources of the table above; `console.rs` (the arch of a
-  `<binaryimage>`, `load_sleigh`), `main.rs` (`elf-xml`, `USAGE`), `analysis.rs` (the hook's
+  `<binaryimage>`, `load_sleigh`), `main.rs` (`elf-xml`, `USAGE`), `analysis.rs` (Superseded: split, the map is in `rust/README.md` "Layout"; the hook's
   state `decomp_switch` and its warning).
 
 ## Measurements (2026-12-14)
