@@ -59,6 +59,9 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
   read from the entry ("Adding a processor").
 - `ghidra-rs/src/analysis/elf.rs`: the ELF loader of every registered machine (32- and 64-bit,
   either byte order) and the `ElfMachine` trait the per-machine handlers implement.
+- `ghidra-rs/src/analysis/macho.rs`: the Mach-O loader, first slice: an x86-64 or arm64
+  executable or object as Java's import leaves it (`Macho::load`), and that as an `Image`
+  (`Image::from_macho`): [docs/ports/macho.md](../docs/ports/macho.md).
 - `ghidra-rs/src/analysis/hooks.rs`: the analysis hooks the registry names (the switch idioms,
   the AArch64 PLT thunks), for what `analysis.rs` has ported.
 - `ghidra-rs/src/scripts.rs`: writers for the ExportFunctions and ExportGaps CSV files, plus
@@ -238,7 +241,9 @@ gets `ARM8_le.sla` with `ARMt.pspec` (the language `ARM:LE:32:v8` of `ARM.ldefs`
 ghidra-rs disasm <binary|psp-prx> [--func <symbol>|--addr <hex>] [--count N] [--pcode] [--context <name>=<value>] [--sla <file>]
 ```
 
-The binary is an ELF, PE or Mach-O file for x86-64 or 32-bit x86, a little-endian MIPS32 ELF,
+The binary is an ELF, PE or Mach-O file for x86-64 or 32-bit x86, an arm64 Mach-O file (decoded as
+AARCH64:LE:64:AppleSilicon, the language Java gives it; of a universal file the slice Java loads:
+[docs/ports/macho.md](../docs/ports/macho.md)), a little-endian MIPS32 ELF,
 a little-endian AArch64 ELF ("AArch64, step 1"), a big-endian 32-bit PowerPC ELF ("PowerPC, step 1"), a little-endian ARM ELF ("ARM, step 1"), or a PSP PRX (loaded at 0x08804000 with its relocations applied; addresses are loaded
 addresses, a line on stderr counts the relocations, and `--func` is refused). For a PRX a
 second line on stderr describes the module, a `<name>:` line precedes each import stub and
@@ -294,7 +299,8 @@ The steps, in order. `<p>` is a short name of the processor (`ppc`), `<P>` its d
      `pspec` (`Pspec::Named` or `Pspec::Fallback` where it is not `<name of the .sla>.pspec`),
      `cspec`;
    - its files: `arch` (the `object` crate's architecture, for `disasm`), `elf` (`e_machine`
-     and whether the class is 64-bit) with `big_endian`, `pe_machine`;
+     and whether the class is 64-bit) with `big_endian`, `pe_machine`, `macho_cpu` (the CPU type of its Mach-O files, as
+     Java's opinion file has it);
    - decoding: `ptr_size`, `reg_size`, `insn_align`, `bad_step`, and `short_step`,
      `delay_slot`, `context_by_address` where the processor has them;
    - the analysis: `sp`, `call_rules` (`CallRules::Cspec(include_str!(..))` of its `.cspec`),
@@ -373,9 +379,13 @@ tools were decided on 2026-12-05 (`../DESIGN.md`).
 ## Analysis (Milestone 2): the mercs2 Ghidra scripts
 
 ```sh
-ghidra-rs analyze <pe32|elf64|psp-prx> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
+ghidra-rs analyze <pe32|elf64|mach-o|psp-prx> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
                          [--decomp-prelude <out>] [--facts <out> [--protos <file>] [--exports <dir>]...] [--seeds <csv> | --functions-from <csv>]... [--store <file>] [--sla <file>]
 ```
+
+A Mach-O file (x86-64 or arm64, thin or universal) is loaded as Java's import loads it and
+analyzed; `--abi-callers`, `--store`, `--facts` and `--decomp-prelude` do not take one
+([docs/ports/macho.md](../docs/ports/macho.md)).
 
 `--facts` is stage S10, slices 2 and 3 (below): the facts `load facts` reads, from this
 analysis. It reads the strings model `Features/Base/data/stringngrams/StringModel.sng` of the
@@ -11467,7 +11477,8 @@ Results on 2026-11-11 (text and p-code identical in every case):
 | /usr/lib/libLLVM.so.21.1 | 21,830,419 | 0 (text only) |
 
 `sleigh_ref` uses the 64-bit context defaults for a `.sla` whose path contains `x86-64`, those
-of `AARCH64.pspec` for one whose path contains `AARCH64.sla` ("AArch64, step 1"), that of
+of `AARCH64.pspec` for one whose path contains `AARCH64.sla` or `AARCH64_AppleSilicon.sla` ("AArch64, step 1";
+[docs/ports/macho.md](../docs/ports/macho.md)), that of
 `ppc_32.pspec` for one whose path contains `ppc_32_be.sla` ("PowerPC, step 1"), those of
 `ARMt.pspec` for one whose path contains `ARM8_le.sla` ("ARM, step 1"), those
 of `allegrex.pspec` for one whose path contains `allegrex.sla`, of `mips32.pspec` for another one

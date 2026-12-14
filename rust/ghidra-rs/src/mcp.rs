@@ -205,6 +205,8 @@ fn open(path: &str, store: Option<&str>) -> Result<(Program, String), String> {
         crate::analysis::Format::Elf if img.ptr_size() == 8 => "ELF64",
         crate::analysis::Format::Elf => "ELF32",
         crate::analysis::Format::Pe => "PE32",
+        // the console loads none yet (docs/ports/macho.md)
+        crate::analysis::Format::MachO => "Mach-O",
     };
     let desc = loaded.trim().rsplit(": ").next().unwrap_or("").to_string();
     let summary = format!(

@@ -8,6 +8,7 @@ use crate::queue::{priority, Analyzer, Kind, Manager};
 pub(crate) mod arm;
 pub mod elf;
 pub(crate) mod hooks;
+pub mod macho;
 mod repair;
 use crate::lang::{CallRules, Language, StartSearch, SwitchTable};
 use crate::sleigh::Sleigh;
@@ -36,6 +37,8 @@ pub enum Format {
     Elf,
     /// a PSP PRX (`Image::from_prx`), or the `<binaryimage>` file of one
     Prx,
+    /// a Mach-O file (`Image::from_macho`, analysis/macho.rs)
+    MachO,
 }
 
 #[derive(Default)]
@@ -59,6 +62,7 @@ pub struct Image {
     /// ELF: the functions the loader makes, in its order (ElfProgramBuilder: the symbol-table
     /// STT_FUNC symbols, then the entry point and the dynamic entries); the exports hold the
     /// global and weak ones and the entries
+    /// Mach-O: `entry` and the stubs (MachoProgramBuilder.processEntryPoint, processStubs)
     pub elf_funcs: Vec<(u32, String)>,
     /// ELF: dynamic relocations `from_elf` does not apply (Ghidra applies them)
     pub unapplied_relocs: usize,
@@ -91,6 +95,11 @@ pub struct Image {
     pub elf_process_entry: Option<u32>,
     /// PRX: why `sceModuleInfo` was not read, or the notes of its tables (`psp::Module::notes`)
     pub psp_notes: Vec<String>,
+    /// Mach-O: what `from_macho` moved every address down by, for an image linked past 4 GiB
+    /// (analysis/macho.rs); 0 for any other
+    pub macho_rebase: u64,
+    /// Mach-O: what the loader logs, as Java's does, and what it leaves out on this file
+    pub macho_notes: Vec<String>,
 }
 
 /// An entry of Java's EXTERNAL block (ElfProgramBuilder.allocateExternalSymbol).
@@ -947,7 +956,9 @@ impl Analysis {
     /// prologue patterns and far jumps, then compute function bodies. `extra` entries are
     /// disassembled and made functions too; with `exact`, they are the whole function set.
     pub fn run(img: &Image, sl: &Sleigh, extra: &[u32], exact: bool) -> Result<Analysis, String> {
-        let text = img.section(".text").ok_or("no .text section")?;
+        // the code of a Mach-O file is `__TEXT,__text`
+        let text_name = if img.format == Format::MachO { "__text" } else { ".text" };
+        let text = img.section(text_name).ok_or(format!("no {text_name} section"))?;
         let exec = || img.sections.iter().filter(|s| s.exec);
         let mut an = Analysis {
             text_start: text.addr,
@@ -1061,6 +1072,7 @@ impl Analysis {
             an.warnings.push(format!("not ported: {} ELF dynamic relocations not applied", img.unapplied_relocs));
         }
         an.warnings.extend(img.psp_notes.iter().map(|n| format!("PSP module tables: {n}")));
+        an.warnings.extend(img.macho_notes.iter().map(|n| format!("Mach-O loader: {n}")));
         // not on a PRX: Java reads no import of one, so no stub is no-return there by its name
         for (slot, (_, name)) in img.imports.iter().filter(|_| img.format == Format::Pe) {
             if KNOWN_NORETURN.contains(&name.as_str()) {

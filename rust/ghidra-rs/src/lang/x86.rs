@@ -34,6 +34,7 @@ pub static X86_64: Language = Language {
     arch: Some(object::Architecture::X86_64),
     elf: Some((elf::EM_X86_64, true)),
     elf_machine: Some(&X64Elf),
+    macho_cpu: Some(crate::analysis::macho::CPU_TYPE_X86_64),
     ptr_size: 8,
     reg_size: 8,
     decompiler: true,
