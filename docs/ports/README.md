@@ -23,3 +23,4 @@ PowerPC) are still in `rust/README.md`.
 - [`raw-hex.md`](raw-hex.md): Raw Binary, Intel HEX and Motorola S-record loaders, `--processor` and `--loader` (wave 1 item 3)
 - [`macho.md`](macho.md): Mach-O loader, first slice: x86-64 and arm64 executables and objects (wave 1 item 4)
 - [`mips-elf.md`](mips-elf.md): MIPS ELF: relocations, load adapter, BE and 64-bit decode, `e_flags` refusal (wave 1 item 6)
+- [`ppc64.md`](ppc64.md): PowerPC 64, little and big endian ELF: decode and load (wave 1 item 7)

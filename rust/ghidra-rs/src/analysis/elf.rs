@@ -38,6 +38,8 @@ pub struct ElfSym<'a> {
     pub value: u64,
     /// `st_type`
     pub kind: u8,
+    /// `st_other`
+    pub other: u8,
 }
 
 /// A defined symbol a relocation names.
@@ -278,7 +280,8 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
         (true, _) => 0x1_0000,
     };
     let moved = |a: u64| moved_by(adj, a);
-    let mut img = Image { lang, format: Format::Elf, elf_adjust: adj as u32, ..Image::default() };
+    let mut img =
+        Image { lang, format: Format::Elf, elf_adjust: adj as u32, elf_flags: hdr.e_flags(e), ..Image::default() };
     let sections = hdr.sections(e, bytes).map_err(|e| e.to_string())?;
     for s in sections.iter() {
         let (flags, size) = (u(s.sh_flags(e)), u(s.sh_size(e)));
@@ -378,7 +381,7 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
                 undefined.insert((ti, i), name);
                 continue;
             }
-            let sym = ElfSym { name: &name, value, kind: s.st_type() };
+            let sym = ElfSym { name: &name, value, kind: s.st_type(), other: s.st_other() };
             let Some(at) = machine.evaluate_symbol(&mut img, &sym, &moved)? else { continue };
             if s.st_shndx(e) < elf::SHN_LORESERVE {
                 defined.insert((ti, i), Defined { addr: fit(at.wrapping_add(adj), word), value, kind: s.st_type() });
