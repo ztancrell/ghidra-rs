@@ -821,6 +821,8 @@ Ghidra 1:1", the idea until 2026-12-05.
    has its own milestones (`docs/plans/mips-psp.md`; MIPS-1 done: a PSP PRX loaded and
    relocated, disassembly and p-code identical to the C++ engine on SOCOM FTB's `.text`).
    `crossbuild`, `inst_next2` and flowref/flowdest are still not ported.
+   Superseded (2026-12-14, branch `w1-engine`): they are ported for decoding, with word-addressed
+   spaces and `<truncate_space>` (docs/ports/sleigh-engine.md).
    PowerPC step 1 (2026-12-14, branch `ppc-s1`): 32-bit big-endian PowerPC
    (PowerPC:BE:32:default) is the first big-endian target. On Debian ports' powerpc `ls`:
    loaded, disassembly and p-code identical to the C++ engine on the whole `.text`, `analyze`

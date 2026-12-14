@@ -83,11 +83,11 @@ when the wave before reports.
 
 | Feature | State in ghidra-rs | Specs that use it |
 |---|---|---|
-| `crossbuild` | refused: `sleigh.rs:2137`, "crossbuild is not supported" | Hexagon only (42 lines) |
-| `inst_next2` | refused: `sleigh.rs:1190` and `:1582` | Toy only (2 lines) |
-| flowref and flowdest (`inst_ref`, `inst_dest`) | refused: `sleigh.rs:1583` | none: no `.slaspec` or `.sinc` names them |
-| `<truncate_space>` in `.ldefs` | refused: `Sleigh::refuse_truncated`, `sleigh.rs:869` | 18 ids: `AARCH64:LE:32:ilp32`, `AARCH64:BE:32:ilp32`; MIPS `64-32addr`, `micro64-32addr`, `64-32R6addr` (LE and BE); PowerPC `64-32addr`, `A2-32addr`, `A2ALT-32addr` (LE and BE), `e500` (LE and BE), `VLE-32addr`, `VLEALT-32addr` |
-| Word-addressed space (`wordsize` other than 1) | not handled as far as `grep` shows: `sla.rs` and `sleigh.rs` never mention a word size | Atmel avr8 (`code`), CP1600, PIC (`CODE`, `rom`, `HWSTACK`), Toy `wordSize2`; NDS32 and RISCV for the `csreg` space only |
+| `crossbuild` | refused: `sleigh.rs:2137`, "crossbuild is not supported". Superseded (2026-12-14, branch `w1-engine`): ported for decoding, `Builder::cross_build` over `ParseCache` in `sleigh.rs` (`../ports/sleigh-engine.md`) | Hexagon only (42 lines) |
+| `inst_next2` | refused: `sleigh.rs:1190` and `:1582`. Superseded (2026-12-14, `w1-engine`): ported, `Sleigh::look_ahead` and `Parse::next2` | Toy only (2 lines) |
+| flowref and flowdest (`inst_ref`, `inst_dest`) | refused: `sleigh.rs:1583`. Superseded (2026-12-14, `w1-engine`): `C::FlowRef` and its siblings read `Parse::call_addr`; a unit test only, since no `.sla` can hold them | none: no `.slaspec` or `.sinc` names them |
+| `<truncate_space>` in `.ldefs` | refused: `Sleigh::refuse_truncated`, `sleigh.rs:869`. Superseded (2026-12-14, `w1-engine`): decoding takes one through `Sleigh::truncate_space` (`Sleigh::ldefs_truncations` reads the `.ldefs`), measured on `MIPS:LE:64:64-32addr`; `refuse_truncated` stays as the console's guard for the decompiler, which has no `RulePtrFlow` | 18 ids: `AARCH64:LE:32:ilp32`, `AARCH64:BE:32:ilp32`; MIPS `64-32addr`, `micro64-32addr`, `64-32R6addr` (LE and BE); PowerPC `64-32addr`, `A2-32addr`, `A2ALT-32addr` (LE and BE), `e500` (LE and BE), `VLE-32addr`, `VLEALT-32addr` |
+| Word-addressed space (`wordsize` other than 1) | not handled as far as `grep` shows: `sla.rs` and `sleigh.rs` never mention a word size. Superseded (2026-12-14, `w1-engine`): ported, `Space::word_size` and `Sleigh::wrap`, measured on Toy `wordSize2` and avr8 | Atmel avr8 (`code`), CP1600, PIC (`CODE`, `rom`, `HWSTACK`), Toy `wordSize2`; NDS32 and RISCV for the `csreg` space only |
 | More than one ram space | decode: not checked. Analysis: `Image` is one flat space (`analysis.rs:27-57`) | 8048, 8051, 8085, Atmel, BPF, eBPF, JVM, Loongarch, M8C, NDS32, PIC, RISCV, V850, Z80 |
 | Segmented addresses (`<segmented_address>`, the `segment()` op) | the decompiler has `<segmentop>` (`decomp/userop.rs`, `decomp/rules/segment.rs`); the analysis has no segment model | x86 Real Mode and Protected Mode; HCS12 (21 lines); Z80 (13 lines) |
 | Addresses wider than 32 bits in the analysis | `Image` keeps addresses as `u32` (`entry`, `exports`, `elf_funcs`) | any 64-bit image mapped above 4 GiB |

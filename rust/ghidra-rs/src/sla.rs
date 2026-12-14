@@ -176,10 +176,12 @@ pub mod a {
     pub const STARTBYTE: u32 = 33;
     pub const VERSION: u32 = 34;
     pub const BIGENDIAN: u32 = 35;
+    pub const ALIGN: u32 = 36;
     pub const UNIQBASE: u32 = 37;
     pub const UNIQMASK: u32 = 39;
     pub const DEFAULTSPACE: u32 = 41;
     pub const DELAY: u32 = 42;
+    pub const WORDSIZE: u32 = 43;
     pub const LOW: u32 = 48;
     pub const HIGH: u32 = 49;
     pub const FLOW: u32 = 50;
