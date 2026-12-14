@@ -237,6 +237,22 @@ impl CompilerSpec {
                 // reference runs with has these elements removed (tools/mips-decomp.sh) and the
                 // user op stays a CALLOTHER; skipping them here is the same spec
                 "callotherfixup" if el.kid("pcode").is_some_and(|p| p.attr("dynamic") == Some("true")) => {}
+                // a `<callotherfixup>` with its p-code in the spec (ARM.cspec's `setISAMode`):
+                // `UserOpManage::decodeCallOtherFixup`; flow injects it where it meets the op
+                "callotherfixup" => {
+                    let missing = |what: &str| LowlevelError(format!("<callotherfixup>: missing <{what}>"));
+                    let pcode = el.kid("pcode").ok_or_else(|| missing("pcode"))?;
+                    let body = pcode.kid("body").ok_or_else(|| missing("body"))?;
+                    if pcode.kid("output").is_some() {
+                        return err("<callotherfixup>: an <output> is not supported");
+                    }
+                    let target = el.req("targetop")?;
+                    let index = sleigh
+                        .userop_index(target)
+                        .ok_or_else(|| LowlevelError(format!("Unknown userop name in <callotherfixup>: {target}")))?;
+                    let incidental = pcode.attr("incidentalcopy") == Some("true");
+                    injects.add_callotherfixup(names, target, index, &body.text, incidental)?;
+                }
                 // `UserOpManage::decodeSegmentOp`
                 "segmentop" => userops.decode(el, sleigh, names)?,
                 n => return err(format!("<compiler_spec>: <{n}> is not supported")),

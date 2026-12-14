@@ -345,7 +345,11 @@ impl Arch {
         // `isCompatible` compares when an indirect call is resolved to this function
         let mut proto = FuncProto::default();
         proto.set_model(&self.spec.models, self.spec.models.default);
-        self.functions.insert(entry, Function { name, proto, consume: 1 });
+        // `glb->min_funcsymbol_size`, the alignment of the SLEIGH spec (architecture.cc:640), as
+        // the registry has it: a Thumb function pointer, the entry plus 1, lies in the symbol.
+        // lean: `insn_align` is 1 for Allegrex, whose spec has 4. Upgrade: the `.sla`'s own
+        let consume = self.image.lang.insn_align;
+        self.functions.insert(entry, Function { name, proto, consume });
     }
 
     /// `map externalref <slot> ...`

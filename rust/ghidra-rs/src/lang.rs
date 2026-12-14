@@ -87,6 +87,11 @@ pub type SwitchFn = fn(&mut Analysis, &Image, u32, &[u32], &[u32]) -> Option<Swi
 pub type PltThunksFn = fn(&mut Analysis, &Image) -> Result<BTreeSet<u32>, String>;
 /// The GOT slot the PLT stub at an address jumps through.
 pub type PltSlotFn = fn(&Image, u32) -> Option<u32>;
+/// The constant analyzer of a processor as a task of the queue: the bytes of the executable
+/// blocks by what holds them (`owner`) and the addresses to disassemble; returns the addresses
+/// of the data it defined.
+pub type ConstantsFn =
+    fn(&mut Analysis, &Image, &Sleigh, &mut crate::sleigh::Parse, &mut [u8], &mut Vec<u32>) -> BTreeSet<u32>;
 
 /// One language: a row of the registry. An entry names what differs from [`Language::BASE`].
 pub struct Language {
@@ -194,6 +199,18 @@ pub struct Language {
     pub switch_table: Option<SwitchFn>,
     /// the switch idiom reads the instructions that led to a jump target
     pub switch_history: bool,
+    /// the context register the low bit of a code address stands for (ARM: `TMode`, Thumb), as
+    /// PseudoDisassembler.hasLowBitCodeModeInAddrValues has it: a code pointer in data is the
+    /// address without the bit, and the patterns of Function Start Search set the register
+    /// (`<setcontext>`; the search is `Analysis::start_hits_arm`)
+    pub mode_bit: Option<&'static str>,
+    /// the processor's constant analyzer and the Reference analyzers behind it, as a task of
+    /// the queue on each batch of functions (ARM: `analysis::arm::constants`)
+    pub constants: Option<ConstantsFn>,
+    /// Shared Return Calls assumes contiguous functions (SharedReturnAnalyzer: the property
+    /// `enableContiguousFunctionsOnly` of the `.pspec`, on where it is not given; ARM's is
+    /// off): a jump out of its function to no function makes one there
+    pub contiguous_functions: bool,
 }
 
 impl Language {
@@ -241,6 +258,9 @@ impl Language {
         skip_returns: false,
         switch_table: None,
         switch_history: false,
+        mode_bit: None,
+        constants: None,
+        contiguous_functions: true,
     };
 
     /// Where `rust/build-sla.sh` puts the language's `.sla`.

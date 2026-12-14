@@ -12,6 +12,7 @@
 use crate::analysis::{Analysis, Image, Section};
 use crate::decomp::action::{self, ActionTree, Outcome};
 use crate::decomp::{Arch, Funcdata, LowlevelError};
+use crate::lang::Language;
 use crate::sleigh::Sleigh;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -108,6 +109,55 @@ pub struct Console {
     locals: std::collections::HashMap<u32, Vec<(u32, String)>>,
 }
 
+/// The prelude of a `<binaryimage>` file of an ELF (`ghidra-rs elf-xml`), for both engines:
+/// read-only memory propagates as constants (the literal pools of ARM code); `set context`
+/// over each run of instructions the analysis decoded with the language's mode bit set
+/// (`lang::Language::mode_bit`: Thumb code), since the console's engines decode by address;
+/// and `map function` for every function, a PLT thunk by the name of its import.
+// lean: no `nocode` externals, no flow overrides and no names but the thunks': what
+// `prelude` has for the files the reference loads through bfd. Upgrade: one writer
+pub fn image_prelude(img: &Image, an: &Analysis, sl: &Sleigh) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::from("option readonly on\n");
+    if let Some(mode) = img.lang.mode_bit {
+        // (start, end) of the run of instructions with the bit set
+        let mut run: Option<(u32, u32)> = None;
+        for (&a, i) in &an.insns {
+            let end = a + u32::from(i.len);
+            match (sl.context_at(a.into(), mode).unwrap_or(0) != 0, &mut run) {
+                (true, Some((_, e))) => *e = end,
+                (true, None) => run = Some((a, end)),
+                (false, _) => {
+                    if let Some((b, e)) = run.take() {
+                        let _ = writeln!(s, "set context {mode} 1 0x{b:x} 0x{e:x}");
+                    }
+                }
+            }
+        }
+        if let Some((b, e)) = run {
+            let _ = writeln!(s, "set context {mode} 1 0x{b:x} 0x{e:x}");
+        }
+    }
+    for &f in &an.funcs {
+        let name = an.ext_thunks.get(&f).and_then(|slot| img.imports.get(slot)).map(|(_, n)| format!(" {}", token(n)));
+        let _ = writeln!(s, "map function 0x{f:08x}{}", name.unwrap_or_default());
+        // a jump to another function is a call that returns (Java's CALL_RETURN override of
+        // Shared Return Calls, `Analysis::call_return`), so flow stops there
+        for a in an.bodies.get(&f).into_iter().flatten() {
+            if an.insns.get(a).is_some_and(|i| an.call_return(*a, i)) {
+                let _ = writeln!(s, "override flow 0x{a:x} callreturn");
+            }
+        }
+    }
+    // the function entries of Java's EXTERNAL block, which the GOT slots of the imports hold:
+    // functions without code, after the thunks of the same name (`load function` finds the
+    // first), so a jump there is no flow into unmapped bytes. A data import is left unmapped
+    for x in img.externals.iter().filter(|x| x.func) {
+        let _ = writeln!(s, "map function 0x{:08x} {} nocode", x.addr, token(&x.name));
+    }
+    s
+}
+
 /// The language `load file` gives a program, as `BfdArchitecture::resolveArchitecture`
 /// (bfd_arch.cc:88-110) picks it from the bfd target: a 32-bit PE is x86:LE:32:default:windows,
 /// an ELF64 x86:LE:64:default:gcc. Returns the `.sla` (`GHIDRA_RS_SLA`, else the one built by
@@ -129,12 +179,25 @@ fn language(image: &Image) -> Result<(Sleigh, String, &'static str), String> {
     let cspec_path = path.with_file_name(cspec);
     let cspec = std::fs::read_to_string(&cspec_path).map_err(|e| format!("{}: {e}", cspec_path.display()))?;
     Sleigh::refuse_truncated(&path)?;
-    Ok((Sleigh::load(&path)?, cspec, desc))
+    // with the processor spec the language names (ARM: `ARMt.pspec`)
+    Ok((lang.load_sleigh(&path)?, cspec, desc))
 }
 
 /// The `arch` of the `<binaryimage>` file `ghidra-rs prx-xml` writes: the language and compiler
 /// of ghidra-allegrex's `allegrex.ldefs`.
 pub const ALLEGREX_ARCH: &str = "Allegrex:LE:32:default:default";
+
+/// The `arch` of the `<binaryimage>` file `ghidra-rs elf-xml` writes of an ARM ELF: the
+/// language and the default compiler of `ARM.ldefs` (`ARM.cspec`).
+pub const ARM_ARCH: &str = "ARM:LE:32:v8:default";
+
+/// The `arch` a `<binaryimage>` file of the language has, where `load file` takes one.
+pub fn binaryimage_arch(lang: &Language) -> Option<&'static str> {
+    [(&crate::lang::mips::ALLEGREX, ALLEGREX_ARCH), (&crate::lang::arm::ARM, ARM_ARCH)]
+        .into_iter()
+        .find(|(l, _)| l.id == lang.id)
+        .map(|(_, arch)| arch)
+}
 
 /// A `<binaryimage>` file (`LoadImageXml::open`): each `<bytechunk>` of the ram space is a
 /// block, read-only by its `readonly` attribute. Only the arch [`ALLEGREX_ARCH`] is taken.
@@ -145,9 +208,11 @@ fn binaryimage(text: &str) -> Result<Image, String> {
     if root.name != "binaryimage" {
         return Err("Missing binaryimage tag".into());
     }
-    if root.attr("arch") != Some(ALLEGREX_ARCH) {
-        return Err(format!("<binaryimage>: only arch {ALLEGREX_ARCH} is supported"));
-    }
+    let (lang, format): (&'static crate::lang::Language, _) = match root.attr("arch") {
+        Some(ALLEGREX_ARCH) => (&crate::lang::mips::ALLEGREX, crate::analysis::Format::Prx),
+        Some(ARM_ARCH) => (&crate::lang::arm::ARM, crate::analysis::Format::Elf),
+        _ => return Err(format!("<binaryimage>: only the archs {ALLEGREX_ARCH} and {ARM_ARCH} are supported")),
+    };
     let mut sections = Vec::new();
     for el in &root.kids {
         if el.name != "bytechunk" || el.attr("space") != Some("ram") {
@@ -161,7 +226,7 @@ fn binaryimage(text: &str) -> Result<Image, String> {
         let readonly = el.attr("readonly") == Some("true");
         sections.push(Section { name: String::new(), exec: false, readonly, zero_tail: 0, addr, data });
     }
-    Ok(Image { sections, lang: &crate::lang::mips::ALLEGREX, format: crate::analysis::Format::Prx, ..Image::default() })
+    Ok(Image { sections, lang, format, ..Image::default() })
 }
 
 impl Console {
@@ -393,6 +458,21 @@ impl Console {
                 if let Some(name) = name.first() {
                     arch.name_externref(slot, name.to_string());
                 }
+            }
+            // `set context <name> <value> <start> <end>` (IfcSetcontextrange): the context
+            // variable over the addresses, for the decodes from here on (ARM's TMode)
+            ["set", "context", name, value, start, end] => {
+                let (start, end) = (addr(Some(start))?, addr(Some(end))?);
+                let value = match value.strip_prefix("0x") {
+                    Some(hex) => u32::from_str_radix(hex, 16),
+                    None => value.parse(),
+                };
+                let value = value.map_err(|e| format!("{line}: {e}"))?;
+                if end <= start {
+                    return Err("Bad address range".into());
+                }
+                let arch = self.arch.as_mut().ok_or("No load image present")?;
+                arch.sleigh.set_context_region(name, value, start.into(), end.into()).map_err(|e| e.to_string())?;
             }
             // `adjust vma <n>`: ghidra-rs's ELF image is already where Ghidra loads it
             ["adjust", "vma", n] => {

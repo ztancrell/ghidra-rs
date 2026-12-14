@@ -239,9 +239,11 @@ pub(crate) struct ParamList {
     pub(crate) rules: Vec<ModelRule>,
 }
 
-/// Port of `ModelRule` (modelrules.cc) as far as the specs read here need it: a
-/// `<datatype name="any">` filter (`SizeRestrictedFilter`, `minsize`/`maxsize`) and one action.
-/// Other filters, qualifiers, preconditions and side effects fail to decode.
+/// Port of `ModelRule` (modelrules.cc) as far as the specs read here need it: the sizes of the
+/// data-type filter (`SizeRestrictedFilter`, `minsize`/`maxsize`) and one action, which is what
+/// `fillinOutputMap` goes by. The kind of the filter (`float`, `homogeneous-float-aggregate`,
+/// `struct`: ARM.cspec), the qualifiers (`<varargs/>`) and the side effects (`<consume_extra/>`)
+/// are read over: assigning storage to a prototype by the rules is not ported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ModelRule {
     pub(crate) minsize: u32,
@@ -262,24 +264,35 @@ pub(crate) enum AssignAction {
     /// `<join_dual_class/>` (`MultiSlotDualAssign`, little endian): tiles from `base` registers,
     /// floating-point parts from `alt` ones
     JoinDualClass { base: TypeClass, alt: TypeClass, consume_from_stack: bool },
+    /// `<join/>` (`MultiSlotAssign`, little endian): consecutive tiles of the `storage` class
+    /// (ARM.cspec)
+    Join { class: TypeClass },
 }
 
 impl AssignAction {
     /// `canAffectFillinOutput` (`fillinOutputActive`, set by the constructors of GotoStack,
     /// MultiSlotDualAssign and the others with a `fillinOutputMap`, modelrules.cc:765-776, 1288-1292)
     fn affects_fillin_output(self) -> bool {
-        matches!(self, AssignAction::GotoStack | AssignAction::JoinDualClass { .. })
+        matches!(self, AssignAction::GotoStack | AssignAction::JoinDualClass { .. } | AssignAction::Join { .. })
     }
 }
 
 impl ModelRule {
     /// Port of `ModelRule::decode` (modelrules.cc:1820-1853) for the forms above.
     fn decode(el: &Element, list: &ParamList) -> Result<ModelRule> {
-        let [filter, action] = &el.kids[..] else {
-            return err("<rule>: qualifiers, preconditions and side effects are not supported");
+        // the filter, then the qualifiers (QualifierFilter::decodeFilter), the action and the
+        // side effects (AssignAction::decodeSideeffect)
+        let Some((filter, rest)) = el.kids.split_first() else { return err("<rule>: no data-type filter") };
+        let qualifiers = rest.iter().take_while(|k| matches!(k.name.as_str(), "varargs" | "position" | "datatype_at"));
+        let Some((action, effects)) = rest[qualifiers.count()..].split_first() else {
+            return err("<rule>: no action");
         };
-        if filter.name != "datatype" || filter.attr("name") != Some("any") {
-            return err(format!("<rule>: the data-type filter {:?} is not supported", filter.attr("name")));
+        let effect = |e: &&Element| !matches!(e.name.as_str(), "consume_extra" | "extra_stack" | "consume_remaining");
+        if let Some(e) = effects.iter().find(effect) {
+            return err(format!("<rule>: the side effect <{}> is not supported", e.name));
+        }
+        if filter.name != "datatype" {
+            return err(format!("<rule>: the filter <{}> is not supported", filter.name));
         }
         if filter.attr("sizes").is_some() {
             return err("<rule>: <datatype sizes=...> is not supported");
@@ -331,6 +344,23 @@ impl ModelRule {
                     }
                 }
                 a
+            }
+            "join" => {
+                // MultiSlotAssign::decode and initializeEntries, little endian: the class of the
+                // tiles is held, which is what `fillinOutputMap` asks
+                let mut class = TypeClass::General;
+                for n in action.attr_names() {
+                    match n {
+                        "reversesignif" | "reversejustify" if !action.flag(n) => {}
+                        "storage" => class = TypeClass::parse(action.attr(n).unwrap_or_default())?,
+                        "align" | "stackspill" | "backfill" | "fill" => {}
+                        _ => return err(format!("<join {n}=...> is not supported")),
+                    }
+                }
+                if list.tiles(class).is_empty() {
+                    return err("Could not find matching resources for action: join");
+                }
+                AssignAction::Join { class }
             }
             n => return err(format!("<rule>: the action <{n}> is not supported")),
         };
@@ -1318,6 +1348,32 @@ impl ParamList {
                 }
                 // justifyRight and consumeMostSig false (little endian, no `reverse*` attribute):
                 // a partial trial is the last one and holds the least significant bytes
+                if partial.is_some_and(|p| p != count - 1 || active.trials[p].offset != 0) {
+                    return false;
+                }
+                count != 0
+            }
+            // MultiSlotAssign::fillinOutputMap (modelrules.cc:998-1045)
+            AssignAction::Join { class } => {
+                let (mut count, mut cur_group, mut partial) = (0, -1i64, None);
+                for (i, (t, e)) in entries.enumerate() {
+                    let first = count == 0;
+                    if self.entries[e].class != class
+                        || first && !self.first_in_class(e)
+                        || !first && self.group(e) as i64 != cur_group + 1
+                    {
+                        return false;
+                    }
+                    cur_group = self.group(e) as i64;
+                    if t.size as i32 != self.entries[e].size {
+                        if partial.is_some() {
+                            return false;
+                        }
+                        partial = Some(i);
+                    }
+                    count += 1;
+                }
+                // justifyRight and consumeMostSig false, as for `JoinDualClass`
                 if partial.is_some_and(|p| p != count - 1 || active.trials[p].offset != 0) {
                     return false;
                 }

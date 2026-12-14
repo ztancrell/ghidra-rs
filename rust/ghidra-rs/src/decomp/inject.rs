@@ -38,6 +38,12 @@ pub(crate) struct InjectId(pub(crate) u32);
 pub(crate) struct InjectPayload {
     pub(crate) name: String,
     pub(crate) ops: Vec<PcodeOp>,
+    /// `incidentalcopy="true"` (`InjectPayload::isIncidentalCopy`): the COPYs injected are
+    /// marked `OpFlags::INCIDENTAL_COPY`
+    pub(crate) incidental_copy: bool,
+    /// why the body did not compile, where the snippet compiler does not take it (the Thumb-1
+    /// switch helpers of ARM.cspec call a user op): the fixup fails where a call uses it
+    pub(crate) unsupported: Option<String>,
 }
 
 /// Port of `PcodeInjectLibrarySleigh`, the call fixups only.
@@ -46,20 +52,58 @@ pub(crate) struct InjectLibrary {
     payloads: Vec<InjectPayload>,
     /// the next free temporary (`PcodeInjectLibrarySleigh::tempbase`)
     tempbase: u64,
+    /// the user ops a `<callotherfixup>` injects (`InjectedUserOp`): the op's index and its payload
+    callother: Vec<(u64, InjectId)>,
 }
 
 impl InjectLibrary {
     pub(crate) fn new(sleigh: &Sleigh) -> InjectLibrary {
-        InjectLibrary { payloads: Vec::new(), tempbase: sleigh.uniq_base() + INJECT_UNIQUE_START }
+        InjectLibrary {
+            payloads: Vec::new(),
+            tempbase: sleigh.uniq_base() + INJECT_UNIQUE_START,
+            callother: Vec::new(),
+        }
     }
 
     /// Port of `PcodeInjectLibrary::decodeInject` + `parseInject` for a `<callfixup>`.
     pub(crate) fn add_callfixup(&mut self, names: &SleighNames, name: &str, body: &str) -> Result<()> {
         let mut c = Compiler::new(names, self.tempbase);
-        let ops = c.compile(body).map_err(|e| LowlevelError(format!("callfixup {name}: {}", e.0)))?;
-        self.tempbase = c.tempbase;
-        self.payloads.push(InjectPayload { name: name.to_string(), ops });
+        // lean: a body the compiler does not take is kept as its error, raised where a call is
+        // replaced by the fixup (`FlowInfo::injectPcode`), not at load as the C++ would; the
+        // temporaries it would have taken are not counted. Upgrade: the compiler's missing forms
+        let (ops, unsupported) = match c.compile(body) {
+            Ok(ops) => {
+                self.tempbase = c.tempbase;
+                (ops, None)
+            }
+            Err(e) => (Vec::new(), Some(e.0)),
+        };
+        self.payloads.push(InjectPayload { name: name.to_string(), ops, incidental_copy: false, unsupported });
         Ok(())
+    }
+
+    /// Port of `UserOpManage::decodeCallOtherFixup` (`InjectedUserOp::decode`) for a fixup whose
+    /// p-code is in the spec: the body, compiled as a call fixup's. Its `<input>`s are not
+    /// bound, so a body that names one fails here (ARM.cspec's `setISAMode` names none).
+    pub(crate) fn add_callotherfixup(
+        &mut self,
+        names: &SleighNames,
+        target: &str,
+        userop: u64,
+        body: &str,
+        incidental_copy: bool,
+    ) -> Result<()> {
+        let mut c = Compiler::new(names, self.tempbase);
+        let ops = c.compile(body).map_err(|e| LowlevelError(format!("callotherfixup {target}: {}", e.0)))?;
+        self.tempbase = c.tempbase;
+        self.callother.push((userop, InjectId(self.payloads.len() as u32)));
+        self.payloads.push(InjectPayload { name: target.to_string(), ops, incidental_copy, unsupported: None });
+        Ok(())
+    }
+
+    /// The injection of the user op with this index, where a `<callotherfixup>` gave it one.
+    pub(crate) fn callother_id(&self, userop: u64) -> Option<InjectId> {
+        self.callother.iter().find(|c| c.0 == userop).map(|c| c.1)
     }
 
     /// Port of `PcodeInjectLibrary::getPayloadId(CALLFIXUP_TYPE, name)`.
@@ -791,9 +835,14 @@ mod tests {
     fn errors() {
         let sl = sleigh();
         let mut lib = InjectLibrary::new(&sl);
-        for bad in ["EAX = nosuch;", "EAX = 1", "foo(EAX);", "t = 5;", "EAX = 1 @ 2;", "EAX:4 = 1;", "EAX = 1 < 2 < 3;"]
-        {
-            assert!(lib.add_callfixup(&SleighNames::new(&sl), "bad", bad).is_err(), "{bad} should not compile");
+        // a body that does not compile is kept with its error, which a call that uses the fixup
+        // raises (`FlowInfo::inject_pcode`)
+        let bodies =
+            ["EAX = nosuch;", "EAX = 1", "foo(EAX);", "t = 5;", "EAX = 1 @ 2;", "EAX:4 = 1;", "EAX = 1 < 2 < 3;"];
+        for (i, bad) in bodies.into_iter().enumerate() {
+            lib.add_callfixup(&SleighNames::new(&sl), "bad", bad).unwrap();
+            let payload = lib.payload(InjectId(i as u32));
+            assert!(payload.unsupported.is_some() && payload.ops.is_empty(), "{bad} should not compile");
         }
     }
 }
