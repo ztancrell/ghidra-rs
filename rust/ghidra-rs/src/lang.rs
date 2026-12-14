@@ -325,27 +325,29 @@ pub fn for_object(arch: Architecture, little_endian: bool, prx: bool) -> Option<
     LANGUAGES.iter().copied().find(|l| l.arch == Some(arch) && l.big_endian != little_endian && l.prx == prx)
 }
 
-/// The language of an ELF file, by the class and byte order of its `e_ident` and its `e_machine`,
-/// where the language's own check of the header takes the file (`Language::elf_check`).
+/// The language of an ELF file: the one its header names (`by_elf_header`), where the language's
+/// own check of the header takes the file (`Language::elf_check`).
 pub fn for_elf(bytes: &[u8]) -> Result<&'static Language, String> {
+    let lang = by_elf_header(bytes)?;
+    lang.elf_check.map_or(Ok(()), |check| check(lang, bytes))?;
+    Ok(lang)
+}
+
+/// The language of an ELF file, by the class and byte order of its `e_ident` and its `e_machine`.
+fn by_elf_header(bytes: &[u8]) -> Result<&'static Language, String> {
     let (Some(&[class, data]), Some(&[m0, m1])) = (bytes.get(4..6), bytes.get(18..20)) else {
         return Err("no ELF header".into());
     };
     let (class64, big) = (class == object::elf::ELFCLASS64, data == object::elf::ELFDATA2MSB);
     let machine = if big { u16::from_be_bytes([m0, m1]) } else { u16::from_le_bytes([m0, m1]) };
-    let lang =
-        LANGUAGES.iter().copied().find(|l| l.elf == Some((machine, class64)) && l.big_endian == big).ok_or_else(
-            || {
-                format!(
-                    "ELF machine {machine}, {}-bit, {} endian, is no language of the processor registry ({})",
-                    if class64 { 64 } else { 32 },
-                    if big { "big" } else { "little" },
-                    ids()
-                )
-            },
-        )?;
-    lang.elf_check.map_or(Ok(()), |check| check(lang, bytes))?;
-    Ok(lang)
+    LANGUAGES.iter().copied().find(|l| l.elf == Some((machine, class64)) && l.big_endian == big).ok_or_else(|| {
+        format!(
+            "ELF machine {machine}, {}-bit, {} endian, is no language of the processor registry ({})",
+            if class64 { 64 } else { 32 },
+            if big { "big" } else { "little" },
+            ids()
+        )
+    })
 }
 
 /// The language of a PE with this `Machine`.
