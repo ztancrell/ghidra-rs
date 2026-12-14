@@ -207,7 +207,7 @@ impl Image {
             }
         }
         img.unapplied_relocs = other;
-        // PowerPC_ElfExtension.processGotPlt (89-99). processDynamicPpcGotEntry (102-131): the
+        // PowerPC_ElfExtension.processGotPlt (89-99). processDynamicPpcGotEntry (101-131): the
         // first entry of the GOT that DT_PPC_GOT names, which the link editor points at the
         // dynamic table, moves with the image
         if let Some(got) = dyn_val(DT_PPC_GOT) {
