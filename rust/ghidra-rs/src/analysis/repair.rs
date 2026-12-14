@@ -24,6 +24,9 @@ enum Ref {
     Data { rw: bool },
     /// EXTERNAL_REF, the reference an external entry point has (no source instruction)
     External,
+    /// INDIRECTION, the reference `.eh_frame_hdr`'s table has to the location of each of its
+    /// entries (FdeTable.java:163-166): a flow type (isFlow) that is no call and no jump
+    Indirection,
 }
 
 /// The references by destination: (source, kind); no source for an external entry point.
@@ -131,7 +134,8 @@ fn java_hash_set_order(addrs: &[u32]) -> Option<Vec<u32>> {
 impl Analysis {
     /// Every reference by destination: from the instructions (flows: direct targets, computed
     /// targets and switch cases; data: memory operands, constant addresses, code constants),
-    /// from `table_slots` (pointer data) and the external entry points (`None` source).
+    /// from `table_slots` (pointer data), GCC Exception Handlers' (`frame_refs`) and the external
+    /// entry points (`None` source).
     fn refs_to(&self, img: &Image) -> RefsTo {
         let mut to = RefsTo::new();
         for &a in self.insns.keys() {
@@ -141,6 +145,10 @@ impl Analysis {
         }
         for (&slot, &t) in &self.table_slots {
             to.entry(t).or_default().push((Some(slot), Ref::Data { rw: false }));
+        }
+        for &(from, t, flow) in &self.frame_refs {
+            let r = if flow { Ref::Indirection } else { Ref::Data { rw: false } };
+            to.entry(t).or_default().push((Some(from), r));
         }
         for e in img.exports.iter().map(|e| e.0).chain(img.entry) {
             to.entry(e).or_default().push((None, Ref::External));
@@ -298,7 +306,9 @@ impl Analysis {
     /// `entry` that hold an instruction no flow refers to (nor to it past NOPs), not `entry`
     /// itself nor an external entry point.
     fn repair_locations(&self, cx: &mut Repair, refs: &RefsTo, entry: u32) -> Result<BTreeSet<u32>, String> {
-        let flow_into = |a: u32| refs.get(&a).into_iter().flatten().any(|r| matches!(r.1, Ref::Flow { .. }));
+        // hasFlowRefInto: isFlow
+        let flow = |r: &(Option<u32>, Ref)| matches!(r.1, Ref::Flow { .. } | Ref::Indirection);
+        let flow_into = |a: u32| refs.get(&a).into_iter().flatten().any(flow);
         let img = cx.img;
         let external = |a: u32| img.exports.iter().any(|e| e.0 == a) || img.entry == Some(a);
         let mut out = BTreeSet::new();
@@ -524,7 +534,9 @@ impl Analysis {
         }
         (to.is_empty() && func)
             || to.iter().any(|&(from, r)| match r {
-                Ref::Flow { .. } => from.is_some_and(|f| !block_set.contains(&f) && !clear.contains(&f)),
+                Ref::Flow { .. } | Ref::Indirection => {
+                    from.is_some_and(|f| !block_set.contains(&f) && !clear.contains(&f))
+                }
                 Ref::External => func,
                 Ref::Data { .. } => false,
             })
@@ -657,7 +669,7 @@ impl Analysis {
         let mut data_ref = None;
         for &(from, r) in to {
             match r {
-                Ref::Flow { .. } if !ignored => return Some(None),
+                Ref::Flow { .. } | Ref::Indirection if !ignored => return Some(None),
                 Ref::Data { rw } if data_ref.is_none() && !(ignored && !rw) => data_ref = Some(from),
                 Ref::External if data_ref.is_none() && !ignored => data_ref = Some(None),
                 _ => {}
@@ -841,6 +853,32 @@ mod tests {
             Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0, data: vec![0x90; 0x80] };
         let sl = crate::sleigh::Sleigh::load(&crate::sleigh::Sleigh::sla_path("x86")).unwrap();
         (Image { sections: vec![text], ..Image::default() }, sl, owner)
+    }
+
+    #[test]
+    fn repair_leaves_a_fallthrough_an_indirection_refers_to() {
+        // the instruction after the call of 0x40 is the location of an `.eh_frame_hdr` entry
+        let (mut an, mut changed) = bare(
+            &[
+                (0x10, Flow::Call, Some(0x40)),
+                (0x11, Flow::Fall, None),
+                (0x12, Flow::Return, None),
+                (0x40, Flow::Jump, Some(0x40)),
+            ],
+            &[0x10, 0x40],
+        );
+        an.noreturn.insert(0x40);
+        an.fixup_body(0x10, &mut changed);
+        an.frame_refs.push((0x70, 0x11, true));
+        let (img, sl, mut owner) = image(&mut an);
+        let (mut p, mut counts) = (sl.new_parse(), RepairCounts::default());
+        let mut cx = Repair::new(&img, &sl, &mut p, &mut owner, None, &mut changed, &mut counts);
+        an.repair_flow_damage(&mut cx, &BTreeSet::from([0x40])).unwrap();
+        assert!(an.insns.contains_key(&0x11) && an.insns.contains_key(&0x12));
+        // without the reference the two instructions are damage
+        an.frame_refs.clear();
+        an.repair_flow_damage(&mut cx, &BTreeSet::from([0x40])).unwrap();
+        assert!(!an.insns.contains_key(&0x11) && !an.insns.contains_key(&0x12));
     }
 
     #[test]

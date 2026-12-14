@@ -1,8 +1,10 @@
 //! PowerPC: PowerPC:BE:32:default of ppc.ldefs, which PowerPC.opinion gives a big-endian ELF32
-//! of machine 20. The first big-endian language.
+//! of machine 20. The first big-endian language. See rust/README.md, "PowerPC, step 1" and
+//! "PowerPC, step 2".
 
 use super::{CallRules, Language, Pspec, StartSearch};
 use crate::analysis::elf::{ElfMachine, Reloc, RelocCx, Table, Tables};
+use crate::analysis::Image;
 use object::elf;
 
 pub static PPC32BE: Language = Language {
@@ -22,9 +24,10 @@ pub static PPC32BE: Language = Language {
     fid: true,
     sp: "r1",
     call_rules: CallRules::Cspec(crate::analysis::PPC32_CSPEC),
-    not_ported: Some("not ported for PowerPC: Function Start Search's `<pattern>`s (PPC_BE_patterns.xml: `after=\"defined\"`, the `blrl` label, the PLT thunks; its two `<patternpairs>` are searched), the decompiler's jump-table recovery (the cases of a `bctr` are not followed), the PowerPC address analyzer's references and computed calls (`lis`/`addi` pairs, `bctrl`) with the code Java disassembles at a pointer they lead to, the thunks of the PLT call stubs (a stub is a function only where a call names it), Repair Flow Damage after a non-returning function is found (not run: the references from pointer data are missing), Create Address Tables (runs of 2+ code pointers stand in), PowerPC_ElfExtension's `get_pc_thunk_lr` function at the `blrl` of `.got`, the GCC exception tables, Function ID, DWARF"),
+    not_ported: Some("not ported for PowerPC: Function Start Search's `<pattern>`s (PPC_BE_patterns.xml: `after=\"defined\"`, the `blrl` label, the PLT thunks; its two `<patternpairs>` are searched), the decompiler's jump-table recovery (the cases of a `bctr` are not followed), the PowerPC address analyzer's references and computed calls (`lis`/`addi` pairs, `bctrl`) with the code Java disassembles at a pointer they lead to, the thunks of the PLT call stubs (a stub is a function only where a call names it), the pointers and references the Reference analyzer and Create Address Tables make in data (runs of 2+ code pointers stand in for the tables' disassembly), PowerPC_ElfExtension's `get_pc_thunk_lr` function at the `blrl` of `.got`, GCC Exception Handlers' call sites and landing pads (their disassembly and protected locations; the disassembly at the FDEs and the references to code are made), Function ID, DWARF"),
     start_search: StartSearch::Pairs(crate::analysis::PPC_BE_PATTERNS),
-    repair_flow_damage: false,
+    eh_frame_refs: true,
+    pairs_in_code: true,
     ..Language::BASE
 };
 
@@ -54,5 +57,42 @@ impl ElfMachine for Ppc32Elf {
             }
             _ => false,
         })
+    }
+
+    /// PowerPC_ElfExtension.processGotPlt (89-99). processDynamicPpcGotEntry (101-131): the
+    /// first entry of the GOT that DT_PPC_GOT names, which the link editor points at the
+    /// dynamic table, moves with the image. Then ElfDefaultGotPltMarkup.processGOTSections,
+    /// processGOT and createPointer: every 4-byte entry of an initialized block named `.got*`
+    /// becomes a pointer, and keeps its reference where the value is an address of the image
+    /// (isValidPointer): `Image::elf_pointers`.
+    // lean: Java keeps the reference to an address outside the image that has a non-default
+    // symbol too; no such symbol is held here. Not ported: processGOT's `_DYNAMIC` fix of a
+    // first entry without relocation, and markupGotBLRL (`get_pc_thunk_lr`). Upgrade: both,
+    // with a sample that has them.
+    // lean: the `.got*` pointers are made for PowerPC only; Java's markup is every ELF's.
+    // Upgrade: in the loader, for every machine, measured on their samples
+    fn process_got_plt(&self, cx: &mut RelocCx) -> Result<(), String> {
+        if let Some(got) = cx.dynamic(DT_PPC_GOT) {
+            let at = cx.moved(got)?;
+            if let Some(v) = cx.img.read_u32(at) {
+                cx.put(at, u64::from(v).wrapping_add(cx.adjust));
+            }
+        }
+        let img = &mut *cx.img;
+        let in_image = |img: &Image, v: u32| {
+            img.sections.iter().any(|s| v >= s.addr && ((v - s.addr) as usize) < s.data.len())
+                || img.external_block.is_some_and(|(lo, hi)| (lo..=hi).contains(&v))
+        };
+        let mut pointers = Vec::new();
+        for s in img.sections.iter().filter(|s| s.name.starts_with(".got") && s.zero_tail == 0) {
+            for (i, w) in s.data.as_chunks::<4>().0.iter().enumerate() {
+                let v = u32::from_be_bytes(*w);
+                if in_image(img, v) {
+                    pointers.push((s.addr + 4 * i as u32, v));
+                }
+            }
+        }
+        img.elf_pointers = pointers;
+        Ok(())
     }
 }
