@@ -258,7 +258,9 @@ impl Flow<'_> {
     fn do_injection(&mut self, ops: &[crate::sleigh::PcodeOp], call: CallId) -> Result<()> {
         let op = self.fd.call(call).op;
         let first = self.fd.dead.len();
-        self.fd.emit_pcode(self.fd.op(op).seq.addr, ops)?;
+        let at = self.fd.op(op).seq.addr;
+        let ops = super::inject::resolve(ops, at, self.fd.call(call).callee())?;
+        self.fd.emit_pcode(at, &ops)?;
         let Some(&firstop) = self.fd.dead.get(first) else {
             return err("Empty injection");
         };

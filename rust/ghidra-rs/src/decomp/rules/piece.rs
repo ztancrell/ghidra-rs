@@ -407,7 +407,12 @@ pub(super) fn piece_pathology(fd: &mut Funcdata, op: OpId, _: &Arch) -> Result<i
             }
             // into a contiguous register
             let (lsb, hi) = (fd.vn(lsb_vn), fd.vn(vn));
-            if (lsb.space, lsb.offset.wrapping_add(u64::from(lsb.size))) != (hi.space, hi.offset) {
+            // (the high piece lies right above the low one, or right below it when big endian)
+            let next = match fd.be(lsb.space) {
+                true => lsb.offset.wrapping_sub(u64::from(hi.size)),
+                false => lsb.offset.wrapping_add(u64::from(lsb.size)),
+            };
+            if (lsb.space, next) != (hi.space, hi.offset) {
                 return Ok(0);
             }
         }

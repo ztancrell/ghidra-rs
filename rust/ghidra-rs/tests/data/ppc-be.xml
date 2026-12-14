@@ -1,0 +1,6 @@
+<binaryimage arch="PowerPC:BE:32:default:default">
+<bytechunk space="ram" offset="0x10000" readonly="true">
+81230000808300047d234b784e800020
+9421fff0906100088861000b382100104e800020
+</bytechunk>
+</binaryimage>

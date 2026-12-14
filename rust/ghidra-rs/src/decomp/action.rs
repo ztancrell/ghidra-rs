@@ -528,7 +528,11 @@ fn varnode_props(fd: &mut Funcdata, arch: &Arch) -> Result<i32> {
         if arch.fill_bytes(offset, buf).is_none() {
             continue;
         }
-        let value = buf.iter().rev().fold(0u64, |acc, &b| acc << 8 | u64::from(b));
+        // the bytes in the order of the space (funcdata_varnode.cc:697-710)
+        let value = match arch.sleigh.big_endian {
+            true => buf.iter().fold(0u64, |acc, &b| acc << 8 | u64::from(b)),
+            false => buf.iter().rev().fold(0u64, |acc, &b| acc << 8 | u64::from(b)),
+        };
         match fd.op(op).opc {
             // only the first input of an INDIRECT, which then becomes a COPY
             Opcode::Indirect => {

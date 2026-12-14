@@ -65,10 +65,11 @@ pub(super) fn sub_ext_comm(fd: &mut Funcdata, op: OpId, _: &Arch) -> Result<i32>
 }
 
 /// Port of `RuleSubCommute::shortenExtension`: the extension writes a shorter output at the
-/// same (little-endian) address.
+/// address of its least significant bytes (the same address in a little-endian space).
 fn shorten_extension(fd: &mut Funcdata, ext_op: OpId, max_size: u32) -> Result<VarnodeId> {
     let orig = fd.vn(out(fd, ext_op)?);
     let (space, offset) = (orig.space, orig.offset);
+    let offset = if fd.be(space) { offset + u64::from(orig.size - max_size) } else { offset };
     fd.op_unset_output(ext_op);
     Ok(fd.new_varnode_out(max_size, space, offset, ext_op))
 }

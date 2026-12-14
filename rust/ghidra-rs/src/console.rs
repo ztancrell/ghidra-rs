@@ -129,12 +129,16 @@ fn language(image: &Image) -> Result<(Sleigh, String, &'static str), String> {
     let cspec_path = path.with_file_name(cspec);
     let cspec = std::fs::read_to_string(&cspec_path).map_err(|e| format!("{}: {e}", cspec_path.display()))?;
     Sleigh::refuse_truncated(&path)?;
-    Ok((Sleigh::load(&path)?, cspec, desc))
+    Ok((lang.load_sleigh(&path)?, cspec, desc))
 }
 
 /// The `arch` of the `<binaryimage>` file `ghidra-rs prx-xml` writes: the language and compiler
 /// of ghidra-allegrex's `allegrex.ldefs`.
 pub const ALLEGREX_ARCH: &str = "Allegrex:LE:32:default:default";
+
+/// The `arch` of the `<binaryimage>` file `ghidra-rs elf-xml` writes for a 32-bit big-endian
+/// PowerPC ELF: the language and the `default` compiler of `ppc.ldefs` (`ppc_32.cspec`).
+pub const PPC_ARCH: &str = "PowerPC:BE:32:default:default";
 
 /// A `<binaryimage>` file (`LoadImageXml::open`): each `<bytechunk>` of the ram space is a
 /// block, read-only by its `readonly` attribute. Only the arch [`ALLEGREX_ARCH`] is taken.
@@ -145,9 +149,11 @@ fn binaryimage(text: &str) -> Result<Image, String> {
     if root.name != "binaryimage" {
         return Err("Missing binaryimage tag".into());
     }
-    if root.attr("arch") != Some(ALLEGREX_ARCH) {
-        return Err(format!("<binaryimage>: only arch {ALLEGREX_ARCH} is supported"));
-    }
+    let lang: &'static crate::lang::Language = match root.attr("arch") {
+        Some(ALLEGREX_ARCH) => &crate::lang::mips::ALLEGREX,
+        Some(PPC_ARCH) => &crate::lang::ppc::PPC32BE,
+        _ => return Err(format!("<binaryimage>: only the archs {ALLEGREX_ARCH} and {PPC_ARCH} are supported")),
+    };
     let mut sections = Vec::new();
     for el in &root.kids {
         if el.name != "bytechunk" || el.attr("space") != Some("ram") {
@@ -161,7 +167,8 @@ fn binaryimage(text: &str) -> Result<Image, String> {
         let readonly = el.attr("readonly") == Some("true");
         sections.push(Section { name: String::new(), exec: false, readonly, zero_tail: 0, addr, data });
     }
-    Ok(Image { sections, lang: &crate::lang::mips::ALLEGREX, format: crate::analysis::Format::Prx, ..Image::default() })
+    let format = if lang.prx { crate::analysis::Format::Prx } else { crate::analysis::Format::Elf };
+    Ok(Image { sections, lang, format, ..Image::default() })
 }
 
 impl Console {

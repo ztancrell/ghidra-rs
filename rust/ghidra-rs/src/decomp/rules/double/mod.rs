@@ -7,7 +7,8 @@
 //! `RuleDoubleLoad` ([`double_load`]), `RuleDoubleStore` ([`double_store`]). `RuleDoubleIn::reset`
 //! sets `Funcdata::doublePrecisRecovery` ([`Funcdata::double_precis_on`]) from
 //! `ActionTree::perform`. `ActionParamDouble`, which reads that flag, is
-//! [`param_double`]. Not modelled: big-endian spaces.
+//! [`param_double`]. In a big-endian space the discarded-bytes form of `RuleDoubleLoad` stops
+//! loudly.
 
 mod forms;
 mod less;
@@ -291,8 +292,12 @@ pub(in super::super) fn double_load(fd: &mut Funcdata, op: OpId, _: &Arch) -> Re
         if off(fd, inp(fd, load0, 1)?) != 0 {
             return Ok(0);
         }
-        // the offset of the piece only matters on a big-endian space
+        // the offset of the piece only matters in a big-endian space (below)
         let Some(d) = def(fd, inp(fd, load0, 0)?) else { return Ok(0) };
+        if fd.big_endian && code(fd, d) == Load && sz(fd, inp(fd, load0, 0)?) != sz(fd, piece0) {
+            // double.cc:3466-3475: the pointer of the new LOAD moves past the discarded bytes
+            return err("RuleDoubleLoad: a LOAD whose most significant bytes are discarded is not ported for a big-endian space");
+        }
         load0 = d;
     }
     if code(fd, load0) != Load {
@@ -419,8 +424,9 @@ pub(in super::super) fn double_store(fd: &mut Funcdata, op: OpId, _: &Arch) -> R
         return Ok(0);
     }
     let Some((store2, indirects, latest, spc)) = find_store_pair(fd, op, vnlo, sub_lo, whole)? else { return Ok(0) };
-    // storelo is the STORE of the lower address: the low piece's on a little-endian space
-    let storelo = op;
+    // storelo is the STORE at the lower address: that of the low piece, or of the high piece in a
+    // big-endian space
+    let storelo = if fd.big_endian { store2 } else { op };
     let newstore = fd.new_op(Store, op_addr(fd, latest));
     let spcvn = fd.new_varnode_space(spc);
     fd.op_set_input(newstore, spcvn, 0)?;
@@ -501,17 +507,22 @@ fn do_input_join(fd: &mut Funcdata, arch: &Arch, c: CallId, slot1: usize, ishisl
     let size = t1.size + t2.size;
     // lean: the join records of ghidra-rs hold register pieces only. Two contiguous stack trials
     // merge into one range at the low one (`JoinRecord::mergeSequence`, which asks no register
-    // name of a spacebase range; little endian); any other trial off the registers stops loudly.
+    // name of a spacebase range); any other trial off the registers stops loudly.
     // Upgrade: join records of any space.
     let (space, off) = match (hi.space, lo.space) {
         (Space::Sleigh(hs), Space::Sleigh(ls)) => {
             fd.join_address(arch, vec![(hs, hi.off, hi.size), (ls, lo.off, lo.size)])?
         }
-        (Space::Stack, Space::Stack)
-            if lo.off.wrapping_add(u64::from(lo.size)) & crate::decomp::heritage::space_mask(arch, Space::Stack)
-                == hi.off =>
-        {
-            (Space::Stack, lo.off)
+        (Space::Stack, Space::Stack) => {
+            // the trial at the lower address: the high one in a big-endian space
+            let (first, second) = if arch.sleigh.big_endian { (&hi, &lo) } else { (&lo, &hi) };
+            let mask = crate::decomp::heritage::space_mask(arch, Space::Stack);
+            if first.off.wrapping_add(u64::from(first.size)) & mask != second.off {
+                return err(
+                    "doInputJoin: joining parameter trials outside the registers not implemented in ghidra-rs yet",
+                );
+            }
+            (Space::Stack, first.off)
         }
         _ => {
             return err("doInputJoin: joining parameter trials outside the registers not implemented in ghidra-rs yet");
@@ -555,8 +566,11 @@ pub(crate) fn param_double(fd: &mut Funcdata, arch: &Arch) -> Result<i32> {
                 let Some(concat) = fd.vn(vn).def.filter(|&d| code(fd, d) == Opcode::Piece) else { continue };
                 let Some(m) = fd.call(c).proto.model else { continue };
                 let (mostvn, leastvn) = (inp(fd, concat, 0)?, inp(fd, concat, 1)?);
-                // little endian: the least significant piece is at the trial's address
-                let splitsize = fd.vn(leastvn).size;
+                // the piece at the trial's address comes first: the least significant one, or
+                // the most significant one in a big-endian space (coreaction.cc:1753-1763)
+                let be = arch.big_endian(Space::Stack);
+                let (firstvn, secondvn) = if be { (mostvn, leastvn) } else { (leastvn, mostvn) };
+                let splitsize = fd.vn(firstvn).size;
                 // checkInputSplit (ParamListStandard::checkSplit): both halves fit an entry
                 let input = &arch.spec.models.get(m).input;
                 if splitsize >= t.size
@@ -570,8 +584,8 @@ pub(crate) fn param_double(fd: &mut Funcdata, arch: &Arch) -> Result<i32> {
                 if let Some(active) = fd.call_mut(c).active_input.as_mut() {
                     active.split_trial(j - 1, splitsize)?;
                 }
-                fd.op_insert_input(op, leastvn, t.slot)?;
-                fd.op_set_input(op, mostvn, t.slot + 1)?;
+                fd.op_insert_input(op, firstvn, t.slot)?;
+                fd.op_set_input(op, secondvn, t.slot + 1)?;
                 count += 1;
                 j -= 1;
             }

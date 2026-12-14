@@ -467,6 +467,8 @@ pub struct Analysis {
     /// The `<possiblefuncstart/>` matches of the last Function Start Search, for its delayed
     /// task (MIPS, and x86 with x86win_patterns.xml).
     possible_starts: BTreeSet<u32>,
+    /// what the PowerPC switch hook keeps between jumps (`hooks::decompiler_switch`)
+    pub(crate) decomp_switch: hooks::DecompSwitch,
     /// Function Start Search on x86-64: undefined bytes after something defined where a
     /// `<funcstart after="defined"/>` pattern matches (`start_search_gcc64`; none is applied).
     start_after_defined: BTreeSet<u32>,
@@ -923,6 +925,7 @@ impl Analysis {
             aarch64_switch_misses: BTreeSet::new(),
             computed_calls: BTreeSet::new(),
             possible_starts: BTreeSet::new(),
+            decomp_switch: Default::default(),
             start_after_defined: BTreeSet::new(),
             bodies: BTreeMap::new(),
             table_slots: BTreeMap::new(),
@@ -1553,6 +1556,11 @@ impl Analysis {
                 "not ported: Function Start Search's `after=\"defined\"` patterns (x86-64gcc_patterns.xml): {} matches at undefined bytes after something defined, no function made, first at 0x{:x}",
                 an.start_after_defined.len(),
                 an.start_after_defined.first().copied().unwrap_or(0)
+            ));
+        }
+        if let Some((n, first)) = an.decomp_switch.failures() {
+            an.warnings.push(format!(
+                "Decompiler Switch Analysis (hooks::decompiler_switch): the decompiler gave no jump tables for {n} functions with an indirect jump, first {first}"
             ));
         }
         if !an.aarch64_switch_misses.is_empty() {
@@ -5006,6 +5014,7 @@ mod tests {
             aarch64_switch_misses: BTreeSet::new(),
             computed_calls: BTreeSet::new(),
             possible_starts: BTreeSet::new(),
+            decomp_switch: Default::default(),
             start_after_defined: BTreeSet::new(),
             bodies: BTreeMap::new(),
             table_slots: BTreeMap::new(),

@@ -1461,8 +1461,8 @@ fn piece_is_leaf(fd: &Funcdata, arch: &Arch, root: VarnodeId, vn: VarnodeId, rel
 }
 
 /// Port of `PieceNode::gatherPieces` (op.cc:907-918): the CONCAT tree under the PIECE `op`,
-/// each varnode before the ones under it, the most significant input (slot 0) first. Little
-/// endian: slot 0 sits above slot 1.
+/// each varnode before the ones under it, the most significant input (slot 0) first. The input
+/// at the higher address is slot 0, or slot 1 in a big-endian space.
 pub(crate) fn gather_pieces(
     fd: &Funcdata,
     arch: &Arch,
@@ -1474,7 +1474,8 @@ pub(crate) fn gather_pieces(
 ) -> Result<()> {
     for slot in 0..2 {
         let vn = fd.input(op, slot)?;
-        let offset = if slot == 0 { base_offset + fd.vn(fd.input(op, 1)?).size as i32 } else { base_offset };
+        let above = fd.be(fd.vn(root).space) == (slot == 1);
+        let offset = if above { base_offset + fd.vn(fd.input(op, 1 - slot)?).size as i32 } else { base_offset };
         let leaf = piece_is_leaf(fd, arch, root, vn, offset - root_offset);
         stack.push(PieceNode { op, slot, type_offset: offset, leaf });
         if let (false, Some(def)) = (leaf, fd.vn(vn).def) {
@@ -1497,8 +1498,8 @@ pub(crate) fn piece_root(fd: &Funcdata, mut vn: VarnodeId) -> Result<VarnodeId> 
             let Some(slot) = fd.slot_of(op, vn) else { continue };
             let Some(out) = o.out else { continue };
             let ov = fd.vn(out);
-            // little endian: the most significant piece (slot 0) sits above the other
-            let add = if slot == 0 { u64::from(fd.vn(o.ins[1]).size) } else { 0 };
+            // the piece at the higher address starts past the other: slot 0, or slot 1 when big endian
+            let add = if fd.be(ov.space) == (slot == 1) { u64::from(fd.vn(o.ins[1 - slot]).size) } else { 0 };
             let at = match ov.space {
                 // Address::renormalize: the piece of the join, or the pieces, holding the range
                 Space::Join => fd.find_join_range(ov.offset, add as i64, fd.vn(vn).size)?,

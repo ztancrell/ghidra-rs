@@ -596,7 +596,9 @@ impl Split {
         let mut in_vns = Vec::new();
         for p in &self.pieces {
             let size = fd.types.size(p.in_type);
-            let val = base.checked_shr(8 * p.offset as u32).unwrap_or(0) & calc_mask(size);
+            // a piece is counted from the least significant end (subflow.cc, buildInConstants)
+            let at = if fd.big_endian { fd.vn(root).size - p.offset as u32 - size } else { p.offset as u32 };
+            let val = base.checked_shr(8 * at).unwrap_or(0) & calc_mask(size);
             let c = fd.new_constant(size, val);
             update_type(fd, c, p.in_type);
             in_vns.push(c);
@@ -608,6 +610,9 @@ impl Split {
     /// `follow`.
     fn in_subpieces(&self, fd: &mut Funcdata, root: VarnodeId, follow: OpId) -> Result<Vec<VarnodeId>> {
         if let Some(consts) = self.generate_constants(fd, root)? {
+            if fd.big_endian {
+                return err("SplitDatatype::generateConstants is not ported for a big-endian space");
+            }
             return Ok(consts);
         }
         let (space, base) = root_addr(fd, root)?;
@@ -616,7 +621,8 @@ impl Split {
             let size = fd.types.size(p.in_type);
             let sub = fd.new_op(Subpiece, op_addr(fd, follow));
             fd.op_set_input(sub, root, 0)?;
-            let c = fd.new_constant(4, p.offset as u64);
+            let at = if fd.be(space) { u64::from(fd.vn(root).size - size) - p.offset as u64 } else { p.offset as u64 };
+            let c = fd.new_constant(4, at);
             fd.op_set_input(sub, c, 1)?;
             let o = fd.new_varnode_out(size, space, base.wrapping_add(p.offset as u64), sub);
             update_type(fd, o, p.in_type);

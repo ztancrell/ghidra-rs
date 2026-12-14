@@ -1,6 +1,6 @@
 //! PowerPC: PowerPC:BE:32:default of ppc.ldefs, which PowerPC.opinion gives a big-endian ELF32
 //! of machine 20. The first big-endian language. See rust/README.md, "PowerPC, step 1" and
-//! "PowerPC, step 2".
+//! "PowerPC, step 2", and docs/ports/ppc.md (step 3: the decompiler, the switch cases).
 
 use super::{CallRules, Language, Pspec, StartSearch};
 use crate::analysis::elf::{ElfMachine, Reloc, RelocCx, Table, Tables};
@@ -16,6 +16,8 @@ pub static PPC32BE: Language = Language {
     elf: Some((elf::EM_PPC, false)),
     elf_machine: Some(&Ppc32Elf),
     big_endian: true,
+    decompiler: true,
+    desc: "PowerPC 32-bit big endian w/Altivec, G2",
     insn_align: 4,
     bad_step: 4,
     stage: "a PowerPC file (PowerPC, step 1)",
@@ -24,10 +26,11 @@ pub static PPC32BE: Language = Language {
     fid: true,
     sp: "r1",
     call_rules: CallRules::Cspec(crate::analysis::PPC32_CSPEC),
-    not_ported: Some("not ported for PowerPC: Function Start Search's `<pattern>`s (PPC_BE_patterns.xml: `after=\"defined\"`, the `blrl` label, the PLT thunks; its two `<patternpairs>` are searched), the decompiler's jump-table recovery (the cases of a `bctr` are not followed), the PowerPC address analyzer's references and computed calls (`lis`/`addi` pairs, `bctrl`) with the code Java disassembles at a pointer they lead to, the thunks of the PLT call stubs (a stub is a function only where a call names it), the pointers and references the Reference analyzer and Create Address Tables make in data (runs of 2+ code pointers stand in for the tables' disassembly), PowerPC_ElfExtension's `get_pc_thunk_lr` function at the `blrl` of `.got`, GCC Exception Handlers' call sites and landing pads (their disassembly and protected locations; the disassembly at the FDEs and the references to code are made), Function ID, DWARF"),
+    not_ported: Some("not ported for PowerPC: Function Start Search's `<pattern>`s (PPC_BE_patterns.xml: `after=\"defined\"`, the `blrl` label, the PLT thunks; its two `<patternpairs>` are searched), Decompiler Switch Analysis as a task of its own (the cases of a `bctr` are the decompiler's, asked for when the flow reaches it), the PowerPC address analyzer's references and computed calls (`lis`/`addi` pairs, `bctrl`) with the code Java disassembles at a pointer they lead to, the thunks of the PLT call stubs (a stub is a function only where a call names it), the pointers and references the Reference analyzer and Create Address Tables make in data (runs of 2+ code pointers stand in for the tables' disassembly), PowerPC_ElfExtension's `get_pc_thunk_lr` function at the `blrl` of `.got`, GCC Exception Handlers' call sites and landing pads (their disassembly and protected locations; the disassembly at the FDEs and the references to code are made), Function ID, DWARF"),
     start_search: StartSearch::Pairs(crate::analysis::PPC_BE_PATTERNS),
     eh_frame_refs: true,
     pairs_in_code: true,
+    switch_table: Some(crate::analysis::hooks::decompiler_switch),
     ..Language::BASE
 };
 

@@ -346,11 +346,13 @@ fn link_symbol(fd: &mut Funcdata, arch: &Arch, vn: VarnodeId) -> Result<Option<S
     let uselimit = entry.uselimit.clone();
     let sym = fd.symtab.add_symbol(LOCAL, "", Some(ty), None, Some(entry))?;
     if space == Space::Join {
-        // Scope::addMap: each piece of the join is mapped too, from the least significant
+        // Scope::addMap: each piece of the join is mapped too, in the byte order of the join
         let pieces = usize::try_from(offset).ok().and_then(|i| fd.joins.get(i)).map(|j| j.pieces.clone());
         let pieces = pieces.ok_or_else(|| LowlevelError("join address without a record".into()))?;
         let mut off = 0;
-        for &(s, o, z) in pieces.iter().rev() {
+        // (from the least significant piece; from the first, the most significant, when big endian)
+        let ordered: Vec<_> = if fd.big_endian { pieces.clone() } else { pieces.iter().rev().copied().collect() };
+        for (s, o, z) in ordered {
             if Space::Sleigh(s) != CONST_SPACE {
                 let piece = SymbolEntry {
                     space: Space::Sleigh(s),

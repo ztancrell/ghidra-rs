@@ -2,8 +2,8 @@
 //! (x86: XMM, YMM, ZMM) whose data-flow only moves whole lanes is split into one varnode per
 //! lane. The trace builds [`TransformManager`] placeholders; a trace that succeeds is applied.
 //!
-//! Little-endian only: `Arch::new` rejects a big-endian processor, so the big-endian lane
-//! order of `buildStore`/`buildLoad` is left out.
+//! The lanes of `buildStore`/`buildLoad` go in address order: least significant first, most
+//! significant first in a big-endian space.
 
 use std::collections::HashSet;
 use std::ops::Bound;
@@ -97,7 +97,9 @@ impl<'a> LaneDivide<'a> {
     /// Port of `LaneDivide::buildBinaryOp`.
     fn build_binary(&mut self, op: OpId, in0: TVarId, in1: TVarId, outs: TVarId, num_lanes: i32) -> Result<()> {
         let opc = self.fd.op(op).opc;
-        for i in 0..num_lanes {
+        for count in 0..num_lanes {
+            // in address order: least to most significant, or most to least when big endian
+            let i = if self.fd.big_endian { num_lanes - 1 - count } else { count };
             let rop = self.tm.new_op_replace(2, opc, op);
             self.tm.set_output(rop, outs.lane(i))?;
             self.tm.set_input(rop, in0.lane(i), 0)?;
@@ -157,7 +159,9 @@ impl<'a> LaneDivide<'a> {
             let Some(inv) = self.set_replacement(vn, num_lanes, skip_lanes)? else { return Ok(false) };
             ins.push(inv);
         }
-        for i in 0..num_lanes {
+        for count in 0..num_lanes {
+            // in address order: least to most significant, or most to least when big endian
+            let i = if self.fd.big_endian { num_lanes - 1 - count } else { count };
             let rop = self.tm.new_op_replace(ins.len(), Opcode::Multiequal, op);
             self.tm.set_output(rop, outs.lane(i))?;
             for (j, &inv) in ins.iter().enumerate() {

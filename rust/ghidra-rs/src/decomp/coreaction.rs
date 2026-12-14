@@ -392,6 +392,11 @@ fn vn_overlap(fd: &Funcdata, a: VarnodeId, b: VarnodeId) -> Option<u32> {
     if va.space != vb.space || va.is_constant() {
         return None;
     }
+    if fd.be(va.space) {
+        // the bytes of `b` less significant than `a`, counted from its end (varnode.cc:176-189)
+        let dist = va.offset.wrapping_add(u64::from(va.size) - 1).wrapping_sub(vb.offset);
+        return (dist < u64::from(vb.size)).then(|| vb.size - 1 - dist as u32);
+    }
     let dist = va.offset.wrapping_sub(vb.offset);
     (dist < u64::from(vb.size)).then_some(dist as u32)
 }
@@ -996,7 +1001,9 @@ fn build_output_from_trials(
         fd.op_set_output(op, out)?;
     } else {
         // joinMostSigFirst is false: the trials come least significant first
-        finalvn.reverse();
+        if !active.join_most_sig_first {
+            finalvn.reverse();
+        }
         let mut pieces = Vec::new();
         for &vn in &finalvn {
             let Space::Sleigh(s) = fd.vn(vn).space else { return err("a call output piece outside a SLEIGH space") };
@@ -2560,7 +2567,7 @@ pub(crate) fn unjustified_params(fd: &mut Funcdata, arch: &Arch) -> Result<i32> 
     Ok(0)
 }
 
-/// Port of `Funcdata::adjustInputVarnodes` (funcdata_varnode.cc:508-549, little endian): one
+/// Port of `Funcdata::adjustInputVarnodes` (funcdata_varnode.cc:508-549): one
 /// input of the whole range `(space, offset, size)` replaces the inputs inside it, each of which
 /// becomes a SUBPIECE of it at the start of the function.
 fn adjust_input_varnodes(fd: &mut Funcdata, arch: &Arch, (space, off, size): (Space, u64, u32)) -> Result<()> {
@@ -2583,7 +2590,8 @@ fn adjust_input_varnodes(fd: &mut Funcdata, arch: &Arch, (space, off, size): (Sp
         }
         let subop = fd.new_op(Opcode::Subpiece, fd.entry);
         // Address::justifiedContain: how far the old input starts into the range
-        let sa = fd.new_constant(4, voff - off);
+        let sa = if arch.big_endian(space) { end - voff.wrapping_add(u64::from(vsize) - 1) } else { voff - off };
+        let sa = fd.new_constant(4, sa);
         let newvn = fd.new_varnode_out(vsize, space, voff, subop);
         // newvn must not be free to take all of vn's readers
         fd.op_insert_begin(subop, bl);
