@@ -49,6 +49,10 @@ pub struct Image {
     pub elf_funcs: Vec<(u32, String)>,
     /// ELF: dynamic relocations `from_elf` does not apply (Ghidra applies them)
     pub unapplied_relocs: usize,
+    /// ELF (PowerPC): the entries of the `.got*` blocks, which ElfDefaultGotPltMarkup makes
+    /// pointers of, that keep their reference: (slot, value), the value an address of the image
+    /// (processGOT, createPointer, isValidPointer)
+    pub elf_pointers: Vec<(u32, u32)>,
     /// ELF: what the image base was moved by (ElfHeader.findImageBase: 0x100000 for a PIE linked
     /// at 0); bfd loads the file where it is linked, so the prelude moves it (`adjust vma`)
     pub elf_adjust: u32,
@@ -766,10 +770,16 @@ pub struct Analysis {
     /// `<funcstart after="defined"/>` pattern matches (`start_search_gcc64`; none is applied).
     start_after_defined: BTreeSet<u32>,
     pub bodies: BTreeMap<u32, Vec<u32>>, // function -> sorted instruction addresses
-    pub table_slots: BTreeMap<u32, u32>, // Create Address Tables (`disassemble` with constants): slot -> pointer
-    pub vf_slots: BTreeMap<u32, u32>,    // the RTTI analyzer's vftables (`vf_tables`): slot -> virtual function
-    fpu_ip: Option<(u32, u64)>,          // FPUInstructionPointer, which x87 constructors set to inst_start
-    purge: HashMap<u32, u32>,            // function -> bytes its RETs pop (RET n), where they agree
+    /// Pointer data, slot -> pointer: Create Address Tables' (`disassemble` with constants) and,
+    /// on PowerPC, the ELF loader's `.got*` pointers (`Image::elf_pointers`)
+    pub table_slots: BTreeMap<u32, u32>,
+    /// GCC Exception Handlers' references to code (PowerPC; `gccexcept::frames`), (from, to,
+    /// flow): the INDIRECTION references of `.eh_frame_hdr`'s table, a flow type, and the DATA
+    /// references of the FDEs' PcBegin fields
+    pub frame_refs: Vec<(u32, u32, bool)>,
+    pub vf_slots: BTreeMap<u32, u32>, // the RTTI analyzer's vftables (`vf_tables`): slot -> virtual function
+    fpu_ip: Option<(u32, u64)>,       // FPUInstructionPointer, which x87 constructors set to inst_start
+    purge: HashMap<u32, u32>,         // function -> bytes its RETs pop (RET n), where they agree
     /// The purge X86 Function Callee Purge set, by function (`callee_purge`); none is unknown.
     pub callee_purges: HashMap<u32, u32>,
     /// The call fixups of the facts' walks (`call_fixups`; empty otherwise): a direct call to
@@ -1152,6 +1162,7 @@ impl Analysis {
             start_after_defined: BTreeSet::new(),
             bodies: BTreeMap::new(),
             table_slots: BTreeMap::new(),
+            frame_refs: Vec::new(),
             vf_slots: BTreeMap::new(),
             fpu_ip: None,
             purge: HashMap::new(),
@@ -1223,7 +1234,7 @@ impl Analysis {
             an.noreturn.extend(named.filter(|(_, n)| listed(n)).map(|(a, _)| a).collect::<Vec<_>>());
             an.warnings.push(
                 if img.ppc {
-                    "not ported for PowerPC: Function Start Search's `<pattern>`s (PPC_BE_patterns.xml: `after=\"defined\"`, the `blrl` label, the PLT thunks; its two `<patternpairs>` are searched), the decompiler's jump-table recovery (the cases of a `bctr` are not followed), the PowerPC address analyzer's references and computed calls (`lis`/`addi` pairs, `bctrl`) with the code Java disassembles at a pointer they lead to, the thunks of the PLT call stubs (a stub is a function only where a call names it), Repair Flow Damage after a non-returning function is found (not run: the references from pointer data are missing), Create Address Tables (runs of 2+ code pointers stand in), PowerPC_ElfExtension's `get_pc_thunk_lr` function at the `blrl` of `.got`, the GCC exception tables, Function ID, DWARF"
+                    "not ported for PowerPC: Function Start Search's `<pattern>`s (PPC_BE_patterns.xml: `after=\"defined\"`, the `blrl` label, the PLT thunks; its two `<patternpairs>` are searched), the decompiler's jump-table recovery (the cases of a `bctr` are not followed), the PowerPC address analyzer's references and computed calls (`lis`/`addi` pairs, `bctrl`) with the code Java disassembles at a pointer they lead to, the thunks of the PLT call stubs (a stub is a function only where a call names it), the pointers and references the Reference analyzer and Create Address Tables make in data (runs of 2+ code pointers stand in for the tables' disassembly), PowerPC_ElfExtension's `get_pc_thunk_lr` function at the `blrl` of `.got`, GCC Exception Handlers' call sites and landing pads (their disassembly and protected locations; the disassembly at the FDEs and the references to code are made), Function ID, DWARF"
                 } else if img.aarch64 {
                     "not ported for AArch64: Function Start Search (AARCH64_LE_patterns.xml), the AARCH64 ELF PLT Thunks analyzer (a PLT stub is a function only where a call names it, and no thunk), the decompiler's jump-table recovery (the cases of a `br` are not followed), the constant analyzer's references and computed calls (`adrp` pairs, `blr`), the GCC exception tables, Function ID, DWARF"
                 } else {
@@ -1256,6 +1267,27 @@ impl Analysis {
             if KNOWN_NORETURN.contains(&name.as_str()) {
                 an.noreturn.insert(*slot);
             }
+        }
+        // PowerPC: the pointers the ELF loader made of the `.got*` entries are pointer data, and
+        // GCC Exception Handlers' references to code are the listing's (Repair Flow Damage goes
+        // by both); the analyzer's disassembly is its task below.
+        // lean: on PowerPC only. Java has the same markup and analyzer on an x86-64 or AArch64
+        // ELF. Upgrade: both there too, measured on their samples
+        let frames = if img.ppc { crate::gccexcept::frames(img) } else { Default::default() };
+        if img.ppc {
+            an.table_slots.extend(img.elf_pointers.iter().copied());
+            let narrow = |&(from, to): &(u64, u64)| -> Option<(u32, u32)> {
+                Some((u32::try_from(from).ok()?, u32::try_from(to).ok()?))
+            };
+            an.frame_refs.extend(frames.table.iter().filter_map(narrow).map(|(f, t)| (f, t, true)));
+            an.frame_refs.extend(frames.pc_begins.iter().filter_map(narrow).map(|(f, t)| (f, t, false)));
+            an.warnings.push(format!(
+                "GCC Exception Handlers (GccExceptionAnalyzer): {} FDEs to disassemble at, {} entries in `.eh_frame_hdr`'s table, {} `.got*` pointers of the loader{}",
+                frames.starts.len(),
+                frames.table.len(),
+                img.elf_pointers.len(),
+                frames.stopped.as_ref().map(|e| format!("; the reading stopped: {e}")).unwrap_or_default()
+            ));
         }
         let mut seeds: Vec<u32> = img
             .elf_funcs
@@ -1313,6 +1345,7 @@ impl Analysis {
         // analyzer that brings the code.
         #[derive(Clone, Copy)]
         enum Task {
+            EhFrames,
             EntryPoints,
             StartSearch,
             Rtti,
@@ -1390,6 +1423,16 @@ impl Analysis {
             // of the address analyzer): on each batch of functions
             analyzers.push(analyzer("Reference", Kind::Function, priority::REFERENCE_ANALYSIS, Task::Constants));
         }
+        if img.ppc {
+            // GccExceptionAnalyzer, a byte analyzer at FORMAT_ANALYSIS.after().after()
+            // (GccExceptionAnalyzer.java:63-68)
+            analyzers.push(analyzer(
+                "GCC Exception Handlers",
+                Kind::Byte,
+                priority::FORMAT_ANALYSIS + 2,
+                Task::EhFrames,
+            ));
+        }
         let mut mgr = Manager::new(analyzers);
         // ElfDefaultGotPltMarkup.processPLTSection at load: `.plt` past its first 16 bytes is
         // disassembled, following flows, from each byte no instruction covers yet; the first
@@ -1432,6 +1475,20 @@ impl Analysis {
                         an.funcs.insert(s);
                         queue.push(s);
                     }
+                    an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
+                }
+                // FrameDescriptionEntry.create (467-477): AutoAnalysisManager.disassemble at each
+                // FDE's PcBegin where the loader made no function. No function is made there
+                // (Subroutine References makes one at each call of the new code).
+                // lean: one descent over all of them; Java queues a DisassembleCommand an FDE,
+                // run in `.eh_frame`'s order after the analyzer. Upgrade: background commands
+                Task::EhFrames => {
+                    let code = frames.starts.iter().filter_map(|&a| u32::try_from(a).ok());
+                    let mut starts: Vec<u32> =
+                        code.filter(|&a| an.is_code(img, a) && img.elf_funcs.iter().all(|f| f.0 != a)).collect();
+                    // `descend` takes the last first
+                    starts.reverse();
+                    queue.append(&mut starts);
                     an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
                 }
                 Task::Rtti => {
@@ -1599,13 +1656,7 @@ impl Analysis {
                 // cleared, re-disassembled or handed to codeDefined
                 let mut cx =
                     repair::Repair::new(img, sl, &mut p, &mut owner, allowed.as_ref(), &mut defined, &mut repair);
-                // lean: not run on PowerPC. The repair goes by the references of the listing, and
-                // this one holds none from pointer data outside the address tables' runs (Java
-                // has them: `.got2`, `.data.rel.ro`), so it cleared code Java keeps: on Debian's
-                // powerpc `ls`, with every function of Java's seeded, it removed 12 of them.
-                // Upgrade: those references (ElfDefaultGotPltMarkup's pointers, the address
-                // analyzer's), then the repair as on x86
-                while !found.is_empty() && !img.ppc {
+                while !found.is_empty() {
                     let before = an.funcs.clone();
                     let again = an.repair_flow_damage(&mut cx, &found)?;
                     if again.is_empty() {
@@ -2407,8 +2458,11 @@ impl Analysis {
     /// alignment. A `<funcstart/>` match at undefined bytes is disassembled and made a function;
     /// a `<possiblefuncstart/>` match there is disassembled (after the others, as Java does at
     /// DISASSEMBLY priority) and left to the delayed task (`possible_starts`).
-    // lean: a match at an instruction outside every function makes no function here (Java:
-    // unless checkAlreadyInFunctionAbove). Upgrade: that check, FunctionStartAnalyzer.java:296
+    /// PowerPC: a `<possiblefuncstart/>` match at an instruction in no function is a possible
+    /// start too, unless `in_function_above` (applyActionToSet, FunctionStartAnalyzer.java:
+    /// 296-323).
+    // lean: on MIPS a match at an instruction outside every function makes no function (Java:
+    // unless checkAlreadyInFunctionAbove). Upgrade: the check there too, measured on its samples
     fn start_search_mips(
         &mut self,
         xml: &str,
@@ -2420,15 +2474,33 @@ impl Analysis {
     ) -> Result<(), String> {
         let sets = start_patterns(xml)?;
         let (mut starts, mut possible) = (Vec::new(), Vec::new());
+        // what a reference that is no plain data reference comes to (`in_function_above`): the
+        // flows, the READ and WRITE destinations and the locations of `.eh_frame_hdr`'s table
+        let mut flows: HashSet<u32> = HashSet::new();
+        if img.ppc {
+            flows.extend(self.tables.values().flatten());
+            for i in self.insns.values() {
+                flows.extend(i.target);
+                flows.extend(i.computed);
+                flows.extend(&i.rw);
+            }
+            flows.extend(self.frame_refs.iter().filter(|r| r.2).map(|r| r.1));
+        }
         for sec in img.sections.iter().filter(|s| s.exec) {
             for o in (0..sec.data.len()).step_by(4) {
                 let a = sec.addr + o as u32;
-                if owner[(a - self.code_lo) as usize] != 0 {
+                let covered = owner[(a - self.code_lo) as usize];
+                if covered != 0 && !(img.ppc && covered == 1) {
                     continue;
                 }
-                match sets.iter().find(|s| s.hit(&sec.data, o)).map(|s| s.act) {
-                    Some(StartAct::Func) => starts.push(a),
-                    Some(StartAct::PossibleFunc) => possible.push(a),
+                match (covered, sets.iter().find(|s| s.hit(&sec.data, o)).map(|s| s.act)) {
+                    (0, Some(StartAct::Func)) => starts.push(a),
+                    (0, Some(StartAct::PossibleFunc)) => possible.push(a),
+                    (1, Some(StartAct::PossibleFunc))
+                        if !self.body_owner.contains_key(&a) && !self.in_function_above(owner, a, &flows) =>
+                    {
+                        possible.push(a)
+                    }
                     _ => {}
                 }
             }
@@ -4719,6 +4791,7 @@ mod tests {
             start_after_defined: BTreeSet::new(),
             bodies: BTreeMap::new(),
             table_slots: BTreeMap::new(),
+            frame_refs: Vec::new(),
             vf_slots: BTreeMap::new(),
             fpu_ip: None,
             purge: HashMap::new(),
