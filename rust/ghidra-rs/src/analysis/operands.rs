@@ -21,9 +21,9 @@ impl Analysis {
         p: &mut crate::sleigh::Parse,
         owner: &mut [u8],
         refs: &mut Refs,
-        checked: &mut HashSet<u32>,
-        log: &[u32],
-    ) -> Vec<u32> {
+        checked: &mut HashSet<u64>,
+        log: &[u64],
+    ) -> Vec<u64> {
         let min_table = Self::min_table(img);
         let mut pairs = Vec::new();
         for &a in log {
@@ -69,9 +69,9 @@ impl Analysis {
     /// OperandReferenceAnalyzer.isUsedForCalculation: the instruction at `a` computes with the
     /// constant `t` (any operation but COPY, LOAD and STORE on it or on a copy of it), or
     /// loads or stores through a copy of it.
-    fn used_for_calculation(&self, img: &Image, sl: &Sleigh, p: &mut crate::sleigh::Parse, a: u32, t: u32) -> bool {
+    fn used_for_calculation(&self, img: &Image, sl: &Sleigh, p: &mut crate::sleigh::Parse, a: u64, t: u64) -> bool {
         let Some(sec) = img.block_of(a) else { return false };
-        if sl.decode(p, a as u64, &sec.data[(a - sec.addr) as usize..]).is_err() {
+        if sl.decode(p, a, &sec.data[(a - sec.addr) as usize..]).is_err() {
             return false;
         }
         let Ok(ops) = sl.pcode(p) else { return false };
@@ -82,7 +82,7 @@ impl Analysis {
                 return true;
             }
             for v in &op.ins {
-                if target.as_ref() == Some(v) || v.space == 0 && v.offset == t as u64 {
+                if target.as_ref() == Some(v) || v.space == 0 && v.offset == t {
                     if through {
                         continue;
                     }
@@ -115,15 +115,15 @@ impl Analysis {
         p: &mut crate::sleigh::Parse,
         owner: &[u8],
         refs: &Refs,
-        slots: &BTreeSet<u32>,
-        asked: &mut HashSet<u32>,
-    ) -> Vec<u32> {
+        slots: &BTreeSet<u64>,
+        asked: &mut HashSet<u64>,
+    ) -> Vec<u64> {
         let dests = &refs.dests;
         // checkForPointer: a value of 4096 up, and no reference into the rest of the slot, of
         // getDefaultPointerSize bytes (OperandReferenceAnalyzer.java:961-972)
         let w = img.ptr_size();
         let pointers = slots.iter().filter(|&&t| !self.is_code(img, t)).filter_map(|&t| {
-            img.read_ptr(t).filter(|&v| v >= 4096 && dests.range(t + 1..t.saturating_add(w)).next().is_none())
+            img.read_ptr(t).filter(|&v| v >= 4096 && dests.range(t + 1..t.saturating_add(w.into())).next().is_none())
         });
         let mut out = Vec::new();
         for v in pointers.chain(self.table_slots.values().copied()) {

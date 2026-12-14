@@ -12,7 +12,7 @@ type Res<T> = Result<T, String>;
 
 /// `Long.decode` of an address: a sign, then `0x`, `0X` or `#` for hex, a leading `0` for
 /// octal, else decimal. What Java reads but is no 32-bit address is an error here.
-fn decode(s: &str) -> Res<u32> {
+fn decode(s: &str) -> Res<u64> {
     let err = || format!("address `{s}`: not a number Long.decode reads, or no 32-bit address");
     let (neg, t) = match s.strip_prefix('-') {
         Some(t) => (true, t),
@@ -28,7 +28,7 @@ fn decode(s: &str) -> Res<u32> {
         return Err(err());
     }
     let n = i64::from_str_radix(digits, radix).map_err(|_| err())?;
-    u32::try_from(if neg { -n } else { n }).map_err(|_| err())
+    u32::try_from(if neg { -n } else { n }).map(u64::from).map_err(|_| err())
 }
 
 /// `line.split(",")`: Java drops the empty fields at the end.
@@ -45,18 +45,18 @@ fn io(e: std::io::Error) -> String {
 }
 
 /// `getInt(a)`, which throws where no memory is.
-fn pointer(p: &Project, a: u32) -> Res<u32> {
-    p.img.read_u32(a).ok_or(format!("no memory at 0x{a:08x}"))
+fn pointer(p: &Project, a: u64) -> Res<u64> {
+    p.img.read_u32(a).map(u64::from).ok_or(format!("no memory at 0x{a:08x}"))
 }
 
 /// The mnemonic and operands of the instruction that decodes at `a`, and its length.
-fn text_at(p: &Project, a: u32) -> Option<(String, String, u32)> {
+fn text_at(p: &Project, a: u64) -> Option<(String, String, u64)> {
     let sec = p.img.block_of(a)?;
-    let ins = p.sl.disasm(&mut p.sl.new_parse(), a as u64, &sec.data[(a - sec.addr) as usize..]).ok()?;
-    Some((ins.mnemonic, ins.body, ins.len as u32))
+    let ins = p.sl.disasm(&mut p.sl.new_parse(), a, &sec.data[(a - sec.addr) as usize..]).ok()?;
+    Some((ins.mnemonic, ins.body, ins.len as u64))
 }
 
-fn mnemonic(p: &Project, a: u32) -> String {
+fn mnemonic(p: &Project, a: u64) -> String {
     text_at(p, a).map_or(String::new(), |t| t.0)
 }
 
@@ -114,7 +114,7 @@ pub fn define_table_functions(p: &mut Project, args: &[String]) -> Res<()> {
 /// RecoverFunctions.java: functions from pointer runs in `.rdata`/`.data` and from direct
 /// calls, with the audit CSV. Defined data is only known for address-table slots here.
 pub fn recover_functions(p: &mut Project, out: &mut dyn Write) -> Res<()> {
-    fn recover(p: &mut Project, target: u32) -> Res<&'static str> {
+    fn recover(p: &mut Project, target: u64) -> Res<&'static str> {
         let text_end = p.an.text_end;
         if p.an.funcs.contains(&target) {
             return Ok("existing");
@@ -130,7 +130,7 @@ pub fn recover_functions(p: &mut Project, out: &mut dyn Write) -> Res<()> {
         }
         // Leave wrapper-entry stubs to the separate slot investigation.
         let bytes = p.img.block_of(target).map(|s| &s.data[(target - s.addr) as usize..]);
-        if target as u64 + 6 <= text_end as u64 && bytes.is_some_and(|b| b.starts_with(&[0xff, 0x25])) {
+        if target + 6 <= text_end && bytes.is_some_and(|b| b.starts_with(&[0xff, 0x25])) {
             let slot = pointer(p, target + 2)?;
             if p.img.block_of(slot).is_some_and(|s| s.name == ".securom") {
                 return Ok("wrapper_entry");
@@ -148,8 +148,8 @@ pub fn recover_functions(p: &mut Project, out: &mut dyn Write) -> Res<()> {
     }
     writeln!(out, "pass,address,evidence,result").map_err(io)?;
     // the results by address; a pass returns how many functions it created and the total examined
-    let mut attempted: BTreeMap<u32, &str> = BTreeMap::new();
-    let mut process = |p: &mut Project, candidates: &BTreeMap<u32, String>, pass: u32| -> Res<(usize, usize)> {
+    let mut attempted: BTreeMap<u64, &str> = BTreeMap::new();
+    let mut process = |p: &mut Project, candidates: &BTreeMap<u64, String>, pass: u64| -> Res<(usize, usize)> {
         let mut created = 0;
         for (&target, evidence) in candidates {
             if attempted.contains_key(&target) {
@@ -162,17 +162,17 @@ pub fn recover_functions(p: &mut Project, out: &mut dyn Write) -> Res<()> {
         }
         Ok((created, attempted.len()))
     };
-    let mut candidates: BTreeMap<u32, String> = BTreeMap::new();
+    let mut candidates: BTreeMap<u64, String> = BTreeMap::new();
     for name in [".rdata", ".data"] {
         let Some(block) = p.img.section(name) else { continue };
-        let last = block.addr as u64 + block.data.len() as u64 - 1; // getEnd()
-        let mut at = (block.addr as u64 + 3) & !3;
+        let last = block.addr + block.data.len() as u64 - 1; // getEnd()
+        let mut at = (block.addr + 3) & !3;
         while at + 3 <= last {
             let mut run = Vec::new();
             let mut anchored = false;
             let mut end = at;
             while end + 3 <= last {
-                let target = pointer(p, end as u32)?;
+                let target = pointer(p, end)?;
                 if !p.an.is_text(target) {
                     break;
                 }
@@ -196,7 +196,7 @@ pub fn recover_functions(p: &mut Project, out: &mut dyn Write) -> Res<()> {
     let mut passes = 0;
     for pass in 1..=4 {
         candidates.clear();
-        let sites: Vec<u32> = p.an.insns.range(p.an.text_start..p.an.text_end).map(|(&a, _)| a).collect();
+        let sites: Vec<u64> = p.an.insns.range(p.an.text_start..p.an.text_end).map(|(&a, _)| a).collect();
         for a in sites {
             // isCall() and not isComputed(): a direct call, or a jump overridden to one
             if p.an.insns[&a].flow == Flow::CallInd || !p.is_call(a) {
@@ -222,7 +222,7 @@ pub fn recover_functions(p: &mut Project, out: &mut dyn Write) -> Res<()> {
 /// There are no fall-through overrides and no defined data to clear here.
 pub fn clear_false_noreturn(p: &mut Project, out: &mut dyn Write) -> Res<()> {
     // A RET reached through jumps and fall-through alone, no call on the way.
-    fn reaches_ret(p: &mut Project, entry: u32) -> bool {
+    fn reaches_ret(p: &mut Project, entry: u64) -> bool {
         let mut work = VecDeque::from([entry]);
         let mut seen = HashSet::new();
         while let Some(at) = work.pop_front() {
@@ -249,15 +249,15 @@ pub fn clear_false_noreturn(p: &mut Project, out: &mut dyn Write) -> Res<()> {
     }
     // Clears what the instruction at `at` would overlap. A function that starts mid-instruction
     // here goes with it; one that merely holds the item is left alone.
-    fn clear_for(p: &mut Project, at: u32, out: &mut dyn Write) -> Res<()> {
+    fn clear_for(p: &mut Project, at: u64, out: &mut dyn Write) -> Res<()> {
         let Some((_, _, len)) = text_at(p, at) else { return Ok(()) };
-        let mut blocking: Vec<u32> = p.insn_containing(at).filter(|&b| b != at).into_iter().collect();
+        let mut blocking: Vec<u64> = p.insn_containing(at).filter(|&b| b != at).into_iter().collect();
         blocking.extend(p.an.insns.range(at..at + len).map(|(&a, _)| a));
         for &u in &blocking {
             if p.function_containing(u).is_some_and(|holder| holder != u) {
                 return Ok(());
             }
-            let game = |from: u32| p.img.block_of(from).is_none_or(|s| s.name == ".text");
+            let game = |from: u64| p.img.block_of(from).is_none_or(|s| s.name == ".text");
             if p.refs_to(u).iter().any(|&(from, kind)| kind.is_flow() && game(from)) {
                 return Ok(());
             }
@@ -273,7 +273,7 @@ pub fn clear_false_noreturn(p: &mut Project, out: &mut dyn Write) -> Res<()> {
         Ok(())
     }
     // Flow from a call's return address is code: decode through it, clearing what is in the way.
-    fn decode_through(p: &mut Project, start: u32, out: &mut dyn Write) -> Res<()> {
+    fn decode_through(p: &mut Project, start: u64, out: &mut dyn Write) -> Res<()> {
         let mut work = VecDeque::from([start]);
         let mut seen = HashSet::new();
         while let Some(at) = work.pop_front() {
@@ -296,7 +296,7 @@ pub fn clear_false_noreturn(p: &mut Project, out: &mut dyn Write) -> Res<()> {
         }
         Ok(())
     }
-    let name = |p: &Project, f: u32| {
+    let name = |p: &Project, f: u64| {
         let export = p.img.exports.iter().find(|e| e.0 == f).map(|e| e.1.clone());
         export.unwrap_or(format!("FUN_{f:08x}"))
     };
@@ -325,7 +325,7 @@ pub fn clear_false_noreturn(p: &mut Project, out: &mut dyn Write) -> Res<()> {
                 if p.call_return(from) {
                     p.set_override(from, false);
                 }
-                let after = from + p.an.insns[&from].len as u32;
+                let after = from + p.an.insns[&from].len as u64;
                 decode_through(p, after, out)?;
                 callers.extend(p.function_containing(from));
                 sites += 1;
@@ -351,7 +351,7 @@ pub fn clear_false_noreturn(p: &mut Project, out: &mut dyn Write) -> Res<()> {
 /// `setBody` fails on an overlap only for the instructions a body gains (`Project::set_body`).
 pub fn fold_slot_fragments(p: &mut Project, original: &str, rewrites: &str, out: &mut dyn Write) -> Res<()> {
     const WALK_LIMIT: usize = 20000;
-    fn rows(csv: &str) -> Res<Vec<(u32, u32)>> {
+    fn rows(csv: &str) -> Res<Vec<(u64, u64)>> {
         let row = |l: &str| {
             let f = java_split(l);
             Ok((decode(f[0])?, f.get(1).map_or(Ok(0), |s| decode(s))?))
@@ -360,27 +360,27 @@ pub fn fold_slot_fragments(p: &mut Project, original: &str, rewrites: &str, out:
     }
     struct Fold<'p, 'a> {
         p: &'p mut Project<'a>,
-        original: HashSet<u32>,
-        owners: BTreeSet<u32>,
+        original: HashSet<u64>,
+        owners: BTreeSet<u64>,
         out: &'p mut dyn Write,
         removed: usize,
     }
     impl Fold<'_, '_> {
-        fn unthunk(&mut self, g: u32) {
+        fn unthunk(&mut self, g: u64) {
             if self.p.thunked(g).is_some() {
                 self.p.set_thunk(g, None);
                 self.owners.insert(g);
             }
         }
 
-        fn clear_override(&mut self, a: u32) {
+        fn clear_override(&mut self, a: u64) {
             if self.p.call_return(a) {
                 self.p.set_override(a, false);
             }
         }
 
         // Remove the invented function at `entry` if only jumps reach it.
-        fn fold(&mut self, entry: u32) -> Res<()> {
+        fn fold(&mut self, entry: u64) -> Res<()> {
             if !self.p.an.funcs.contains(&entry) || self.original.contains(&entry) {
                 return Ok(());
             }
@@ -408,7 +408,7 @@ pub fn fold_slot_fragments(p: &mut Project, original: &str, rewrites: &str, out:
         }
 
         // Follow jumps and fall-through from a fragment, folding invented functions on the way.
-        fn walk(&mut self, start: u32, owner: u32) -> Res<BTreeSet<u32>> {
+        fn walk(&mut self, start: u64, owner: u64) -> Res<BTreeSet<u64>> {
             let mut body = BTreeSet::new();
             let mut visited = HashSet::new();
             let mut work = VecDeque::from([start]);
@@ -448,8 +448,8 @@ pub fn fold_slot_fragments(p: &mut Project, original: &str, rewrites: &str, out:
         }
 
         // `jmp [reg*4 + table]` guarded by `cmp reg, N` within three instructions: N+1 .text entries.
-        fn switch_targets(&mut self, at: u32) -> Res<Vec<u32>> {
-            let bytes = |a: u32| self.p.img.block_of(a).map(|s| &s.data[(a - s.addr) as usize..]);
+        fn switch_targets(&mut self, at: u64) -> Res<Vec<u64>> {
+            let bytes = |a: u64| self.p.img.block_of(a).map(|s| &s.data[(a - s.addr) as usize..]);
             if self.p.an.insns[&at].flow != Flow::JumpInd {
                 return Ok(Vec::new()); // not a JMP
             }
@@ -458,10 +458,12 @@ pub fn fold_slot_fragments(p: &mut Project, original: &str, rewrites: &str, out:
             let code = &code[code.iter().take_while(|b| matches!(b, 0x26 | 0x2e | 0x36 | 0x3e)).count()..];
             let (sib, table) = match *code {
                 [0xff, 0x24, sib, d0, d1, d2, d3, ..] if sib >> 6 == 2 && sib & 7 == 5 => {
-                    (sib, u32::from_le_bytes([d0, d1, d2, d3]))
+                    (sib, u64::from(u32::from_le_bytes([d0, d1, d2, d3])))
                 }
                 // base + index*4 + table: Java takes the last register of the operand, the index
-                [0xff, 0xa4, sib, d0, d1, d2, d3, ..] if sib >> 6 == 2 => (sib, u32::from_le_bytes([d0, d1, d2, d3])),
+                [0xff, 0xa4, sib, d0, d1, d2, d3, ..] if sib >> 6 == 2 => {
+                    (sib, u64::from(u32::from_le_bytes([d0, d1, d2, d3])))
+                }
                 // an 8-bit table displacement: what Java's scalar of it is was not checked
                 [0xff, 0x64, sib, ..] if sib >> 6 == 2 => {
                     return Err(format!("not ported: the switch at 0x{at:08x} has an 8-bit displacement"));
@@ -483,8 +485,8 @@ pub fn fold_slot_fragments(p: &mut Project, original: &str, rewrites: &str, out:
                 bound = text_at(self.p, prev).and_then(|(m, body, _)| {
                     let (op0, op1) = body.split_once(',')?;
                     let n = match (op1.strip_prefix('-'), op1.strip_prefix("0x")) {
-                        (Some(neg), _) => neg.strip_prefix("0x").map(|_| u32::MAX),
-                        (_, Some(hex)) => u32::from_str_radix(hex, 16).ok(),
+                        (Some(neg), _) => neg.strip_prefix("0x").map(|_| u64::MAX),
+                        (_, Some(hex)) => u32::from_str_radix(hex, 16).map(u64::from).ok(),
                         _ => op1.parse().ok(),
                     };
                     n.filter(|_| m == "CMP" && op0 == reg)
@@ -519,11 +521,11 @@ pub fn fold_slot_fragments(p: &mut Project, original: &str, rewrites: &str, out:
     // Bodies truncated at one site hide later sites from their owner; repeat until stable.
     for round in 1..=8 {
         s.owners.clear();
-        let mut flow: HashMap<u32, BTreeSet<u32>> = HashMap::new();
+        let mut flow: HashMap<u64, BTreeSet<u64>> = HashMap::new();
         let mut changed = 0;
         // Java's bodies stay as they are until setBody, so its "before" is the body at the start
         // of the round; here a disassembly re-flows the bodies that flow into it
-        let sizes: HashMap<u32, u64> = s.p.an.funcs.iter().map(|&f| (f, s.p.body_bytes(f))).collect();
+        let sizes: HashMap<u64, u64> = s.p.an.funcs.iter().map(|&f| (f, s.p.body_bytes(f))).collect();
         for &(site, exit) in &sites {
             s.clear_override(site);
             let Some(owner) = s.p.function_containing(site) else { continue };
@@ -563,7 +565,7 @@ pub fn fold_slot_fragments(p: &mut Project, original: &str, rewrites: &str, out:
             // Explicit body: fixupFunctionBody re-thunks an owner that is a lone jump.
             match flow.get(&a) {
                 Some(reached) => {
-                    let mut body: BTreeSet<u32> = s.p.an.bodies[&a].iter().copied().collect();
+                    let mut body: BTreeSet<u64> = s.p.an.bodies[&a].iter().copied().collect();
                     body.extend(reached);
                     if let Err(e) = s.p.set_body(a, &body) {
                         writeln!(s.out, "0x{a:08x},refit failed {e}").map_err(io)?;

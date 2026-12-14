@@ -32,20 +32,20 @@ impl Image {
                     exec: s.exec,
                     readonly: !writable.contains(&key),
                     zero_tail: if nobits.contains(&key) { s.size } else { 0 },
-                    addr: s.addr,
+                    addr: s.addr.into(),
                     data: prx.mem[at..at + s.size as usize].to_vec(),
                 }
             })
             .collect();
         let lang = crate::lang::for_prx().ok_or("no language of the processor registry takes a PSP PRX")?;
-        let mut img = Image { sections, entry: Some(prx.entry), lang, format: Format::Prx, ..Image::default() };
+        let mut img = Image { sections, entry: Some(prx.entry.into()), lang, format: Format::Prx, ..Image::default() };
         match &prx.module {
             Ok(m) => {
                 for s in m.exports.iter().filter(|s| !s.var) {
-                    img.exports.push((s.addr, s.name.clone()));
+                    img.exports.push((s.addr.into(), s.name.clone()));
                 }
                 for s in m.imports.iter().filter(|s| !s.var) {
-                    img.imports.insert(s.addr, (s.library.clone(), s.name.clone()));
+                    img.imports.insert(s.addr.into(), (s.library.clone(), s.name.clone()));
                 }
                 img.psp_notes = m.notes.clone();
             }

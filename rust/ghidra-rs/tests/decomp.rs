@@ -22,7 +22,7 @@ fn print_raw_at_heritage() {
 }
 
 fn img_40a110() -> Image {
-    let section = |addr: u32, data: Vec<u8>| Section {
+    let section = |addr: u64, data: Vec<u8>| Section {
         name: ".text".into(),
         exec: true,
         readonly: true,
@@ -93,7 +93,7 @@ fn raw_at(img: Image, entry: u64, stop: &str) -> String {
 /// INDIRECT creations at the call, and the return-value inputs of the RETURN.
 #[test]
 fn print_raw_at_paramdouble_with_a_loop() {
-    let section = |addr: u32, data: Vec<u8>| Section {
+    let section = |addr: u64, data: Vec<u8>| Section {
         name: ".text".into(),
         exec: true,
         readonly: true,

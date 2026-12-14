@@ -17,15 +17,15 @@ impl Analysis {
         sl: &Sleigh,
         p: &mut crate::sleigh::Parse,
         owner: &[u8],
-        dests: &BTreeSet<u32>,
-        ends: &HashSet<u32>,
-        table: u32,
+        dests: &BTreeSet<u64>,
+        ends: &HashSet<u64>,
+        table: u64,
     ) -> u32 {
         let named = img.section(".text").is_some() || img.section(".nep").is_some();
         let mut count = 0;
         loop {
-            let slot = table + 4 * count;
-            let Some(v) = img.read_u32(slot).filter(|&v| v != 0) else { break };
+            let slot = table + 4 * u64::from(count);
+            let Some(v) = img.read_u32(slot).map(u64::from).filter(|&v| v != 0) else { break };
             let Some(block) = img.block_of(v) else { break };
             if named && block.name != ".text" && block.name != ".nep" {
                 break;
@@ -59,7 +59,8 @@ impl Analysis {
             dests.extend(self.tables.get(&a).into_iter().flatten());
             let bytes = img.block_of(a).and_then(|s| s.data.get((a - s.addr) as usize..)?.get(..i.len as usize));
             for &t in &i.refs {
-                let operand = bytes.is_some_and(|b| b.windows(4).any(|w| w == t.to_le_bytes()));
+                let operand =
+                    bytes.is_some_and(|b| u32::try_from(t).is_ok_and(|t| b.windows(4).any(|w| w == t.to_le_bytes())));
                 if operand || !i.rw.contains(&t) {
                     ends.insert(t);
                 }
@@ -67,9 +68,9 @@ impl Analysis {
         }
         for &table in crate::scripts::vftables(img).keys() {
             let count = self.vf_table_count(img, sl, p, owner, &dests, &ends, table);
-            for slot in (0..count).map(|i| table + 4 * i) {
+            for slot in (0..count).map(|i| table + 4 * u64::from(i)) {
                 if let Some(v) = img.read_u32(slot) {
-                    self.vf_slots.insert(slot, v);
+                    self.vf_slots.insert(slot, v.into());
                 }
             }
         }

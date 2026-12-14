@@ -15,7 +15,7 @@ impl Analysis {
     /// bodies go by.
     // ponytail: the non-returning functions are this analysis's rule on the bodies (Java's
     // analyzer runs at 302 with its own rule)
-    pub(super) fn callee_purge(&mut self, img: &Image, set: &BTreeSet<u32>, body_noreturn: &HashSet<u32>) {
+    pub(super) fn callee_purge(&mut self, img: &Image, set: &BTreeSet<u64>, body_noreturn: &HashSet<u64>) {
         let known = std::mem::replace(&mut self.noreturn, body_noreturn.clone());
         for &f in set.iter().filter(|f| self.bodies.contains_key(f)) {
             let at = self.thunked_end(f);
@@ -36,7 +36,7 @@ impl Analysis {
     /// findPurgeInstruction: the first RET or RETF of `body` by address, among its first 2048
     /// instructions, with its operand; else the last CALL_RETURN flow (CALL_TERMINATOR or
     /// COMPUTED_CALL_TERMINATOR), without a value.
-    fn purge_insn(&self, img: &Image, body: &[u32]) -> Option<(u32, Option<u32>)> {
+    fn purge_insn(&self, img: &Image, body: &[u64]) -> Option<(u64, Option<u32>)> {
         let mut backup = None;
         for &a in body.iter().take(2048) {
             let i = &self.insns[&a];
@@ -60,7 +60,7 @@ impl Analysis {
 
     /// getPurgeValue of a CALL_RETURN flow: the purge of the function at its target, unless
     /// that function does not return.
-    fn call_purge(&self, a: u32) -> Option<u32> {
+    fn call_purge(&self, a: u64) -> Option<u32> {
         let t = self.insns[&a].target.filter(|t| self.bodies.contains_key(t) && !self.noreturn.contains(t))?;
         self.callee_purges.get(&self.thunked_end(t)).copied()
     }
@@ -93,11 +93,11 @@ impl Analysis {
     /// The bytes the RETs of `f` pop (`RET n`), where they agree.
     /// Replace the purges a call's stack effect goes by (function entry or import slot ->
     /// bytes popped besides the return address); returns the ones replaced.
-    pub fn swap_call_purges(&mut self, purges: HashMap<u32, u32>) -> HashMap<u32, u32> {
+    pub fn swap_call_purges(&mut self, purges: HashMap<u64, u32>) -> HashMap<u64, u32> {
         std::mem::replace(&mut self.purge, purges)
     }
 
-    pub fn purge(&self, f: u32) -> Option<u32> {
+    pub fn purge(&self, f: u64) -> Option<u32> {
         self.purge.get(&f).copied()
     }
 }

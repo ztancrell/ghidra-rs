@@ -121,7 +121,9 @@ output.
 
 ## The image below 4 GiB
 
-`Image` keeps 32-bit addresses until wave 1 item 2 widens them. `hello-arm64` is linked at
+Superseded (2026-12-14): "`Image` keeps 32-bit addresses until wave 1 item 2 widens them". It keeps
+64-bit ones now; `from_macho` moves the image down still, because lifting that moves every
+measured address: a follow-up. `hello-arm64` is linked at
 0x100000000, as every arm64 and every clang x86-64 executable is. `Image::from_macho` moves
 such an image down as Java's `Program.setImageBase` moves one: every block, symbol and entry
 by the same amount, no byte changed. The new base is 0x10000000 (`macho::REBASED`); the

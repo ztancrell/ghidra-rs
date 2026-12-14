@@ -36,7 +36,7 @@ fn run(elf: &str, out: &str) -> Result<(), String> {
         let state = if init { "init" } else { "uninit" };
         let _ = writeln!(s, "B {:08x} {:x} r{w}{x} {state} {}", b.addr, b.data.len(), b.name);
         for (i, row) in b.data.chunks(32).enumerate().filter(|_| init) {
-            let _ = write!(s, "D {:08x} ", b.addr + 32 * i as u32);
+            let _ = write!(s, "D {:08x} ", b.addr + 32 * i as u64);
             for v in row {
                 let _ = write!(s, "{v:02x}");
             }

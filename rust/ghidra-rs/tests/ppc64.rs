@@ -84,7 +84,7 @@ fn dynamic(o: Order) -> Vec<u8> {
 }
 
 /// The 8-byte words of the image at these addresses.
-fn words<const N: usize>(img: &Image, at: [u32; N]) -> [u64; N] {
+fn words<const N: usize>(img: &Image, at: [u64; N]) -> [u64; N] {
     at.map(|a| {
         let s = img.block_of(a).unwrap();
         let b = s.data[(a - s.addr) as usize..][..8].try_into().unwrap();

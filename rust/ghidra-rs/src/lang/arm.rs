@@ -56,7 +56,7 @@ impl ElfMachine for ArmElf {
     }
 
     fn relocate(&self, cx: &mut RelocCx, r: &Reloc) -> Result<bool, String> {
-        let old = cx.img.read_u32(r.at).unwrap_or(0);
+        let old = cx.img.read_u32(r.at.into()).unwrap_or(0);
         let slot = r.kind == elf::R_ARM_JUMP_SLOT;
         let addend = if slot { 0 } else { old };
         Ok(match r.kind {
@@ -80,7 +80,7 @@ impl ElfMachine for ArmElf {
     ) -> Result<Option<u64>, String> {
         let mapping = |c: &str| s.name == c || s.name.starts_with(&format!("{c}."));
         if mapping("$t") || mapping("$a") {
-            img.context_marks.push((moved(s.value)?, "TMode", mapping("$t").into()));
+            img.context_marks.push((moved(s.value)?.into(), "TMode", mapping("$t").into()));
         }
         if ["$t", "$a", "$d", "$b"].iter().any(|c| mapping(c)) {
             return Ok(None);
@@ -88,7 +88,7 @@ impl ElfMachine for ArmElf {
         let thumb = s.kind == elf::STT_FUNC && s.value & 1 != 0;
         let value = s.value & !u64::from(thumb);
         if thumb {
-            img.context_marks.push((moved(value)?, "TMode", 1));
+            img.context_marks.push((moved(value)?.into(), "TMode", 1));
         }
         Ok(Some(value))
     }
@@ -98,7 +98,7 @@ impl ElfMachine for ArmElf {
     fn creating_function(&self, img: &mut Image, v: u32) -> u32 {
         let a = v & !1;
         if v & 1 != 0 || a % 4 == 2 {
-            img.context_marks.push((a, "TMode", 1));
+            img.context_marks.push((a.into(), "TMode", 1));
         }
         a
     }
@@ -112,15 +112,15 @@ impl ElfMachine for ArmElf {
     fn process_got_plt(&self, cx: &mut RelocCx) -> Result<(), String> {
         let img = &mut *cx.img;
         let in_image = |img: &Image, v: u32| {
-            img.sections.iter().any(|s| v >= s.addr && ((v - s.addr) as usize) < s.data.len())
-                || img.external_block.is_some_and(|(lo, hi)| (lo..=hi).contains(&v))
+            img.sections.iter().any(|s| u64::from(v) >= s.addr && ((u64::from(v) - s.addr) as usize) < s.data.len())
+                || img.external_block.is_some_and(|(lo, hi)| (lo..=hi).contains(&u64::from(v)))
         };
         let mut pointers = Vec::new();
         for s in img.sections.iter().filter(|s| s.name.starts_with(".got") && s.zero_tail == 0) {
             for (i, w) in s.data.as_chunks::<4>().0.iter().enumerate() {
                 let v = u32::from_le_bytes(*w);
                 if in_image(img, v) {
-                    pointers.push((s.addr + 4 * i as u32, v));
+                    pointers.push((s.addr + 4 * i as u64, v.into()));
                 }
             }
         }
@@ -133,14 +133,15 @@ impl ElfMachine for ArmElf {
 /// ldr pc, [ip, #c]!`, the three instructions of the thunk pattern of ARM_LE_patterns.xml.
 // lean: read from the three words; Java's CreateThunkFunctionCmd follows the stub's p-code.
 // Upgrade: the fold's value of `ip` at the `ldr pc`
-fn plt_slot(img: &Image, f: u32) -> Option<u32> {
-    let (add_pc, add_ip, ldr) = (img.read_u32(f)?, img.read_u32(f + 4)?, img.read_u32(f + 8)?);
+fn plt_slot(img: &Image, f: u64) -> Option<u64> {
+    let f = u32::try_from(f).ok()?;
+    let (add_pc, add_ip, ldr) = (img.read_u32(f.into())?, img.read_u32((f + 4).into())?, img.read_u32((f + 8).into())?);
     if add_pc & 0xffff_f000 != 0xe28f_c000 || add_ip & 0xffff_f000 != 0xe28c_c000 || ldr & 0xffff_f000 != 0xe5bc_f000 {
         return None;
     }
     // a modified immediate: 8 bits rotated right by twice the 4 bits above them
     let imm = |w: u32| (w & 0xff).rotate_right(2 * (w >> 8 & 0xf));
-    Some(f.wrapping_add(8).wrapping_add(imm(add_pc)).wrapping_add(imm(add_ip)).wrapping_add(ldr & 0xfff))
+    Some(f.wrapping_add(8).wrapping_add(imm(add_pc)).wrapping_add(imm(add_ip)).wrapping_add(ldr & 0xfff).into())
 }
 
 #[cfg(test)]

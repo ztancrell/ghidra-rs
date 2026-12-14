@@ -136,13 +136,16 @@ pub struct RelocCx<'a> {
 
 impl RelocCx<'_> {
     fn slot(&self, at: u32) -> Option<usize> {
-        self.img.sections.iter().position(|s| at >= s.addr && (at - s.addr) as usize + self.word <= s.data.len())
+        self.img
+            .sections
+            .iter()
+            .position(|s| u64::from(at) >= s.addr && (u64::from(at) - s.addr) as usize + self.word <= s.data.len())
     }
 
     /// The word at `at`, of the file's class and byte order; None where no section holds it whole.
     pub fn word(&self, at: u32) -> Option<u64> {
         let sec = &self.img.sections[self.slot(at)?];
-        let (o, mut b) = ((at - sec.addr) as usize, [0u8; 8]);
+        let (o, mut b) = ((u64::from(at) - sec.addr) as usize, [0u8; 8]);
         Some(if self.img.lang.big_endian {
             b[8 - self.word..].copy_from_slice(&sec.data[o..o + self.word]);
             u64::from_be_bytes(b)
@@ -157,7 +160,7 @@ impl RelocCx<'_> {
         let Some(i) = self.slot(at) else { return false };
         let (w, big) = (self.word, self.img.lang.big_endian);
         let sec = &mut self.img.sections[i];
-        let o = (at - sec.addr) as usize;
+        let o = (u64::from(at) - sec.addr) as usize;
         match big {
             true => sec.data[o..o + w].copy_from_slice(&v.to_be_bytes()[8 - w..]),
             false => sec.data[o..o + w].copy_from_slice(&v.to_le_bytes()[..w]),
@@ -189,7 +192,7 @@ impl RelocCx<'_> {
     /// image, of an undefined one its entry in the EXTERNAL block. None where it has neither
     /// (ElfRelocationContext.getSymbolValue gives 0 there).
     pub fn symbol_address(&self, r: &Reloc) -> Option<u64> {
-        let external = || self.ext_of.get(&r.key).map(|x| u64::from(self.img.externals[*x].addr));
+        let external = || self.ext_of.get(&r.key).map(|x| self.img.externals[*x].addr);
         self.defined.get(&r.key).map(|d| d.addr).or_else(external)
     }
 
@@ -215,13 +218,13 @@ impl RelocCx<'_> {
             return Ok(self.put(r.at, d.addr.wrapping_add(addend) | low));
         }
         let Some(name) = self.undefined.get(&r.key).filter(|n| !n.is_empty()) else { return Ok(false) };
-        let entry = self.ext_of.get(&r.key).map(|x| u64::from(self.img.externals[*x].addr));
+        let entry = self.ext_of.get(&r.key).map(|x| self.img.externals[*x].addr);
         let v = entry.map(|a| fit(a.wrapping_add(addend), self.word as u64));
         if import {
-            self.img.imports.insert(r.at, ("<EXTERNAL>".to_string(), name.clone()));
+            self.img.imports.insert(r.at.into(), ("<EXTERNAL>".to_string(), name.clone()));
             if let Some(v) = v {
                 let v32 = u32::try_from(v).map_err(|_| format!("GOT slot {:#x}: {v:#x} is past 32 bits", r.at))?;
-                self.img.got_external.insert(r.at, v32);
+                self.img.got_external.insert(r.at.into(), v32.into());
             }
         }
         Ok(v.is_some_and(|v| self.put(r.at, v)))
@@ -298,8 +301,7 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
         (true, _) => 0x1_0000,
     };
     let moved = |a: u64| moved_by(adj, a);
-    let mut img =
-        Image { lang, format: Format::Elf, elf_adjust: adj as u32, elf_flags: hdr.e_flags(e), ..Image::default() };
+    let mut img = Image { lang, format: Format::Elf, elf_adjust: adj, elf_flags: hdr.e_flags(e), ..Image::default() };
     let sections = hdr.sections(e, bytes).map_err(|e| e.to_string())?;
     for s in sections.iter() {
         let (flags, size) = (u(s.sh_flags(e)), u(s.sh_size(e)));
@@ -311,7 +313,7 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
             continue;
         }
         let nobits = s.sh_type(e) == elf::SHT_NOBITS;
-        // the whole section must lie below 4 GiB (`Analysis` keeps u32 addresses), checked
+        // the whole section must lie below 4 GiB (the loader and its handlers keep 32-bit addresses: `moved_by`), checked
         // before a `.bss` is allocated
         let addr = moved(u(s.sh_addr(e)))?;
         if u64::from(addr) + size > 1 << 32 {
@@ -323,12 +325,12 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
             exec: flags & u64::from(elf::SHF_EXECINSTR) != 0,
             readonly: flags & u64::from(elf::SHF_WRITE) == 0 || name.starts_with(".got"),
             zero_tail: if nobits { size as u32 } else { 0 },
-            addr,
+            addr: addr.into(),
             data,
             name,
         });
     }
-    let exec_at = |img: &Image, a: u32| img.block_of(a).is_some_and(|s| s.exec);
+    let exec_at = |img: &Image, a: u32| img.block_of(a.into()).is_some_and(|s| s.exec);
     // the symbol tables, .symtab first as the section order has it
     let mut undefined = HashMap::new(); // (table, index) -> name, for the relocations
     let mut defined = HashMap::new(); // (table, index) -> the symbol, for the relocations
@@ -338,7 +340,7 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
     // ElfProgramBuilder.java:1511-1540): allocateLinkageBlock (1401-1498) with alignment
     // 0x1000 (ElfLoadAdapter.getLinkageBlockAlignment) takes the last free range of at least
     // 0x20000 bytes (getPreferredExternalBlockSize), the one past the highest block
-    let ext_base = img.sections.iter().map(|s| u64::from(s.addr) + s.data.len() as u64).max().unwrap_or(0);
+    let ext_base = img.sections.iter().map(|s| s.addr + s.data.len() as u64).max().unwrap_or(0);
     let mut next_ext = ext_base.next_multiple_of(0x1000);
     let mut ext_of = HashMap::new(); // (table, index) -> EXTERNAL entry, for the relocations
     let mut ext_by_name: HashMap<String, usize> = HashMap::new();
@@ -389,7 +391,7 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
                         ext_by_name.insert(name.clone(), img.externals.len());
                         ext_of.insert((ti, i), img.externals.len());
                         img.externals.push(External {
-                            addr,
+                            addr: addr.into(),
                             name: name.clone(),
                             func: s.st_type() == elf::STT_FUNC,
                             versions: Vec::new(),
@@ -405,8 +407,8 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
                 defined.insert((ti, i), Defined { addr: fit(at.wrapping_add(adj), word), value, kind: s.st_type() });
                 if !name.is_empty() && !matches!(s.st_type(), elf::STT_SECTION | elf::STT_FILE) {
                     if let Ok(a) = moved(at) {
-                        img.elf_named.insert(a);
-                        img.elf_symbols.push((a, name.clone()));
+                        img.elf_named.insert(a.into());
+                        img.elf_symbols.push((a.into(), name.clone()));
                     }
                 }
             }
@@ -416,15 +418,15 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
             }
             let a = moved(at)?;
             if made.insert(a) {
-                img.elf_funcs.push((a, name.clone()));
+                img.elf_funcs.push((a.into(), name.clone()));
             }
             if matches!(s.st_bind(), elf::STB_GLOBAL | elf::STB_WEAK) {
-                img.exports.push((a, name));
+                img.exports.push((a.into(), name));
             }
         }
     }
     if let (Some(first), Some(last)) = (img.externals.first(), u32::try_from(next_ext.wrapping_sub(1)).ok()) {
-        img.external_block = Some((first.addr, last));
+        img.external_block = Some((first.addr, last.into()));
     }
     // the dynamic table (the first one), for the relocations and the entry points
     let dynamic: Vec<(u64, u64)> = match sections.iter().find(|s| s.sh_type(e) == elf::SHT_DYNAMIC) {
@@ -544,11 +546,11 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
     let entry = u(hdr.e_entry(e));
     if entry != 0 {
         let a = machine.creating_function(&mut img, moved(entry)?);
-        img.entry = Some(a);
+        img.entry = Some(a.into());
         if matches!(kind, elf::ET_EXEC | elf::ET_DYN) {
             entries.push((a, "entry".to_string()));
             if matches!(hdr.e_ident().os_abi, elf::ELFOSABI_NONE | elf::ELFOSABI_LINUX) {
-                img.elf_process_entry = Some(a);
+                img.elf_process_entry = Some(a.into());
             }
         }
     }
@@ -565,7 +567,7 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
     ] {
         let (Some(at), Some(size)) = (dyn_val(at), dyn_val(size)) else { continue };
         for i in 0..size / word {
-            match img.read_ptr(moved(at.wrapping_add(word * i))?) {
+            match img.read_ptr(moved(at.wrapping_add(word * i))?.into()).and_then(|f| u32::try_from(f).ok()) {
                 Some(0) => {}
                 // relocated above where the array has RELATIVE relocations
                 Some(f) => entries.push((machine.creating_function(&mut img, f), format!("{base}{i}"))),
@@ -578,10 +580,10 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
             continue;
         }
         if made.insert(a) {
-            img.elf_funcs.push((a, name.clone()));
+            img.elf_funcs.push((a.into(), name.clone()));
         }
-        if img.exports.iter().all(|x| x.0 != a) {
-            img.exports.push((a, name));
+        if img.exports.iter().all(|x| x.0 != a.into()) {
+            img.exports.push((a.into(), name));
         }
     }
     Ok(img)

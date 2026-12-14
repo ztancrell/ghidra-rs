@@ -239,10 +239,10 @@ fn flaglike(b: &str) -> bool {
 }
 
 /// The source of an export's external reference, which Ghidra prints as "Entry Point".
-const ENTRY_POINT: u32 = 0;
+const ENTRY_POINT: u64 = 0;
 
 // A reference's source address as Ghidra prints it.
-fn site(a: u32) -> String {
+fn site(a: u64) -> String {
     if a == ENTRY_POINT {
         "Entry Point".into()
     } else {
@@ -250,7 +250,7 @@ fn site(a: u32) -> String {
     }
 }
 
-fn hex(a: u32) -> String {
+fn hex(a: u64) -> String {
     format!("{a:08x}")
 }
 
@@ -413,8 +413,8 @@ struct Fl {
     conditional: bool,
     terminal: bool,
     fallthrough: bool, // FlowType.isFallthrough(): plain FALL_THROUGH
-    flows: Vec<u32>,
-    fall: Option<u32>,
+    flows: Vec<u64>,
+    fall: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -479,25 +479,25 @@ pub struct Checker<'a> {
     sl: &'a Sleigh,
     regs: Regs,
     parse: Parse,
-    info: FxMap<u32, Arc<Info>>,
-    func_of: FxMap<u32, u32>,
-    refs_to: FxMap<u32, Vec<(u32, RefKind)>>,
+    info: FxMap<u64, Arc<Info>>,
+    func_of: FxMap<u64, u64>,
+    refs_to: FxMap<u64, Vec<(u64, RefKind)>>,
     pub data_pointers: bool, // every aligned data word equal to an entry is a reference
-    relocated: HashSet<u32>,
-    contracts: HashMap<u32, Vec<String>>,
+    relocated: HashSet<u64>,
+    contracts: HashMap<u64, Vec<String>>,
     output_check: bool,
     output_walk: bool,
     input_walk: bool,
-    callee_memo: FxMap<(bool, bool, u32, Live), Outcome>,
-    never_returned_memo: FxMap<u32, Live>,
-    pushes_float_memo: FxMap<u32, bool>,
+    callee_memo: FxMap<(bool, bool, u64, Live), Outcome>,
+    never_returned_memo: FxMap<u64, Live>,
+    pushes_float_memo: FxMap<u64, bool>,
     input_hits: Vec<(String, [String; 3])>,
-    input_memo: FxMap<(u32, Live), Outcome>,
+    input_memo: FxMap<(u64, Live), Outcome>,
 }
 
 impl<'a> Checker<'a> {
     /// `relocated`: function bodies the wrapper relocated (securom_functions.csv targets).
-    pub fn new(img: &'a Image, an: &'a Analysis, sl: &'a Sleigh, relocated: HashSet<u32>) -> Checker<'a> {
+    pub fn new(img: &'a Image, an: &'a Analysis, sl: &'a Sleigh, relocated: HashSet<u64>) -> Checker<'a> {
         let mut func_of = FxMap::default();
         for (&f, body) in &an.bodies {
             for &a in body {
@@ -536,9 +536,9 @@ impl<'a> Checker<'a> {
     /// immediates (DATA) and aligned pointers in data sections (DATA). Sorted by source.
     fn index_refs(&mut self) {
         let an = self.an;
-        let wanted = |t: u32| an.funcs.contains(&t) || self.contracts.contains_key(&t);
-        let mut refs: FxMap<u32, Vec<(u32, RefKind)>> = FxMap::default();
-        let mut add = |t: u32, from: u32, k: RefKind| {
+        let wanted = |t: u64| an.funcs.contains(&t) || self.contracts.contains_key(&t);
+        let mut refs: FxMap<u64, Vec<(u64, RefKind)>> = FxMap::default();
+        let mut add = |t: u64, from: u64, k: RefKind| {
             if wanted(t) {
                 let v = refs.entry(t).or_default();
                 if !v.iter().any(|&(f, _)| f == from) {
@@ -558,7 +558,7 @@ impl<'a> Checker<'a> {
                 add(t, a, RefKind::ComputedJump);
             }
             if let Some(s) = i.slot.filter(|s| !self.img.imports.contains_key(s)) {
-                if let Some(t) = self.img.read_u32(s) {
+                if let Some(t) = self.img.read_u32(s).map(u64::from) {
                     add(t, a, if i.flow == Flow::CallInd { RefKind::ComputedCall } else { RefKind::ComputedJump });
                 }
             }
@@ -583,17 +583,17 @@ impl<'a> Checker<'a> {
         // Pointers in data. By default the ones Ghidra defines: words an instruction references,
         // and runs of 4+ aligned words that are all addresses in the image (Create Address
         // Tables). With `data_pointers`, every aligned word equal to an entry.
-        let referenced: FxSet<u32> = an.insns.values().flat_map(|i| i.refs.iter().copied()).collect();
+        let referenced: FxSet<u64> = an.insns.values().flat_map(|i| i.refs.iter().copied()).collect();
         let (ed, en) = self.img.export_dir;
         for s in self.img.sections.iter().filter(|s| !s.exec && s.name != "Headers") {
             for (o, c) in s.data.as_chunks::<4>().0.iter().enumerate() {
-                let at = s.addr + 4 * o as u32;
+                let at = s.addr + 4 * o as u64;
                 if (self.data_pointers || referenced.contains(&at))
                     && !an.table_slots.contains_key(&at)
                     && !an.vf_slots.contains_key(&at)
                     && !(at >= ed && at - ed < en)
                 {
-                    add(u32::from_le_bytes(*c), at, RefKind::Data);
+                    add(u32::from_le_bytes(*c).into(), at, RefKind::Data);
                 }
             }
         }
@@ -604,7 +604,7 @@ impl<'a> Checker<'a> {
                 add(v, at, RefKind::Data);
             }
         }
-        let is_code = |v: u32| self.img.block_of(v).is_some_and(|s| s.exec);
+        let is_code = |v: u64| self.img.block_of(v).is_some_and(|s| s.exec);
         // Code references first (made while disassembling), then pointers in data.
         for v in refs.values_mut() {
             v.sort_by_key(|r| (!is_code(r.0), r.0));
@@ -612,18 +612,18 @@ impl<'a> Checker<'a> {
         self.refs_to = refs;
     }
 
-    fn refs(&self, t: u32) -> Vec<(u32, RefKind)> {
+    fn refs(&self, t: u64) -> Vec<(u64, RefKind)> {
         self.refs_to.get(&t).cloned().unwrap_or_default()
     }
 
-    fn ins(&mut self, a: u32) -> Option<Arc<Info>> {
+    fn ins(&mut self, a: u64) -> Option<Arc<Info>> {
         if let Some(i) = self.info.get(&a) {
             return Some(i.clone());
         }
         let ins = self.an.insns.get(&a)?;
         let sec = self.img.block_of(a)?;
         let bytes = &sec.data[(a - sec.addr) as usize..];
-        let d = self.sl.disasm(&mut self.parse, a as u64, bytes).ok()?;
+        let d = self.sl.disasm(&mut self.parse, a, bytes).ok()?;
         let ops = self.sl.pcode(&self.parse).unwrap_or_default();
         let (inputs, results) = reads_writes(&self.regs, &ops);
         let branch = matches!(ins.flow, Flow::Call | Flow::Jump | Flow::CondJump);
@@ -640,17 +640,18 @@ impl<'a> Checker<'a> {
         Some(info)
     }
 
-    fn flow(&self, a: u32) -> Fl {
+    fn flow(&self, a: u64) -> Fl {
         let an = self.an;
         let i = &an.insns[&a];
-        let mut f = Fl { fall: Some(a + i.len as u32), ..Fl::default() };
+        let mut f = Fl { fall: Some(a + i.len as u64), ..Fl::default() };
         // derived, or an override of the project store
         let call_return = an.call_return(a, i);
         // CALL/JMP [ptr] through an initialised pointer to code: Ghidra flows to its value
-        let via_ptr: Vec<u32> = i
+        let via_ptr: Vec<u64> = i
             .slot
             .filter(|s| !self.img.imports.contains_key(s))
             .and_then(|s| self.img.read_u32(s))
+            .map(u64::from)
             .filter(|&t| self.img.block_of(t).is_some_and(|s| s.exec))
             .or(i.computed)
             .into_iter()
@@ -692,11 +693,11 @@ impl<'a> Checker<'a> {
         f
     }
 
-    fn next(&self, a: u32) -> Option<u32> {
+    fn next(&self, a: u64) -> Option<u64> {
         self.an.insns.range(a + 1..).next().map(|(&n, _)| n)
     }
 
-    fn prev(&self, a: u32) -> Option<u32> {
+    fn prev(&self, a: u64) -> Option<u64> {
         self.an.insns.range(..a).next_back().map(|(&n, _)| n)
     }
 
@@ -738,7 +739,7 @@ impl<'a> Checker<'a> {
 
     // Base registers the original writes anywhere in its body. Any flag write clobbers all
     // flags; any x87 condition write all four.
-    fn written_by_original(&mut self, entry: u32) -> HashSet<String> {
+    fn written_by_original(&mut self, entry: u64) -> HashSet<String> {
         let mut out = HashSet::new();
         for a in self.body_of(entry) {
             let Some(i) = self.ins(a) else { continue };
@@ -756,7 +757,7 @@ impl<'a> Checker<'a> {
         out
     }
 
-    fn body_of(&mut self, entry: u32) -> Vec<u32> {
+    fn body_of(&mut self, entry: u64) -> Vec<u64> {
         if self.an.funcs.contains(&entry) {
             if let Some(b) = self.an.bodies.get(&entry) {
                 return b.clone();
@@ -859,7 +860,7 @@ impl<'a> Checker<'a> {
 
     // Calls never see a watched x87 value. Removes the keys from `live` and returns them as
     // they stand after the call.
-    fn x87_across_call(&mut self, target: Option<u32>, computed: bool, live: &mut Live) -> Live {
+    fn x87_across_call(&mut self, target: Option<u64>, computed: bool, live: &mut Live) -> Live {
         let mut out = Live::new();
         let keys: Vec<Key> = live.iter().filter(|k| base(k) == "X87").cloned().collect();
         for k in keys {
@@ -947,7 +948,7 @@ impl<'a> Checker<'a> {
 
     // MSVC's PUSH reg stack-reserve idiom: the pushed value is overwritten at [ESP] before
     // anything reads [ESP] or moves ESP.
-    fn reserve_slot(&mut self, push: u32) -> bool {
+    fn reserve_slot(&mut self, push: u64) -> bool {
         let mut i = self.next(push);
         for _ in 0..8 {
             let Some(a) = i else { return false };
@@ -970,14 +971,15 @@ impl<'a> Checker<'a> {
     }
 
     // Library of a call or jump through the import table, or None.
-    fn import_library(&mut self, a: u32) -> Option<String> {
+    fn import_library(&mut self, a: u64) -> Option<String> {
         if let Some(s) = self.an.insns[&a].slot {
             if let Some((lib, _)) = self.img.imports.get(&s) {
                 return Some(lib.clone());
             }
             // A pointer to an import thunk (`JMP [import slot]`): Ghidra's walk passes such a
             // call as that import (CALL [0xcddff0] at 0x9deb31 -> 0x9ee9fe -> free).
-            let thunk = self.img.read_u32(s).and_then(|t| self.an.insns.get(&t)).filter(|i| i.flow == Flow::JumpInd);
+            let thunk =
+                self.img.read_u32(s).and_then(|t| self.an.insns.get(&u64::from(t))).filter(|i| i.flow == Flow::JumpInd);
             return thunk.and_then(|i| i.slot).and_then(|s| self.img.imports.get(&s)).map(|(lib, _)| lib.clone());
         }
         // `CALL ESI` after `MOV ESI,dword ptr [slot]`, which Ghidra resolves by constant
@@ -986,12 +988,12 @@ impl<'a> Checker<'a> {
         // Outside every function (code reached through constants or address tables): the
         // straight line of instructions falling into the call.
         let r = self.ins(a)?.reg0?;
-        let before: Vec<u32> = match self.func_of.get(&a).and_then(|f| self.an.bodies.get(f)) {
+        let before: Vec<u64> = match self.func_of.get(&a).and_then(|f| self.an.bodies.get(f)) {
             Some(body) => body[..body.partition_point(|&b| b < a)].iter().rev().copied().collect(),
             None => std::iter::successors(Some(a), |&c| {
                 self.prev(c).filter(|p| {
                     let i = &self.an.insns[p];
-                    p + i.len as u32 == c && i.falls_through()
+                    p + i.len as u64 == c && i.falls_through()
                 })
             })
             .skip(1)
@@ -1008,23 +1010,23 @@ impl<'a> Checker<'a> {
         None
     }
 
-    fn standard_entry(&self, f: u32) -> bool {
+    fn standard_entry(&self, f: u64) -> bool {
         // Address taken (data reference) or called indirectly; a direct JMP does not count.
         self.refs(f).iter().any(|&(_, t)| t.is_data() || (t.is_call() && t.is_computed()))
     }
 
-    fn in_text(&self, a: u32) -> bool {
+    fn in_text(&self, a: u64) -> bool {
         self.img.block_of(a).is_some_and(|s| s.name == ".text")
     }
 
     // Walks from `start` while any watched value is live. Values still live at a return are
     // collected in at_return (flags excluded at depth 0).
-    fn walk(&mut self, start: Option<u32>, live0: &Live, depth: usize) -> Outcome {
+    fn walk(&mut self, start: Option<u64>, live0: &Live, depth: usize) -> Outcome {
         let mut o = ok();
         let Some(start) = start else { return o }; // call that does not return
-        let mut work: Vec<(u32, Live)> = vec![(start, live0.clone())];
+        let mut work: Vec<(u64, Live)> = vec![(start, live0.clone())];
         // (address, live set) pairs already walked, the set as its number in `ids`
-        let mut seen: FxSet<(u32, u32)> = FxSet::default();
+        let mut seen: FxSet<(u64, u32)> = FxSet::default();
         let mut ids: FxMap<Live, u32> = FxMap::default();
         let mut id = 0;
         let mut steps = 0;
@@ -1241,7 +1243,7 @@ impl<'a> Checker<'a> {
         o
     }
 
-    fn callee(&mut self, target: u32, live: &Live, depth: usize) -> Outcome {
+    fn callee(&mut self, target: u64, live: &Live, depth: usize) -> Outcome {
         if self.input_walk {
             // A callee pops what it pushes: the caller's push histories pass through it.
             let (held, rest): (Live, Live) = live.iter().cloned().partition(|k| k.starts_with('H'));
@@ -1280,7 +1282,7 @@ impl<'a> Checker<'a> {
 
     // Walks from a call's return address; a value still live when the caller returns is
     // followed into each of the caller's own call sites, up to MAX_UP levels.
-    fn walk_from_site(&mut self, ret: Option<u32>, live: &Live, up: usize) -> Outcome {
+    fn walk_from_site(&mut self, ret: Option<u64>, live: &Live, up: usize) -> Outcome {
         let Some(r) = ret else { return ok() };
         let o = self.walk(Some(r), live, 0);
         if o.status != "ok" || o.at_return.is_empty() {
@@ -1291,7 +1293,7 @@ impl<'a> Checker<'a> {
     }
 
     // `f`, reached at `at`, returns with `live` still unwritten.
-    fn live_at_return(&mut self, f: Option<u32>, at: u32, live: &Live, up: usize) -> Outcome {
+    fn live_at_return(&mut self, f: Option<u64>, at: u64, live: &Live, up: usize) -> Outcome {
         let mut at_return = live.clone();
         if let (true, Some(f)) = (self.output_walk, f) {
             for k in self.never_returned(f) {
@@ -1407,7 +1409,7 @@ impl<'a> Checker<'a> {
     // never counted. A byte the function's own body never writes is not counted either: on
     // every path it is the caller's own value or a callee's, returned unchanged, which a
     // caller may read back.
-    fn never_returned(&mut self, entry: u32) -> Live {
+    fn never_returned(&mut self, entry: u64) -> Live {
         if let Some(m) = self.never_returned_memo.get(&entry) {
             return m.clone();
         }
@@ -1434,7 +1436,7 @@ impl<'a> Checker<'a> {
     }
 
     // Does the function leave a value on the x87 stack at every return?
-    fn pushes_float(&mut self, entry: u32) -> bool {
+    fn pushes_float(&mut self, entry: u64) -> bool {
         if let Some(&m) = self.pushes_float_memo.get(&entry) {
             return m;
         }
@@ -1453,7 +1455,7 @@ impl<'a> Checker<'a> {
 
     // Is there sign the original returns the value? A plain load into the value that reaches
     // RET unread on every path is a return value. Returns the write, or None.
-    fn return_sign(&mut self, entry: u32, bytes: &Live) -> Option<String> {
+    fn return_sign(&mut self, entry: u64, bytes: &Live) -> Option<String> {
         let was = self.output_walk;
         self.output_walk = false;
         let mut found = None;
@@ -1480,7 +1482,7 @@ impl<'a> Checker<'a> {
         found
     }
 
-    fn leaves_value(&mut self, entry: u32, lost: &Live) -> Option<String> {
+    fn leaves_value(&mut self, entry: u64, lost: &Live) -> Option<String> {
         if lost.contains("X87#0") && self.pushes_float(entry) {
             return Some("pushes ST0 on every path".into());
         }
@@ -1495,7 +1497,7 @@ impl<'a> Checker<'a> {
 
     // SecuROM's mutated call: PUSH next; JMP callee, or PUSH next; PUSH callee; RET. Called at
     // the JMP or at the second PUSH.
-    fn mutated_return(&mut self, a: u32) -> Option<u32> {
+    fn mutated_return(&mut self, a: u64) -> Option<u64> {
         let i = self.ins(a)?;
         let jump = i.mnem == "JMP" && self.flow(a).flows.len() == 1;
         let push_ret = i.mnem == "PUSH"
@@ -1509,20 +1511,20 @@ impl<'a> Checker<'a> {
             return None;
         }
         let r = push.scalar0?;
-        let at = a as u64;
-        (at < r && r < at + 0x200).then_some(r as u32)
+        let at = a;
+        (at < r && r < at + 0x200).then_some(r)
     }
 
-    fn mutated_target(&mut self, a: u32) -> Option<u32> {
+    fn mutated_target(&mut self, a: u64) -> Option<u64> {
         let i = self.ins(a)?;
         if i.mnem == "JMP" {
             self.flow(a).flows.first().copied()
         } else {
-            i.scalar0.map(|v| v as u32)
+            i.scalar0.map(|v| u64::from(v as u32))
         }
     }
 
-    fn lost_output(&mut self, row: &[String], target: u32) -> Live {
+    fn lost_output(&mut self, row: &[String], target: u64) -> Live {
         let mut lost = Live::new();
         let clobbers: Vec<String> = row[6].split(';').map(|c| c.replace('?', "")).collect();
         if clobbers.iter().any(|c| c == "eax") || row[5] == "al" {
@@ -1540,7 +1542,7 @@ impl<'a> Checker<'a> {
         lost
     }
 
-    fn output_at_site(&mut self, from: u32, kind: RefKind, lost: &Live) -> Outcome {
+    fn output_at_site(&mut self, from: u64, kind: RefKind, lost: &Live) -> Outcome {
         let ins = self.ins(from);
         let direct = ins.is_some() && !kind.is_computed();
         let resume = if ins.is_some() { self.mutated_return(from) } else { None };
@@ -1599,7 +1601,7 @@ impl<'a> Checker<'a> {
         live
     }
 
-    fn relocated_body(&self, a: u32) -> bool {
+    fn relocated_body(&self, a: u64) -> bool {
         self.an.insns.contains_key(&a) && self.func_of.get(&a).is_some_and(|f| self.relocated.contains(f))
     }
 
@@ -1709,7 +1711,7 @@ impl<'a> Checker<'a> {
         self.input_hits.clear();
         self.input_memo.clear();
         self.input_walk = true;
-        let entry = parse_hex(&row[0]).unwrap_or(0) as u32;
+        let entry = u64::from(parse_hex(&row[0]).unwrap_or(0) as u32);
         // A walk that stops leaves what is still live unconcluded; the rest is walked again.
         for _ in 0..8 {
             if live.is_empty() {
@@ -1758,7 +1760,7 @@ impl<'a> Checker<'a> {
             if f.len() < 7 {
                 return Err(format!("register_abi.csv: short row {}", f.join(",")));
             }
-            let a = parse_hex(&f[0]).ok_or(format!("register_abi.csv: bad address {}", f[0]))? as u32;
+            let a = parse_hex(&f[0]).ok_or(format!("register_abi.csv: bad address {}", f[0]))? as u32 as u64;
             self.contracts.insert(a, f.clone());
         }
         self.index_refs();
@@ -1833,7 +1835,7 @@ impl<'a> Checker<'a> {
         self.pushes_float_memo.clear();
         self.input_memo.clear();
         {
-            let target = parse_hex(&f[0]).unwrap() as u32;
+            let target = u64::from(parse_hex(&f[0]).unwrap() as u32);
             let contract = format!("{}|{}", f[5], f[6]);
             let mut watch = self.watched(&f[6], &f[5]);
             let written = self.written_by_original(target);

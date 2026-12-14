@@ -19,7 +19,7 @@ impl Analysis {
     /// (Java queues them with `AutoAnalysisManager.createFunction` at 397, before the next
     /// task). The jumps to a function in `set` are not given CALL_RETURN here
     /// (`processFunctionJumpReferences`): ghidra-rs derives that override (`call_return`).
-    pub(super) fn shared_returns(&mut self, set: &BTreeSet<u32>) {
+    pub(super) fn shared_returns(&mut self, set: &BTreeSet<u64>) {
         let mut cond = HashSet::new();
         for i in self.insns.values() {
             if i.flow == Flow::CondJump {
@@ -37,7 +37,7 @@ impl Analysis {
             if body.len() > 1 {
                 body.iter().for_each(|&(lo, hi)| scan.add(lo, hi));
             }
-            let next = funcs.range(f + 1..).next().map_or(u32::MAX, |(&n, _)| n - 1);
+            let next = funcs.range(f + 1..).next().map_or(u64::MAX, |(&n, _)| n - 1);
             scan.add(f, next);
             if body.len() <= 1 {
                 body.iter().for_each(|&(lo, hi)| scan.remove(lo, hi));
@@ -45,9 +45,9 @@ impl Analysis {
         }
         let mut created = BTreeSet::new();
         // Java's cache: None is null, Some(None) is Address.NO_ADDRESS
-        let (mut after, mut before): (Option<Option<u32>>, Option<Option<u32>>) = (None, None);
-        let after_of = |a: u32| funcs.range(a + 1..).next().map(|(&n, _)| n);
-        let before_of = |a: u32| funcs.range(..a).next_back().map(|(&p, _)| p);
+        let (mut after, mut before): (Option<Option<u64>>, Option<Option<u64>>) = (None, None);
+        let after_of = |a: u64| funcs.range(a + 1..).next().map(|(&n, _)| n);
+        let before_of = |a: u64| funcs.range(..a).next_back().map(|(&p, _)| p);
         for (&src, i) in scan.ranges().flat_map(|(lo, hi)| self.insns.range(lo..=hi)) {
             // the first flow reference: the jump's target, or a computed jump's lowest case
             let dest = match i.flow {
@@ -103,7 +103,7 @@ impl Analysis {
     /// overrides are derived, see `call_return`), else a function unless something could fall
     /// into the target (`checkIfCouldHaveFallThruTo`): no instruction there, an instruction
     /// whose fallthrough is the target, or a lone terminator (a return).
-    fn shared_target(&self, dest: u32, created: &mut BTreeSet<u32>) {
+    fn shared_target(&self, dest: u64, created: &mut BTreeSet<u64>) {
         if self.bodies.contains_key(&dest) {
             return;
         }
@@ -112,7 +112,7 @@ impl Analysis {
             return;
         }
         let falls_in = self.insns.range(..dest).next_back().is_some_and(|(&a, p)| {
-            a + p.len as u32 == dest
+            a + p.len as u64 == dest
                 && p.falls_through()
                 && !(matches!(p.flow, Flow::Call | Flow::CallInd) && self.call_return(a, p))
         });

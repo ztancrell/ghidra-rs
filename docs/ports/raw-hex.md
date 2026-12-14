@@ -199,7 +199,9 @@ its source.
 - Segmented spaces: a start segment address record makes no entry, an extended segment address
   is the segment times 16 (16-bit x86 is not in the registry).
 - Word-addressed spaces (wave 1 item 1): a block is bytes at byte addresses.
-- Addresses past 32 bits: refused (`Image` keeps `u32` addresses; wave 1 item 2 widens them).
+- Addresses past 32 bits: refused still. Superseded: "`Image` keeps `u32` addresses; wave 1 item 2
+  widens them": it keeps `u64` ones now, and the loader was left as it was (`section` in
+  `analysis/raw.rs`). Taking such a block is a follow-up.
 - The read permission: a `Section` is always readable.
 - `analyze --functions`, `--gaps`, `--decomp-prelude`, `--facts`, `--store` and
   `--abi-callers` on such a file: refused. The console and the MCP server have no way to name a

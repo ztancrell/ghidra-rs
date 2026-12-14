@@ -16,7 +16,7 @@ impl Analysis {
     /// instructions of a body are then the ones these walks find (all of them, where several
     /// walks or functions visit an instruction), in place of the local fold's.
     pub fn propagate(&mut self, img: &Image, sl: &Sleigh) {
-        let funcs: Vec<u32> = self.funcs.iter().copied().filter(|f| self.bodies.contains_key(f)).collect();
+        let funcs: Vec<u64> = self.funcs.iter().copied().filter(|f| self.bodies.contains_key(f)).collect();
         let n = std::env::var("GHIDRA_RS_THREADS")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -32,7 +32,7 @@ impl Analysis {
         let mut reached = vec![false; (self.code_hi - self.code_lo) as usize];
         for funcs in funcs.chunks(1 << 14) {
             let this = &*self;
-            let found: Vec<Vec<Vec<(u32, Ins)>>> = std::thread::scope(|s| {
+            let found: Vec<Vec<Vec<(u64, Ins)>>> = std::thread::scope(|s| {
                 let hs: Vec<_> = (0..n)
                     .map(|t| {
                         s.spawn(move || {
@@ -82,7 +82,7 @@ impl Analysis {
 
     /// One function's walk for `propagate`: every decode of an instruction of the body, with
     /// the state the walk brought there.
-    fn flow_constants(&self, img: &Image, sl: &Sleigh, p: &mut crate::sleigh::Parse, f: u32) -> Vec<(u32, Ins)> {
+    fn flow_constants(&self, img: &Image, sl: &Sleigh, p: &mut crate::sleigh::Parse, f: u64) -> Vec<(u64, Ins)> {
         self.flow_walk(img, sl, p, f, false, &mut |_, _| {})
     }
 
@@ -94,10 +94,10 @@ impl Analysis {
         img: &Image,
         sl: &Sleigh,
         p: &mut crate::sleigh::Parse,
-        f: u32,
+        f: u64,
         stack_and: bool,
-        visit: &mut dyn FnMut(u32, &Fold),
-    ) -> Vec<(u32, Ins)> {
+        visit: &mut dyn FnMut(u64, &Fold),
+    ) -> Vec<(u64, Ins)> {
         const MAX_EXTRA_INSTRUCTION_FLOW: u32 = 16;
         let body = &self.bodies[&f];
         let (mut out, mut visited, mut edges) = (Vec::new(), HashSet::new(), HashSet::new());
@@ -129,7 +129,7 @@ impl Analysis {
                 // rest of the instruction later) is not modelled; nor REP's branch to its start
                 if let (Some(mut at), Some(k)) = (pre, fold.to_next) {
                     if self.decode_ops(img, sl, p, a, &mut at, k).is_some() {
-                        stack.push((a + ins.len as u32, a, at, extra));
+                        stack.push((a + ins.len as u64, a, at, extra));
                     }
                 }
                 let call = matches!(ins.flow, Flow::Call | Flow::CallInd);
@@ -161,7 +161,7 @@ impl Analysis {
                     Flow::CallInd if ins.slot.is_some_and(|s| self.noreturn.contains(&s)) => break,
                     _ => {}
                 }
-                a += ins.len as u32;
+                a += ins.len as u64;
             }
         }
         out

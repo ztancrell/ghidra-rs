@@ -22,12 +22,12 @@ fn data(name: &str) -> Vec<u8> {
 fn load_elf_mips32be() {
     let img = Image::from_elf(&data("mips32be-w1.elf")).unwrap();
     assert_eq!((img.lang.id, img.elf_adjust, img.unapplied_relocs), ("MIPS:BE:32:default", 0x1_0000, 0));
-    let words = |at: u32, n: u32| (0..n).map(|i| img.read_u32(at + 4 * i).unwrap()).collect::<Vec<_>>();
+    let words = |at: u32, n: u32| (0..n).map(|i| img.read_u32((at + 4 * i).into()).unwrap()).collect::<Vec<_>>();
     assert_eq!(words(0x3_05b0, 4), [7, 0x3_05b0, 0x3_1000, 0x3_1004]);
     let got = [0, 0x8001_0000, 0x2_0000, 0x3_0000, 0, 0x2_0000, 0x3_05b0, 0x3_1000, 0x3_05b8, 0x3_05bc, 0x3_1004];
     assert_eq!(words(0x3_05c0, 11), got);
     // the GOT entries of the two undefined symbols are imports
-    let import = |at: u32| img.imports.get(&at).map(|i| (i.0.as_str(), i.1.as_str()));
+    let import = |at: u64| img.imports.get(&at).map(|i| (i.0.as_str(), i.1.as_str()));
     assert_eq!((import(0x3_05dc), import(0x3_05e8)), (Some(("<EXTERNAL>", "puts")), Some(("<EXTERNAL>", "ext_var"))));
     assert_eq!(img.got_external.get(&0x3_05dc), Some(&0x3_1000));
     // processElf: the gp of `.reginfo`, as the file has it
@@ -66,7 +66,7 @@ fn relocate_mips_types() {
 fn load_elf_mips64le() {
     let img = Image::from_elf(&data("mips64le-w1.elf")).unwrap();
     assert_eq!((img.lang.id, img.elf_adjust, img.unapplied_relocs), ("MIPS:LE:64:default", 0x10_0000, 0));
-    let words = |at: u32, n: u32| (0..n).map(|i| img.read_u32(at + 4 * i).unwrap()).collect::<Vec<_>>();
+    let words = |at: u32, n: u32| (0..n).map(|i| img.read_u32((at + 4 * i).into()).unwrap()).collect::<Vec<_>>();
     assert_eq!(words(0x12_07c8, 6), [0x12_07c0, 0, 0x12_1000, 0, 0x12_1008, 0]);
     assert_eq!(words(0x12_07e0, 6), [0, 0, 0x10_0000, 0x8000_0000, 0x11_0000, 0]);
     let globals = [0x12_07c0, 0x12_1000, 0x12_07d0, 0x12_07d8, 0x12_1008].map(Some);

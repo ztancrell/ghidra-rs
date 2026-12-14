@@ -688,7 +688,7 @@ mod tests {
     }
 
     fn section(name: &str, exec: bool, addr: u32, data: Vec<u8>) -> Section {
-        Section { name: name.into(), exec, readonly: true, zero_tail: 0, addr, data }
+        Section { name: name.into(), exec, readonly: true, zero_tail: 0, addr: addr.into(), data }
     }
 
     fn raw_at_heritage(arch: &Arch, entry: u64) -> String {

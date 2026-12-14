@@ -154,10 +154,10 @@ impl ElfMachine for RiscvElf {
     // Not ported: the pointers the same method makes of the entries (`Image::elf_pointers`, as
     // `Aarch64Elf` has them). Upgrade: both in the loader, for every machine
     fn process_got_plt(&self, cx: &mut RelocCx) -> Result<(), String> {
-        let dynamic = cx.img.sections.iter().find(|s| s.name == ".dynamic").map(|s| u64::from(s.addr));
+        let dynamic = cx.img.sections.iter().find(|s| s.name == ".dynamic").map(|s| s.addr);
         let Some(dynamic) = dynamic.filter(|_| cx.adjust != 0) else { return Ok(()) };
         let gots = cx.img.sections.iter().filter(|s| s.name.starts_with(".got") && s.zero_tail == 0);
-        for at in gots.map(|s| s.addr).collect::<Vec<_>>() {
+        for at in gots.filter_map(|s| u32::try_from(s.addr).ok()).collect::<Vec<_>>() {
             if cx.word(at).is_some_and(|v| v.wrapping_add(cx.adjust) == dynamic) {
                 cx.put(at, dynamic);
             }
@@ -189,9 +189,11 @@ fn hi20_target(cx: &RelocCx, r: &Reloc, table: &[Reloc]) -> Option<u64> {
 /// of what they are. False where no block holds them all (Java's accessors throw, and the
 /// relocation fails).
 fn patch(img: &mut Image, at: u32, n: usize, f: impl FnOnce(u64) -> u64) -> bool {
-    let holds = |s: &&mut crate::analysis::Section| at >= s.addr && (at - s.addr) as usize + n <= s.data.len();
+    let holds = |s: &&mut crate::analysis::Section| {
+        u64::from(at) >= s.addr && (u64::from(at) - s.addr) as usize + n <= s.data.len()
+    };
     let Some(s) = img.sections.iter_mut().find(holds) else { return false };
-    let (o, mut b) = ((at - s.addr) as usize, [0u8; 8]);
+    let (o, mut b) = ((u64::from(at) - s.addr) as usize, [0u8; 8]);
     b[..n].copy_from_slice(&s.data[o..o + n]);
     let v = f(u64::from_le_bytes(b));
     s.data[o..o + n].copy_from_slice(&v.to_le_bytes()[..n]);

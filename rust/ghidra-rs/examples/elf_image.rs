@@ -11,7 +11,7 @@ fn main() -> Result<(), String> {
     for s in &img.sections {
         let (w, x) = (if s.readonly { '-' } else { 'w' }, if s.exec { 'x' } else { '-' });
         let init = if s.zero_tail == 0 { "init" } else { "uninit" };
-        println!("block {} {:x} {:x} r{w}{x} {init}", s.name, s.addr, u64::from(s.addr) + s.data.len() as u64 - 1);
+        println!("block {} {:x} {:x} r{w}{x} {init}", s.name, s.addr, s.addr + s.data.len() as u64 - 1);
     }
     if let Some((lo, hi)) = img.external_block {
         println!("block EXTERNAL {lo:x} {hi:x}");
@@ -31,7 +31,7 @@ fn main() -> Result<(), String> {
                 let _ = write!(h, "{b:02x}");
                 h
             });
-            println!("{:x}: {hex}", u64::from(s.addr) + 16 * i as u64);
+            println!("{:x}: {hex}", s.addr + 16 * i as u64);
         }
     }
     Ok(())

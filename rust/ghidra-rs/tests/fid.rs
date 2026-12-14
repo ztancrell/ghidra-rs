@@ -20,8 +20,10 @@ const QUAD: Quad = Quad {
 #[test]
 fn fid_hash() {
     let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
-    let insns: Vec<HashInsn> =
-        COOKIE.iter().map(|&(addr, bytes, call)| HashInsn { addr, bytes, call, addresses: [&[], &[]] }).collect();
+    let insns: Vec<HashInsn> = COOKIE
+        .iter()
+        .map(|&(addr, bytes, call)| HashInsn { addr: addr.into(), bytes, call, addresses: [&[], &[]] })
+        .collect();
     assert_eq!(hash(&sl, &insns), Some(QUAD));
     assert_eq!(hash(&sl, &insns[..3]), None, "under 4 code units");
 }

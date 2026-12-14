@@ -49,13 +49,15 @@ pub struct Basis {
 }
 
 impl Basis {
-    pub fn new(binary: &[u8], seeds: &[u32], exact: bool) -> Basis {
+    pub fn new(binary: &[u8], seeds: &[u64], exact: bool) -> Basis {
         const START: u64 = 0xcbf2_9ce4_8422_2325;
         let fnv = |h: u64, b: &u8| (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
         let mut s = seeds.to_vec();
         s.sort_unstable();
         s.dedup();
-        let seeds: Vec<u8> = s.iter().flat_map(|a| a.to_le_bytes()).collect();
+        // a seed below 4 GiB hashes as its four bytes, as before the analysis kept 64-bit addresses
+        let bytes = |&a: &u64| u32::try_from(a).map_or(a.to_le_bytes().to_vec(), |a| a.to_le_bytes().to_vec());
+        let seeds: Vec<u8> = s.iter().flat_map(bytes).collect();
         Basis { binary: binary.iter().fold(START, fnv), seeds: seeds.iter().fold(fnv(START, &u8::from(exact)), fnv) }
     }
 }
@@ -63,15 +65,15 @@ impl Basis {
 /// A record whose place among the others matters: replayed in edit order.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Step {
-    Clear(u32, u32),
-    NoReturn(u32, bool),
-    Code(u32),
-    Switch(u32, Vec<u32>),
+    Clear(u64, u64),
+    NoReturn(u64, bool),
+    Code(u64),
+    Switch(u64, Vec<u64>),
     /// true: CALL_RETURN, false: none
-    Override(u32, bool),
+    Override(u64, bool),
     /// `CreateFunctionCmd.fixupFunctionBody` (`edit reflow`, a script's fixup): the body is
     /// computed again from the flow
-    Reflow(u32),
+    Reflow(u64),
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
@@ -80,25 +82,25 @@ pub struct Store {
     /// in edit order
     pub steps: Vec<Step>,
     /// true: create, false: remove
-    pub functions: BTreeMap<u32, bool>,
-    pub bodies: BTreeMap<u32, Vec<(u32, u32)>>,
-    pub thunks: BTreeMap<u32, Option<u32>>,
+    pub functions: BTreeMap<u64, bool>,
+    pub bodies: BTreeMap<u64, Vec<(u64, u64)>>,
+    pub thunks: BTreeMap<u64, Option<u64>>,
     /// function names (`name`)
-    pub names: BTreeMap<u32, String>,
+    pub names: BTreeMap<u64, String>,
     /// (function, the decompiler's name) -> the name given (`var`)
-    pub vars: BTreeMap<(u32, String), String>,
+    pub vars: BTreeMap<(u64, String), String>,
     /// function -> its locked prototype, a declaration (`proto`; console `retype` of a parameter)
-    pub protos: BTreeMap<u32, String>,
+    pub protos: BTreeMap<u64, String>,
     /// (function, stack offset) -> a locked local declared `<type> <name>` (`local`; console
     /// `retype` of a local)
-    pub locals: BTreeMap<(u32, u32), String>,
+    pub locals: BTreeMap<(u64, u32), String>,
     /// pre comments (`comment`)
-    pub comments: BTreeMap<u32, String>,
+    pub comments: BTreeMap<u64, String>,
 }
 
 impl std::fmt::Display for Store {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let ranges = |r: &[(u32, u32)]| r.iter().fold(String::new(), |s, (a, b)| s + &format!(" 0x{a:08x}-0x{b:08x}"));
+        let ranges = |r: &[(u64, u64)]| r.iter().fold(String::new(), |s, (a, b)| s + &format!(" 0x{a:08x}-0x{b:08x}"));
         let Basis { binary, seeds } = self.basis;
         writeln!(f, "{MAGIC} {VERSION} binary 0x{binary:016x} seeds 0x{seeds:016x}")?;
         for step in &self.steps {
@@ -171,9 +173,9 @@ impl Store {
             let err = |why: &str| format!("line {}: {why}: {line}", n + 1);
             let addr = |t: &str| {
                 let hex = t.strip_prefix("0x").filter(|h| h.len() == 8);
-                hex.and_then(|h| u32::from_str_radix(h, 16).ok()).ok_or_else(|| err("bad address"))
+                hex.and_then(|h| u64::from_str_radix(h, 16).ok()).ok_or_else(|| err("bad address"))
             };
-            let range = |t: &str| -> Result<(u32, u32), String> {
+            let range = |t: &str| -> Result<(u64, u64), String> {
                 let (a, b) = t.split_once('-').ok_or_else(|| err("bad range"))?;
                 let r = (addr(a)?, addr(b)?);
                 if r.0 > r.1 {
@@ -214,7 +216,7 @@ impl Store {
                 }
                 ["proto", a, d @ ..] if !d.is_empty() => s.protos.insert(addr(a)?, d.join(" ")).is_none(),
                 ["local", a, off, d @ ..] if !d.is_empty() => {
-                    s.locals.insert((addr(a)?, addr(off)?), d.join(" ")).is_none()
+                    s.locals.insert((addr(a)?, addr(off)? as u32), d.join(" ")).is_none()
                 }
                 ["comment", a, t @ ..] if !t.is_empty() => s.comments.insert(addr(a)?, t.join(" ")).is_none(),
                 _ => return Err(err("unknown record")),
@@ -264,12 +266,12 @@ impl Store {
     /// `code`, `switch`, `override` or `function` address, a `body` or `thunk` of no function)
     /// is an error.
     pub fn apply(&self, an: &mut Analysis, img: &Image, sl: &Sleigh) -> Result<(), String> {
-        let need_insn = |an: &Analysis, kind: &str, a: u32| match an.insns.contains_key(&a) {
+        let need_insn = |an: &Analysis, kind: &str, a: u64| match an.insns.contains_key(&a) {
             true => Ok(()),
             false => Err(format!("store: {kind} 0x{a:08x}: no instruction there")),
         };
-        let mut touched: BTreeSet<u32> = BTreeSet::new();
-        let mut reflowed: BTreeSet<u32> = BTreeSet::new();
+        let mut touched: BTreeSet<u64> = BTreeSet::new();
+        let mut reflowed: BTreeSet<u64> = BTreeSet::new();
         for step in &self.steps {
             match *step {
                 Step::Clear(lo, hi) => touched.extend(clear_insns(an, lo, hi)),
@@ -310,7 +312,7 @@ impl Store {
         touched.extend(self.functions.keys());
         // the records' functions, the ones a script fixed up (`reflow`) and the ones holding a
         // touched address; removing a function re-flows no other body (FunctionManagerDB)
-        let mut redo: BTreeSet<u32> = self
+        let mut redo: BTreeSet<u64> = self
             .functions
             .keys()
             .chain(self.bodies.keys())
@@ -342,10 +344,10 @@ pub fn is_name(s: &str) -> bool {
 
 /// Ghidra's `clearListing(lo, hi)` for instructions: every one overlapping the range goes,
 /// with its switch targets and flow override.
-fn clear_insns(an: &mut Analysis, lo: u32, hi: u32) -> Vec<u32> {
-    let before = an.insns.range(..lo).next_back().filter(|(&a, i)| a + i.len as u32 > lo);
+fn clear_insns(an: &mut Analysis, lo: u64, hi: u64) -> Vec<u64> {
+    let before = an.insns.range(..lo).next_back().filter(|(&a, i)| a + i.len as u64 > lo);
     let from = before.map_or(lo, |(&a, _)| a);
-    let gone: Vec<u32> = an.insns.range(from..=hi).map(|(&a, _)| a).collect();
+    let gone: Vec<u64> = an.insns.range(from..=hi).map(|(&a, _)| a).collect();
     for a in &gone {
         an.insns.remove(a);
         an.tables.remove(a);
@@ -387,8 +389,8 @@ impl Ref {
 }
 
 /// The references of the instruction at `a`: (to, kind).
-fn refs_from(an: &Analysis, a: u32, i: &Ins) -> Vec<(u32, Ref)> {
-    let mut out: Vec<(u32, Ref)> = Vec::new();
+fn refs_from(an: &Analysis, a: u64, i: &Ins) -> Vec<(u64, Ref)> {
+    let mut out: Vec<(u64, Ref)> = Vec::new();
     match i.flow {
         Flow::Jump => out.extend(i.target.map(|t| (t, Ref::UnconditionalJump))),
         Flow::CondJump => out.extend(i.target.map(|t| (t, Ref::ConditionalJump))),
@@ -413,9 +415,9 @@ pub struct Project<'a> {
     // ponytail: a Vec per instruction (about 100 MB on mercs2); a map of the shared ones only
     // if memory ever matters
     /// the functions whose body holds each instruction
-    owners: HashMap<u32, Vec<u32>>,
+    owners: HashMap<u64, Vec<u64>>,
     /// the references to each address, sorted: (from, kind)
-    refs: HashMap<u32, Vec<(u32, Ref)>>,
+    refs: HashMap<u64, Vec<(u64, Ref)>>,
 }
 
 impl<'a> Project<'a> {
@@ -427,7 +429,7 @@ impl<'a> Project<'a> {
                 p.owners.entry(a).or_default().push(f);
             }
         }
-        let all: Vec<u32> = p.an.insns.keys().copied().collect();
+        let all: Vec<u64> = p.an.insns.keys().copied().collect();
         p.index_refs(&all, true);
         for (&slot, &t) in &p.an.table_slots {
             p.refs.entry(t).or_default().push((slot, Ref::Data));
@@ -436,7 +438,7 @@ impl<'a> Project<'a> {
         p
     }
 
-    fn index_refs(&mut self, insns: &[u32], add: bool) {
+    fn index_refs(&mut self, insns: &[u64], add: bool) {
         for &a in insns {
             for (to, kind) in refs_from(&self.an, a, &self.an.insns[&a]) {
                 let v = self.refs.entry(to).or_default();
@@ -450,18 +452,18 @@ impl<'a> Project<'a> {
     }
 
     /// `getReferencesTo(a)`, by source address. Fall-through is not a reference.
-    pub fn refs_to(&self, a: u32) -> Vec<(u32, Ref)> {
+    pub fn refs_to(&self, a: u64) -> Vec<(u64, Ref)> {
         self.refs.get(&a).cloned().unwrap_or_default()
     }
 
     /// `getInstructionContaining(a)`: its address.
-    pub fn insn_containing(&self, a: u32) -> Option<u32> {
-        self.an.insns.range(..=a).next_back().filter(|(&s, i)| a < s + i.len as u32).map(|(&s, _)| s)
+    pub fn insn_containing(&self, a: u64) -> Option<u64> {
+        self.an.insns.range(..=a).next_back().filter(|(&s, i)| a < s + i.len as u64).map(|(&s, _)| s)
     }
 
     /// `getFunctionContaining(a)`. Bodies can share instructions here: the function starting
     /// at the instruction, else the lowest entry.
-    pub fn function_containing(&self, a: u32) -> Option<u32> {
+    pub fn function_containing(&self, a: u64) -> Option<u64> {
         let s = self.insn_containing(a)?;
         if self.an.funcs.contains(&s) {
             return Some(s);
@@ -470,42 +472,42 @@ impl<'a> Project<'a> {
     }
 
     /// The functions whose bodies hold the instruction at `a`.
-    pub fn owners_at(&self, a: u32) -> &[u32] {
+    pub fn owners_at(&self, a: u64) -> &[u64] {
         self.owners.get(&a).map_or(&[], |v| v)
     }
 
     /// The instruction has a CALL_RETURN flow override.
-    pub fn call_return(&self, a: u32) -> bool {
+    pub fn call_return(&self, a: u64) -> bool {
         self.an.insns.get(&a).is_some_and(|i| self.an.call_return(a, i))
     }
 
     /// `getFlowType().isCall()`: a call, or a jump overridden to a call that returns.
-    pub fn is_call(&self, a: u32) -> bool {
+    pub fn is_call(&self, a: u64) -> bool {
         let i = &self.an.insns[&a];
         matches!(i.flow, Flow::Call | Flow::CallInd) || i.flow == Flow::Jump && self.call_return(a)
     }
 
     /// `getFlowType().isJump()`.
-    pub fn is_jump(&self, a: u32) -> bool {
+    pub fn is_jump(&self, a: u64) -> bool {
         matches!(self.an.insns[&a].flow, Flow::Jump | Flow::CondJump | Flow::JumpInd) && !self.call_return(a)
     }
 
     /// `getFlows()`: the targets of the instruction's flow references.
-    pub fn flows(&self, a: u32) -> Vec<u32> {
+    pub fn flows(&self, a: u64) -> Vec<u64> {
         let refs = refs_from(&self.an, a, &self.an.insns[&a]);
         refs.into_iter().filter(|r| r.1.is_flow()).map(|r| r.0).collect()
     }
 
     /// `getFallThrough()`.
-    pub fn fallthrough(&self, a: u32) -> Option<u32> {
+    pub fn fallthrough(&self, a: u64) -> Option<u64> {
         let i = &self.an.insns[&a];
         let calls = matches!(i.flow, Flow::Call | Flow::CallInd);
-        (i.falls_through() && !(calls && self.call_return(a))).then_some(a + i.len as u32)
+        (i.falls_through() && !(calls && self.call_return(a))).then_some(a + i.len as u64)
     }
 
     /// `Function.getThunkedFunction`: the mark of the store, else derived: a body of one jump
     /// to a function or through an import slot.
-    pub fn thunked(&self, f: u32) -> Option<u32> {
+    pub fn thunked(&self, f: u64) -> Option<u64> {
         if let Some(&t) = self.an.thunks.get(&f) {
             return t;
         }
@@ -519,13 +521,13 @@ impl<'a> Project<'a> {
     }
 
     /// The bytes of a function's body (`getBody().getNumAddresses()`).
-    pub fn body_bytes(&self, f: u32) -> u64 {
+    pub fn body_bytes(&self, f: u64) -> u64 {
         self.an.bodies.get(&f).map_or(0, |b| b.iter().map(|a| self.an.insns[a].len as u64).sum())
     }
 
     /// Computes the bodies of `funcs` again and keeps `owners` in step.
-    fn rebody(&mut self, funcs: impl IntoIterator<Item = u32>) {
-        for f in funcs.into_iter().collect::<BTreeSet<u32>>() {
+    fn rebody(&mut self, funcs: impl IntoIterator<Item = u64>) {
+        for f in funcs.into_iter().collect::<BTreeSet<u64>>() {
             for a in self.an.bodies.remove(&f).unwrap_or_default() {
                 if let Some(v) = self.owners.get_mut(&a) {
                     v.retain(|g| *g != f);
@@ -541,19 +543,19 @@ impl<'a> Project<'a> {
         }
     }
 
-    fn owners_of(&self, insns: impl IntoIterator<Item = u32>) -> Vec<u32> {
+    fn owners_of(&self, insns: impl IntoIterator<Item = u64>) -> Vec<u64> {
         insns.into_iter().flat_map(|a| self.owners.get(&a).cloned().unwrap_or_default()).collect()
     }
 
     /// The functions whose flow enters `a`: through a jump, or by falling into it.
-    fn flowing_into(&self, a: u32) -> Vec<u32> {
+    fn flowing_into(&self, a: u64) -> Vec<u64> {
         let jumps = self.refs_to(a).into_iter().filter(|r| r.1.is_jump()).map(|r| r.0);
-        let before = self.an.insns.range(..a).next_back().filter(|(&s, i)| s + i.len as u32 == a).map(|(&s, _)| s);
+        let before = self.an.insns.range(..a).next_back().filter(|(&s, i)| s + i.len as u64 == a).map(|(&s, _)| s);
         self.owners_of(jumps.chain(before))
     }
 
     /// `disassemble(a)`: true when an instruction starts at `a` afterwards.
-    pub fn disassemble(&mut self, a: u32) -> bool {
+    pub fn disassemble(&mut self, a: u64) -> bool {
         if self.an.insns.contains_key(&a) {
             return true;
         }
@@ -563,14 +565,14 @@ impl<'a> Project<'a> {
         }
         self.store.steps.push(Step::Code(a));
         self.index_refs(&new, true);
-        let reached: Vec<u32> = new.iter().flat_map(|&n| self.flowing_into(n)).collect();
+        let reached: Vec<u64> = new.iter().flat_map(|&n| self.flowing_into(n)).collect();
         self.rebody(reached);
         true
     }
 
     /// `clearListing(lo, hi)`.
-    pub fn clear(&mut self, lo: u32, hi: u32) {
-        let gone: Vec<u32> = match self.insn_containing(lo) {
+    pub fn clear(&mut self, lo: u64, hi: u64) {
+        let gone: Vec<u64> = match self.insn_containing(lo) {
             Some(first) => self.an.insns.range(first..=hi).map(|(&a, _)| a).collect(),
             None => self.an.insns.range(lo..=hi).map(|(&a, _)| a).collect(),
         };
@@ -586,7 +588,7 @@ impl<'a> Project<'a> {
 
     /// `createFunction(a, null)`. False without an instruction at `a`: Java Ghidra makes a
     /// function of one undefined byte there, which this analysis cannot hold.
-    pub fn create_function(&mut self, a: u32) -> bool {
+    pub fn create_function(&mut self, a: u64) -> bool {
         if !self.an.insns.contains_key(&a) {
             return false;
         }
@@ -602,7 +604,7 @@ impl<'a> Project<'a> {
     }
 
     /// `removeFunction(f)`: its marks in the store go with it.
-    pub fn remove_function(&mut self, f: u32) {
+    pub fn remove_function(&mut self, f: u64) {
         if !self.an.funcs.remove(&f) {
             return;
         }
@@ -619,7 +621,7 @@ impl<'a> Project<'a> {
     }
 
     /// `Function.setNoReturn`.
-    pub fn set_noreturn(&mut self, f: u32, on: bool) {
+    pub fn set_noreturn(&mut self, f: u64, on: bool) {
         if on {
             self.an.noreturn.insert(f);
         } else {
@@ -631,14 +633,14 @@ impl<'a> Project<'a> {
     }
 
     /// `Instruction.setFlowOverride`: CALL_RETURN or NONE.
-    pub fn set_override(&mut self, a: u32, call_return: bool) {
+    pub fn set_override(&mut self, a: u64, call_return: bool) {
         self.an.overrides.insert(a, call_return);
         self.store.steps.push(Step::Override(a, call_return));
         self.rebody(self.owners_of([a]));
     }
 
     /// `Function.setThunkedFunction`.
-    pub fn set_thunk(&mut self, f: u32, target: Option<u32>) {
+    pub fn set_thunk(&mut self, f: u64, target: Option<u64>) {
         self.an.thunks.insert(f, target);
         self.store.thunks.insert(f, target);
     }
@@ -647,17 +649,17 @@ impl<'a> Project<'a> {
     /// OverlappingFunctionException where the new body overlaps another function's; here
     /// bodies the flow derives may share instructions, so only the instructions the body gains
     /// are checked, and one another function holds is that error (nothing changes).
-    pub fn set_body(&mut self, f: u32, insns: &BTreeSet<u32>) -> Result<(), String> {
+    pub fn set_body(&mut self, f: u64, insns: &BTreeSet<u64>) -> Result<(), String> {
         let old = self.an.bodies.get(&f).map_or(&[][..], Vec::as_slice);
         let taken =
             insns.iter().find(|a| old.binary_search(a).is_err() && self.owners_of([**a]).iter().any(|&g| g != f));
         if let Some(&a) = taken {
-            let last = a + self.an.insns[&a].len as u32 - 1;
+            let last = a + self.an.insns[&a].len as u64 - 1;
             return Err(format!("Unable to create function at {f:08x} due to overlap with range [{a:08x},{last:08x}]"));
         }
-        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        let mut ranges: Vec<(u64, u64)> = Vec::new();
         for &a in insns {
-            let last = a + self.an.insns[&a].len as u32 - 1;
+            let last = a + self.an.insns[&a].len as u64 - 1;
             match ranges.last_mut() {
                 Some(r) if r.1 + 1 == a => r.1 = last,
                 _ => ranges.push((a, last)),
@@ -670,7 +672,7 @@ impl<'a> Project<'a> {
     }
 
     /// `CreateFunctionCmd.fixupFunctionBody`: the body is the flow from the entry again.
-    pub fn reflow(&mut self, f: u32) {
+    pub fn reflow(&mut self, f: u64) {
         self.an.fixed_bodies.remove(&f);
         self.store.bodies.remove(&f);
         self.store.steps.push(Step::Reflow(f));
@@ -678,7 +680,7 @@ impl<'a> Project<'a> {
     }
 
     /// COMPUTED_JUMP references from the jump at `a` to `targets`.
-    pub fn set_switch(&mut self, a: u32, targets: Vec<u32>) {
+    pub fn set_switch(&mut self, a: u64, targets: Vec<u64>) {
         self.index_refs(&[a], false);
         self.an.tables.insert(a, targets.clone());
         self.store.steps.push(Step::Switch(a, targets));
@@ -692,11 +694,11 @@ impl<'a> Project<'a> {
     pub fn finish(self, mut base: Analysis) -> Result<Store, String> {
         self.store.apply(&mut base, self.img, self.sl)?;
         let live = &self.an;
-        let first = |a: Vec<u32>, b: Vec<u32>| {
-            let (a, b): (BTreeSet<u32>, BTreeSet<u32>) = (a.into_iter().collect(), b.into_iter().collect());
+        let first = |a: Vec<u64>, b: Vec<u64>| {
+            let (a, b): (BTreeSet<u64>, BTreeSet<u64>) = (a.into_iter().collect(), b.into_iter().collect());
             a.symmetric_difference(&b).next().copied()
         };
-        let keys = |an: &Analysis| an.insns.keys().copied().collect::<Vec<u32>>();
+        let keys = |an: &Analysis| an.insns.keys().copied().collect::<Vec<u64>>();
         let differs = [
             ("instructions", first(keys(live), keys(&base))),
             ("functions", first(live.funcs.iter().copied().collect(), base.funcs.iter().copied().collect())),

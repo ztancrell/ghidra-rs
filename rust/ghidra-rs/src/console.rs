@@ -35,7 +35,7 @@ fn token(name: &str) -> String {
 ///   datatests), `override flow <address> callreturn` for each instruction of its body with a
 ///   CALL_RETURN override in the facts (`factsout::call_returns`: Shared Return Calls and calls
 ///   that do not return), so flow stops at a tail jump to another function, as in Ghidra.
-pub fn prelude(img: &Image, an: &Analysis, fid: &BTreeMap<u32, crate::fid::Applied>) -> String {
+pub fn prelude(img: &Image, an: &Analysis, fid: &BTreeMap<u64, crate::fid::Applied>) -> String {
     let mut s = String::from("option readonly on\n");
     // a PIE linked at 0: bfd's sections move where ghidra-rs's image has them (IfcAdjustVma);
     // the read-only ranges bfd gave at load stay at the old addresses, so all are marked again
@@ -58,7 +58,7 @@ pub fn prelude(img: &Image, an: &Analysis, fid: &BTreeMap<u32, crate::fid::Appli
         let _ = writeln!(s, "map function 0x{slot:08x} {name} nocode");
         let _ = writeln!(s, "map externalref 0x{slot:08x} 0x{slot:08x} {name}");
     }
-    let exports: BTreeMap<u32, &str> = img.exports.iter().map(|(a, n)| (*a, n.as_str())).collect();
+    let exports: BTreeMap<u64, &str> = img.exports.iter().map(|(a, n)| (*a, n.as_str())).collect();
     let overrides = crate::factsout::call_returns(img, an, fid);
     for &f in &an.funcs {
         let name = fid.get(&f).map(|a| a.name.as_str()).or_else(|| exports.get(&f).copied());
@@ -75,11 +75,11 @@ pub fn prelude(img: &Image, an: &Analysis, fid: &BTreeMap<u32, crate::fid::Appli
 pub struct Console {
     /// the program from `load file`
     arch: Option<Arch>,
-    function: Option<(u32, String)>,
+    function: Option<(u64, String)>,
     /// functions from `map function`, by name
-    functions: std::collections::HashMap<String, u32>,
+    functions: std::collections::HashMap<String, u64>,
     /// functions mapped `nocode` (imports): `decompile` prints "No code for"
-    nocode: std::collections::HashSet<u32>,
+    nocode: std::collections::HashSet<u64>,
     /// the action `break start` stops before
     break_start: Option<String>,
     /// the function `decompile` worked on last
@@ -92,10 +92,10 @@ pub struct Console {
     facts: bool,
     /// `override flow <address> callreturn`, by function entry: the C++ keeps them in the
     /// function's `Override`, which `Funcdata::clear` leaves
-    call_returns: std::collections::HashMap<u32, std::collections::BTreeSet<u64>>,
+    call_returns: std::collections::HashMap<u64, std::collections::BTreeSet<u64>>,
     /// functions `load function` or `load addr` selected: the C++ follows the flow there
     /// (`IfaceDecompData::followFlow`), so a flow override given later does not reach it
-    flowed: std::collections::HashSet<u32>,
+    flowed: std::collections::HashSet<u64>,
     /// `--store <file>` and whether `--new-store` makes it
     store_path: Option<(String, bool)>,
     /// the project store, read (or made) at `load file`: its function names, variable
@@ -106,7 +106,7 @@ pub struct Console {
     memory_store: bool,
     /// `map address s0x<offset> <type> <name>`, by function entry: the locked stack locals the
     /// C++ keeps in the function's scope
-    locals: std::collections::HashMap<u32, Vec<(u32, String)>>,
+    locals: std::collections::HashMap<u64, Vec<(u32, String)>>,
 }
 
 /// The prelude of a `<binaryimage>` file of an ELF (`ghidra-rs elf-xml`), for both engines:
@@ -121,10 +121,10 @@ pub fn image_prelude(img: &Image, an: &Analysis, sl: &Sleigh) -> String {
     let mut s = String::from("option readonly on\n");
     if let Some(mode) = img.lang.mode_bit {
         // (start, end) of the run of instructions with the bit set
-        let mut run: Option<(u32, u32)> = None;
+        let mut run: Option<(u64, u64)> = None;
         for (&a, i) in &an.insns {
-            let end = a + u32::from(i.len);
-            match (sl.context_at(a.into(), mode).unwrap_or(0) != 0, &mut run) {
+            let end = a + u64::from(i.len);
+            match (sl.context_at(a, mode).unwrap_or(0) != 0, &mut run) {
                 (true, Some((_, e))) => *e = end,
                 (true, None) => run = Some((a, end)),
                 (false, _) => {
@@ -232,7 +232,7 @@ fn binaryimage(text: &str) -> Result<Image, String> {
         if el.name != "bytechunk" || el.attr("space") != Some("ram") {
             return Err(format!("<binaryimage>: <{}> is not supported", el.name));
         }
-        let addr = el.int("offset").map_err(|e| e.to_string())? as u32;
+        let addr = el.int("offset").map_err(|e| e.to_string())? as u64;
         let hex: Vec<u8> = el.text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
         let nibble = |b: u8| (b as char).to_digit(16).map(|d| d as u8).ok_or("<bytechunk>: not a hex digit");
         let data = hex.chunks(2).map(|c| Ok(nibble(c[0])? << 4 | nibble(*c.get(1).unwrap_or(&b'0'))?));
@@ -271,8 +271,8 @@ impl Console {
 
     /// The project store and the program's record of the function at `a` (its name and its
     /// prototype, which a decompile locks from the store), for `restore` to put back.
-    pub(crate) fn snapshot(&self, a: u32) -> (Option<crate::store::Store>, Option<crate::decomp::Function>) {
-        let func = self.arch.as_ref().and_then(|arch| arch.functions.get(&u64::from(a)).cloned());
+    pub(crate) fn snapshot(&self, a: u64) -> (Option<crate::store::Store>, Option<crate::decomp::Function>) {
+        let func = self.arch.as_ref().and_then(|arch| arch.functions.get(&a).cloned());
         (self.store.clone(), func)
     }
 
@@ -280,7 +280,7 @@ impl Console {
     /// is written to the store file.
     pub(crate) fn restore(
         &mut self,
-        a: u32,
+        a: u64,
         (store, func): (Option<crate::store::Store>, Option<crate::decomp::Function>),
     ) -> Result<(), String> {
         self.store = store;
@@ -290,13 +290,13 @@ impl Console {
                     n.clone_from(&func.name);
                 }
             }
-            arch.functions.insert(u64::from(a), func);
+            arch.functions.insert(a, func);
         }
         self.save_store()
     }
 
     /// The name the store gives the function at `a`.
-    fn stored_name(&self, a: u32) -> Option<String> {
+    fn stored_name(&self, a: u64) -> Option<String> {
         self.store.as_ref().and_then(|s| s.names.get(&a).cloned())
     }
 
@@ -316,7 +316,7 @@ impl Console {
             Ok(Outcome::Complete) => {
                 writeln!(out, "Decompilation complete").map_err(io)?;
                 // the store's variable names (`rename`), on the names the decompiler gave
-                let entry = u32::try_from(fd.entry).ok();
+                let entry = Some(fd.entry);
                 for ((_, from), to) in self.store.iter().flat_map(|s| &s.vars).filter(|((f, _), _)| Some(*f) == entry) {
                     if !crate::decomp::rename_variable(fd, from, to).map_err(|e| e.to_string())? {
                         writeln!(out, "store: no variable {from} to rename to {to}").map_err(io)?;
@@ -359,10 +359,10 @@ impl Console {
             return Ok(true);
         }
         writeln!(out, "init> {line}").map_err(io)?;
-        let addr = |w: Option<&&str>| -> Result<u32, String> {
+        let addr = |w: Option<&&str>| -> Result<u64, String> {
             let w = w.ok_or(format!("{line}: missing address"))?;
             let a = w.split(':').next().unwrap_or("");
-            u32::from_str_radix(a.trim_start_matches("0x"), 16).map_err(|e| format!("{line}: {e}"))
+            u32::from_str_radix(a.trim_start_matches("0x"), 16).map(u64::from).map_err(|e| format!("{line}: {e}"))
         };
         match words.as_slice() {
             ["quit"] => return Ok(false),
@@ -419,8 +419,7 @@ impl Console {
             ["load", "addr", rest @ ..] if self.arch.is_some() => {
                 let a = addr(rest.first())?;
                 // with facts, the function has the name the listing gives it
-                let listed =
-                    self.arch.as_ref().filter(|_| self.facts).and_then(|arch| arch.function_name(u64::from(a)));
+                let listed = self.arch.as_ref().filter(|_| self.facts).and_then(|arch| arch.function_name(a));
                 let name = self
                     .stored_name(a)
                     .or(rest.get(1).map(|n| n.to_string()))
@@ -430,8 +429,8 @@ impl Console {
                 // `IfcAddrrangeLoad`: the function joins the global scope (`addFunction`), where
                 // constants and variables at its address find it. One already mapped there stays
                 // (the C++ warns of the overlap and adds a second symbol; not ported)
-                if let Some(arch) = self.arch.as_mut().filter(|arch| !arch.functions.contains_key(&u64::from(a))) {
-                    arch.add_function(u64::from(a), name.clone());
+                if let Some(arch) = self.arch.as_mut().filter(|arch| !arch.functions.contains_key(&a)) {
+                    arch.add_function(a, name.clone());
                 }
                 self.flowed.insert(a);
                 self.function = Some((a, name));
@@ -446,7 +445,7 @@ impl Console {
                 // a name in the store wins; `load function` still finds the given one
                 let name = self.stored_name(a).unwrap_or_else(|| given.clone());
                 let arch = self.arch.as_mut().ok_or("map function: no program loaded")?;
-                arch.add_function(u64::from(a), name.clone());
+                arch.add_function(a, name.clone());
                 // a name mapped twice finds the first (`findFirstByName`: the lowest dedup number)
                 self.functions.entry(given).or_insert(a);
                 self.functions.entry(name.clone()).or_insert(a);
@@ -467,8 +466,8 @@ impl Console {
             // `map externalref <slot> <refaddr> [<name>]`: the slot's symbol (read-only lookups skip it)
             ["map", "externalref", slot, refaddr, name @ ..] => {
                 let arch = self.arch.as_mut().ok_or("map externalref: no program loaded")?;
-                let slot = u64::from(addr(Some(slot))?);
-                arch.add_externref(slot, u64::from(addr(Some(refaddr))?));
+                let slot = addr(Some(slot))?;
+                arch.add_externref(slot, addr(Some(refaddr))?);
                 if let Some(name) = name.first() {
                     arch.name_externref(slot, name.to_string());
                 }
@@ -486,13 +485,13 @@ impl Console {
                     return Err("Bad address range".into());
                 }
                 let arch = self.arch.as_mut().ok_or("No load image present")?;
-                arch.sleigh.set_context_region(name, value, start.into(), end.into()).map_err(|e| e.to_string())?;
+                arch.sleigh.set_context_region(name, value, start, end).map_err(|e| e.to_string())?;
             }
             // `adjust vma <n>`: ghidra-rs's ELF image is already where Ghidra loads it
             ["adjust", "vma", n] => {
                 let arch = self.arch.as_ref().ok_or("No load image present")?;
                 let n = u64::from_str_radix(n.trim_start_matches("0x"), 16).map_err(|e| format!("{line}: {e}"))?;
-                if n != u64::from(arch.image.elf_adjust) {
+                if n != arch.image.elf_adjust {
                     return Err(format!("{line}: not ported: an adjustment other than the image's own"));
                 }
             }
@@ -552,7 +551,7 @@ impl Console {
                 let arch = self.arch.as_mut().ok_or("readonly: no program loaded")?;
                 let size =
                     range.split_once(':').and_then(|(_, s)| s.parse().ok()).ok_or(format!("{line}: bad size"))?;
-                arch.add_readonly(u64::from(addr(Some(range))?), size);
+                arch.add_readonly(addr(Some(range))?, size);
                 writeln!(out, "Successfully marked range as readonly").map_err(io)?;
             }
             // `IfcFlowOverride`: `override flow <address> branch|call|callreturn|return` on the
@@ -567,13 +566,13 @@ impl Console {
                 if self.flowed.contains(f) {
                     return Err(format!("{line}: not ported: a flow override on a function already loaded"));
                 }
-                self.call_returns.entry(*f).or_default().insert(u64::from(addr(Some(a))?));
+                self.call_returns.entry(*f).or_default().insert(addr(Some(a))?);
                 writeln!(out, "Successfully added flow override").map_err(io)?;
             }
             ["fixup", "apply", fixup, func] => {
                 let arch = self.arch.as_mut().ok_or("fixup apply: no program loaded")?;
                 let a = *self.functions.get(*func).ok_or(format!("Unknown function name: {func}"))?;
-                arch.apply_fixup(fixup, u64::from(a)).map_err(|e| e.to_string())?;
+                arch.apply_fixup(fixup, a).map_err(|e| e.to_string())?;
                 writeln!(out, "Successfully applied callfixup").map_err(io)?;
             }
             ["decompile"] => {
@@ -611,8 +610,8 @@ impl Console {
                 let mut locked_locals = Vec::new();
                 if let Some(arch) = &mut self.arch {
                     for (&f, decl) in self.store.iter().flat_map(|s| &s.protos) {
-                        if arch.functions.contains_key(&u64::from(f)) {
-                            crate::decomp::lock_function(arch, u64::from(f), decl)
+                        if arch.functions.contains_key(&f) {
+                            crate::decomp::lock_function(arch, f, decl)
                                 .map_err(|e| format!("store: proto 0x{f:08x}: {e}"))?;
                         }
                     }
@@ -623,13 +622,13 @@ impl Console {
                         locked_locals.push(local.map_err(|e| e.to_string())?);
                     }
                 }
-                self.fd = Some(Funcdata::new(u64::from(*a)));
+                self.fd = Some(Funcdata::new(*a));
                 if let (Some(fd), Some(arch)) = (&mut self.fd, &self.arch) {
                     fd.types = arch.types.clone();
                     fd.locked_locals = locked_locals;
                     fd.call_returns = self.call_returns.get(a).cloned().unwrap_or_default();
                     // the function symbol's prototype (`Funcdata::funcp`), locked by `parse line`
-                    if let Some(p) = arch.function_proto(u64::from(*a)) {
+                    if let Some(p) = arch.function_proto(*a) {
                         fd.proto = p;
                     }
                 }
@@ -641,7 +640,7 @@ impl Console {
                 // the store's comments join the listing's (`print C` places those of the function)
                 if let (Some(fd), Some(s)) = (&mut self.fd, &self.store) {
                     for (&c, text) in &s.comments {
-                        crate::decomp::add_comment(fd, u64::from(c), text);
+                        crate::decomp::add_comment(fd, c, text);
                     }
                 }
                 self.actions = set.is_ok().then_some(actions);
@@ -673,8 +672,7 @@ impl Console {
                     .and_then(|s| s.strip_prefix("line"))
                     .unwrap_or("");
                 let functions = &self.functions;
-                crate::decomp::parse_line(arch, text, &|n| functions.get(n).map(|&a| u64::from(a)))
-                    .map_err(|e| e.to_string())?;
+                crate::decomp::parse_line(arch, text, &|n| functions.get(n).copied()).map_err(|e| e.to_string())?;
             }
             // `IfcPrintMap` without a name: the local scope of the current function
             ["print", "map"] => {
@@ -716,14 +714,14 @@ impl Console {
                 };
                 if *from == fname {
                     let arch = self.arch.as_mut().ok_or("rename: no program loaded")?;
-                    if let Some(f) = arch.functions.get_mut(&u64::from(a)) {
+                    if let Some(f) = arch.functions.get_mut(&a) {
                         f.name = to.to_string();
                     }
                     self.functions.entry(to.to_string()).or_insert(a);
                     self.function = Some((a, to.to_string()));
                     store.names.insert(a, to.to_string());
                 } else {
-                    let Some(fd) = self.fd.as_mut().filter(|fd| fd.entry == u64::from(a)) else {
+                    let Some(fd) = self.fd.as_mut().filter(|fd| fd.entry == a) else {
                         return Err(format!("rename: {from} is not the function; decompile it to rename a variable"));
                     };
                     if !crate::decomp::rename_variable(fd, from, to).map_err(|e| e.to_string())? {
@@ -768,7 +766,7 @@ impl Console {
                     return Err("retype: no project store (--store)".into());
                 };
                 let arch = self.arch.as_mut().ok_or("retype: no program loaded")?;
-                let Some(fd) = self.fd.as_ref().filter(|fd| fd.entry == u64::from(a)) else {
+                let Some(fd) = self.fd.as_ref().filter(|fd| fd.entry == a) else {
                     return Err(format!("retype: decompile {fname} first"));
                 };
                 let ty = ty.join(" ");

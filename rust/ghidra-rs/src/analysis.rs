@@ -52,12 +52,12 @@ pub enum Flow {
 pub struct Ins {
     pub len: u8,
     pub flow: Flow,
-    pub target: Option<u32>,   // direct flow target
-    pub slot: Option<u32>,     // memory operand of an indirect call/jump through a constant address
-    pub computed: Option<u32>, // code target of another indirect call/jump, from the local fold
-    pub refs: Vec<u32>,        // data references: constant addresses inside the image
-    pub rw: Vec<u32>,          // a memory operand's READ and WRITE references: `refs` (the rest are DATA) or `load`'s
-    pub code_imms: Vec<u32>,   // immediates that point into an executable section
+    pub target: Option<u64>,   // direct flow target
+    pub slot: Option<u64>,     // memory operand of an indirect call/jump through a constant address
+    pub computed: Option<u64>, // code target of another indirect call/jump, from the local fold
+    pub refs: Vec<u64>,        // data references: constant addresses inside the image
+    pub rw: Vec<u64>,          // a memory operand's READ and WRITE references: `refs` (the rest are DATA) or `load`'s
+    pub code_imms: Vec<u64>,   // immediates that point into an executable section
     pub nop: bool,             // no p-code (ENDBR64), which getThunkedAddr steps over
     pub inner: bool,           // a p-code branch inside the instruction (MINSS, CMOVcc): it splits a basic block
     pub load: u8,              // bytes of a LOAD, not a pointer's size, through a folded address: READ in `rw` only
@@ -67,8 +67,8 @@ pub struct Ins {
 /// executable blocks that a memory operand reads or writes (Ghidra's READ and WRITE references).
 #[derive(Default)]
 struct Refs {
-    dests: BTreeSet<u32>,
-    reads: HashSet<u32>,
+    dests: BTreeSet<u64>,
+    reads: HashSet<u64>,
 }
 
 impl Ins {
@@ -79,56 +79,56 @@ impl Ins {
 
 #[derive(Clone)]
 pub struct Analysis {
-    pub text_start: u32,
-    pub text_end: u32,
-    code_lo: u32, // span of the executable sections, which `owner` covers
-    code_hi: u32,
-    pub insns: BTreeMap<u32, Ins>,
-    pub tables: HashMap<u32, Vec<u32>>, // switch jump -> case targets
-    pub funcs: BTreeSet<u32>,
-    pub noreturn: HashSet<u32>, // functions and IAT slots that do not return
+    pub text_start: u64,
+    pub text_end: u64,
+    code_lo: u64, // span of the executable sections, which `owner` covers
+    code_hi: u64,
+    pub insns: BTreeMap<u64, Ins>,
+    pub tables: HashMap<u64, Vec<u64>>, // switch jump -> case targets
+    pub funcs: BTreeSet<u64>,
+    pub noreturn: HashSet<u64>, // functions and IAT slots that do not return
     /// Calls of a non-returning function that keep their fallthrough: Java's setNoFallThru
     /// overrides only the calls of the address the no-return analyzer found, so the calls made
     /// before the mark to another thunk of the same function, or to the thunked function, fall
     /// through still (the disassembler overrides the calls it makes later: isNoReturnCall).
-    pub fallthru: HashSet<u32>,
+    pub fallthru: HashSet<u64>,
     /// Jumps through a slot past a function's entry, which Java's Reference analyzer may make
     /// a thunk (CreateThunkFunctionCmd.isThunk on the holding function, not ported).
-    slot_jumps_inside: HashSet<u32>,
+    slot_jumps_inside: HashSet<u64>,
     /// PIC switch jumps (`pic_switch_table`) whose table, bound or cases were not found.
-    pub pic_switch_misses: BTreeSet<u32>,
+    pub pic_switch_misses: BTreeSet<u64>,
     /// MIPS: computed jumps (`jr` of a register other than `ra`) `mips_switch_table` found no
     /// table and bound for.
-    pub mips_switch_misses: BTreeSet<u32>,
+    pub mips_switch_misses: BTreeSet<u64>,
     /// AArch64: the `br` of a switch whose table or bound `aarch64_switch_table` did not find.
-    pub aarch64_switch_misses: BTreeSet<u32>,
+    pub aarch64_switch_misses: BTreeSet<u64>,
     /// ARM: the `tbb`/`tbh` of a switch whose bound or cases `arm::switch` did not find.
-    pub arm_switch_misses: BTreeSet<u32>,
+    pub arm_switch_misses: BTreeSet<u64>,
     /// MIPS: every code address a walk of `propagate` found a `jalr` to call. An instruction
     /// has one `computed`; Java makes a COMPUTED_CALL reference for each value a flow brings
     /// (cases of a switch that set a register and share one `jalr`).
-    computed_calls: BTreeSet<u32>,
+    computed_calls: BTreeSet<u64>,
     /// The `<possiblefuncstart/>` matches of the last Function Start Search, for its delayed
     /// task (MIPS, and x86 with x86win_patterns.xml).
-    possible_starts: BTreeSet<u32>,
+    possible_starts: BTreeSet<u64>,
     /// what the PowerPC switch hook keeps between jumps (`hooks::decompiler_switch`)
     pub(crate) decomp_switch: hooks::DecompSwitch,
     /// Function Start Search on x86-64: undefined bytes after something defined where a
     /// `<funcstart after="defined"/>` pattern matches (`start_search_gcc64`; none is applied).
-    start_after_defined: BTreeSet<u32>,
-    pub bodies: BTreeMap<u32, Vec<u32>>, // function -> sorted instruction addresses
+    start_after_defined: BTreeSet<u64>,
+    pub bodies: BTreeMap<u64, Vec<u64>>, // function -> sorted instruction addresses
     /// Pointer data, slot -> pointer: Create Address Tables' (`disassemble` with constants) and,
     /// on PowerPC, the ELF loader's `.got*` pointers (`Image::elf_pointers`)
-    pub table_slots: BTreeMap<u32, u32>,
+    pub table_slots: BTreeMap<u64, u64>,
     /// GCC Exception Handlers' references to code (PowerPC; `gccexcept::frames`), (from, to,
     /// flow): the INDIRECTION references of `.eh_frame_hdr`'s table, a flow type, and the DATA
     /// references of the FDEs' PcBegin fields
-    pub frame_refs: Vec<(u32, u32, bool)>,
-    pub vf_slots: BTreeMap<u32, u32>, // the RTTI analyzer's vftables (`vf_tables`): slot -> virtual function
+    pub frame_refs: Vec<(u64, u64, bool)>,
+    pub vf_slots: BTreeMap<u64, u64>, // the RTTI analyzer's vftables (`vf_tables`): slot -> virtual function
     fpu_ip: Option<(u32, u64)>,       // FPUInstructionPointer, which x87 constructors set to inst_start
-    purge: HashMap<u32, u32>,         // function -> bytes its RETs pop (RET n), where they agree
+    purge: HashMap<u64, u32>,         // function -> bytes its RETs pop (RET n), where they agree
     /// The purge X86 Function Callee Purge set, by function (`callee_purge`); none is unknown.
-    pub callee_purges: HashMap<u32, u32>,
+    pub callee_purges: HashMap<u64, u32>,
     /// The call fixups of the facts' walks (`call_fixups`; empty otherwise): a direct call to
     /// one runs it in place of the CALL.
     fixups: Fixups,
@@ -143,19 +143,19 @@ pub struct Analysis {
     stackshift: Option<u32>,
     /// Flow overrides of the project store (`store.rs`), by instruction: CALL_RETURN (true) or
     /// none (false) in place of what `call_return` derives. Empty without a store.
-    pub overrides: HashMap<u32, bool>,
+    pub overrides: HashMap<u64, bool>,
     /// Bodies the store sets (inclusive address ranges) in place of the flow from the entry.
-    pub fixed_bodies: BTreeMap<u32, Vec<(u32, u32)>>,
+    pub fixed_bodies: BTreeMap<u64, Vec<(u64, u64)>>,
     /// Thunk marks of the store: the thunked function, or `None` for "not a thunk".
-    pub thunks: HashMap<u32, Option<u32>>,
+    pub thunks: HashMap<u64, Option<u64>>,
     /// The thunks CreateFunctionCmd made (`resolve_thunk`): thunk -> thunked function.
-    pub thunk_of: BTreeMap<u32, u32>,
+    pub thunk_of: BTreeMap<u64, u64>,
     /// AArch64: the thunks of an external function that `plt_thunks` and `pattern_thunk` made:
     /// thunk -> the import slot its PLT entry jumps through.
-    pub ext_thunks: HashMap<u32, u32>,
+    pub ext_thunks: HashMap<u64, u64>,
     /// During `run`: the function whose body holds each instruction (Ghidra's bodies do not
     /// overlap); emptied when `run` ends.
-    body_owner: HashMap<u32, u32>,
+    body_owner: HashMap<u64, u64>,
     /// What `run` met that is not ported, one line each, for the caller to print.
     pub warnings: Vec<String>,
     /// decodes of a direct flow whose target is past 32 bits (out of the image), for a warning
@@ -173,7 +173,6 @@ pub(crate) const AARCH64_CSPEC: &str = include_str!("../../../Ghidra/Processors/
 /// The compiler spec of PowerPC:BE:32:default (`default` in ppc.ldefs), read as data at build time
 pub(crate) const PPC32_CSPEC: &str = include_str!("../../../Ghidra/Processors/PowerPC/data/languages/ppc_32.cspec");
 
-/// A little-endian pointer of 4 or 8 bytes; None past 32 bits.
 /// ElfSymbol.isColdSymbol's pattern `.+\.cold((\.[0-9]+)?)` (ElfSymbol.java:96-98), a whole match.
 fn is_cold(name: &str) -> bool {
     let tail = |t: &str| {
@@ -182,24 +181,24 @@ fn is_cold(name: &str) -> bool {
     name.match_indices(".cold").any(|(i, _)| i > 0 && tail(&name[i + 5..]))
 }
 
-/// A pointer of 4 or 8 bytes in the byte order given (None past 32 bits).
-fn ptr_value(b: &[u8], big_endian: bool) -> Option<u32> {
+/// A pointer of 4 or 8 bytes in the byte order given.
+fn ptr_value(b: &[u8], big_endian: bool) -> Option<u64> {
     match (b.len(), big_endian) {
-        (4, false) => Some(u32::from_le_bytes(b.try_into().ok()?)),
-        (4, true) => Some(u32::from_be_bytes(b.try_into().ok()?)),
-        (_, false) => u32::try_from(u64::from_le_bytes(b.try_into().ok()?)).ok(),
-        (_, true) => u32::try_from(u64::from_be_bytes(b.try_into().ok()?)).ok(),
+        (4, false) => Some(u32::from_le_bytes(b.try_into().ok()?).into()),
+        (4, true) => Some(u32::from_be_bytes(b.try_into().ok()?).into()),
+        (_, false) => Some(u64::from_le_bytes(b.try_into().ok()?)),
+        (_, true) => Some(u64::from_be_bytes(b.try_into().ok()?)),
     }
 }
 
 /// Disjoint inclusive address ranges (Ghidra's AddressSet, for one space), first -> last.
 #[derive(Default)]
-struct RangeSet(BTreeMap<u32, u32>);
+struct RangeSet(BTreeMap<u64, u64>);
 
 impl RangeSet {
-    fn add(&mut self, mut lo: u32, mut hi: u32) {
+    fn add(&mut self, mut lo: u64, mut hi: u64) {
         // merge every range that overlaps or touches [lo, hi]
-        let touching: Vec<(u32, u32)> = self
+        let touching: Vec<(u64, u64)> = self
             .0
             .range(..=hi.saturating_add(1))
             .rev()
@@ -214,8 +213,8 @@ impl RangeSet {
         self.0.insert(lo, hi);
     }
 
-    fn remove(&mut self, lo: u32, hi: u32) {
-        let hit: Vec<(u32, u32)> =
+    fn remove(&mut self, lo: u64, hi: u64) {
+        let hit: Vec<(u64, u64)> =
             self.0.range(..=hi).rev().take_while(|&(_, &h)| h >= lo).map(|(&l, &h)| (l, h)).collect();
         for (l, h) in hit {
             self.0.remove(&l);
@@ -228,21 +227,21 @@ impl RangeSet {
         }
     }
 
-    fn ranges(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+    fn ranges(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
         self.0.iter().map(|(&l, &h)| (l, h))
     }
 
-    fn contains(&self, a: u32) -> bool {
+    fn contains(&self, a: u64) -> bool {
         self.0.range(..=a).next_back().is_some_and(|(_, &h)| h >= a)
     }
 }
 
 impl Analysis {
-    pub fn is_text(&self, a: u32) -> bool {
+    pub fn is_text(&self, a: u64) -> bool {
         a >= self.text_start && a < self.text_end
     }
 
-    fn is_code(&self, img: &Image, a: u32) -> bool {
+    fn is_code(&self, img: &Image, a: u64) -> bool {
         a >= self.code_lo && a < self.code_hi && img.block_of(a).is_some_and(|s| s.exec)
     }
 }
@@ -261,15 +260,15 @@ mod tests {
         assert_eq!(s.ranges().collect::<Vec<_>>(), [(10, 40)]);
         s.remove(15, 35);
         assert_eq!(s.ranges().collect::<Vec<_>>(), [(10, 14), (36, 40)]);
-        s.add(0, u32::MAX);
+        s.add(0, u64::MAX);
         s.remove(0, 5);
-        assert_eq!(s.ranges().collect::<Vec<_>>(), [(6, u32::MAX)]);
+        assert_eq!(s.ranges().collect::<Vec<_>>(), [(6, u64::MAX)]);
     }
 
     /// An analysis of `insns` alone (no image), with a function at each of `funcs` made in
     /// order as CreateFunctionCmd makes it.
-    pub(super) fn bare(insns: &[(u32, Flow, Option<u32>)], funcs: &[u32]) -> (Analysis, BTreeSet<u32>) {
-        let ins = |&(a, flow, target): &(u32, Flow, Option<u32>)| {
+    pub(super) fn bare(insns: &[(u64, Flow, Option<u64>)], funcs: &[u64]) -> (Analysis, BTreeSet<u64>) {
+        let ins = |&(a, flow, target): &(u64, Flow, Option<u64>)| {
             let i = Ins {
                 len: 1,
                 flow,

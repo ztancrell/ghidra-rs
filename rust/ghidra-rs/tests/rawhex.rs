@@ -54,7 +54,7 @@ fn objcopy_conversions_hold_the_sections_at_their_addresses() {
             // a section may lie in more than one block: an Intel HEX block ends at each base
             let mut done = 0;
             while done < want.len() {
-                let a = u32::try_from(addr + done as u64).expect("an address of 32 bits");
+                let a = u64::from(u32::try_from(addr + done as u64).expect("an address of 32 bits"));
                 let block = img.block_of(a).unwrap_or_else(|| panic!("{suffix}: no block at {a:#x}"));
                 let at = (a - block.addr) as usize;
                 let n = (block.data.len() - at).min(want.len() - done);

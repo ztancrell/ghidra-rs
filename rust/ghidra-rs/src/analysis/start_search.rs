@@ -68,11 +68,11 @@ const POST_PUSH_MOV: [Pat; 1] = [&[(0x50, 0xf8), (0x8b, 0xff), (0x44, 0xc7), (0x
 #[derive(Default, Debug, PartialEq, Eq)]
 pub(super) struct StartHits {
     /// `<funcstart/>` matches to make a function at
-    pub(super) funcs: BTreeSet<u32>,
+    pub(super) funcs: BTreeSet<u64>,
     /// `<possiblefuncstart/>` matches, for the delayed creator; none is in `funcs`
-    pub(super) possible: BTreeSet<u32>,
+    pub(super) possible: BTreeSet<u64>,
     /// the matches of both at undefined bytes: to disassemble
-    pub(super) disassemble: BTreeSet<u32>,
+    pub(super) disassemble: BTreeSet<u64>,
 }
 
 pub(super) fn matches(bytes: &[u8], pat: &[(u8, u8)]) -> bool {
@@ -106,7 +106,7 @@ const START_LABELS: [(&str, &str, bool); 7] = [
 // `validcode="function"` are function starts as well; `start_hits_x86` does not search them,
 // and the `noreturn` of `__break` does not reach the flow of its callers.
 // Upgrade: the labelled patterns in `start_hits_x86`, their labels and `noreturn` in `Analysis`.
-pub(crate) fn start_label(img: &Image, a: u32) -> Option<(&'static str, bool)> {
+pub(crate) fn start_label(img: &Image, a: u64) -> Option<(&'static str, bool)> {
     if !matches!(img.lang.start_search, StartSearch::X86Win) {
         return None;
     }
@@ -403,7 +403,7 @@ impl Analysis {
         sl: &Sleigh,
         p: &mut crate::sleigh::Parse,
         owner: &mut [u8],
-        queue: &mut Vec<u32>,
+        queue: &mut Vec<u64>,
     ) -> Result<(), String> {
         let sets = start_patterns(GCC64_PATTERNS)?;
         loop {
@@ -412,7 +412,7 @@ impl Analysis {
             for sec in img.sections.iter().filter(|s| s.exec) {
                 let d = &sec.data;
                 for o in 0..d.len() {
-                    let a = sec.addr + o as u32;
+                    let a = sec.addr + o as u64;
                     let at = (a - self.code_lo) as usize;
                     if owner[at] != 0 {
                         continue;
@@ -462,10 +462,10 @@ impl Analysis {
         p: &mut crate::sleigh::Parse,
         owner: &[u8],
         sets: &[StartSet],
-        addrs: impl Iterator<Item = u32>,
-        pure_data: &HashSet<u32>,
+        addrs: impl Iterator<Item = u64>,
+        pure_data: &HashSet<u64>,
     ) -> StartHits {
-        let mut flows: HashSet<u32> = self.tables.values().flatten().copied().collect();
+        let mut flows: HashSet<u64> = self.tables.values().flatten().copied().collect();
         for i in self.insns.values() {
             flows.extend(i.target);
             flows.extend(i.computed);
@@ -539,13 +539,13 @@ impl Analysis {
         sl: &Sleigh,
         p: &mut crate::sleigh::Parse,
         owner: &mut [u8],
-        queue: &mut Vec<u32>,
+        queue: &mut Vec<u64>,
     ) -> Result<(), String> {
         let sets = start_patterns(xml)?;
         let (mut starts, mut possible) = (Vec::new(), Vec::new());
         // what a reference that is no plain data reference comes to (`in_function_above`): the
         // flows, the READ and WRITE destinations and the locations of `.eh_frame_hdr`'s table
-        let mut flows: HashSet<u32> = HashSet::new();
+        let mut flows: HashSet<u64> = HashSet::new();
         if img.lang.pairs_in_code {
             flows.extend(self.tables.values().flatten());
             for i in self.insns.values() {
@@ -557,7 +557,7 @@ impl Analysis {
         }
         for sec in img.sections.iter().filter(|s| s.exec) {
             for o in (0..sec.data.len()).step_by(4) {
-                let a = sec.addr + o as u32;
+                let a = sec.addr + o as u64;
                 let covered = owner[(a - self.code_lo) as usize];
                 if covered != 0 && !(img.lang.pairs_in_code && covered == 1) {
                     continue;
@@ -593,7 +593,7 @@ impl Analysis {
     }
 
     /// `Listing.getInstructionContaining`, from the bytes' owners: the instruction that holds `a`.
-    pub(super) fn instruction_containing(&self, owner: &[u8], a: u32) -> Option<u32> {
+    pub(super) fn instruction_containing(&self, owner: &[u8], a: u64) -> Option<u64> {
         if a < self.code_lo || a >= self.code_hi {
             return None;
         }
@@ -601,7 +601,7 @@ impl Analysis {
         while o > 0 && owner[o] == 2 {
             o -= 1;
         }
-        (owner[o] == 1).then(|| self.code_lo + o as u32)
+        (owner[o] == 1).then(|| self.code_lo + o as u64)
     }
 
     /// FunctionStartAction.checkAlreadyInFunctionAbove (FunctionStartAnalyzer.java:475-530).
@@ -609,13 +609,13 @@ impl Analysis {
     /// function. Without one: whether the instruction before falls through to `a`, or a
     /// reference that is not a plain data reference comes to `a` (`flows`: every flow, READ and
     /// WRITE destination).
-    pub(super) fn in_function_above(&self, owner: &[u8], a: u32, flows: &HashSet<u32>) -> bool {
+    pub(super) fn in_function_above(&self, owner: &[u8], a: u64, flows: &HashSet<u64>) -> bool {
         let before = a.checked_sub(1).and_then(|b| self.instruction_containing(owner, b));
         if let Some(above) = before.and_then(|b| self.body_owner.get(&b)) {
             return self.body_owner.get(&a) == Some(above);
         }
-        let falls = |b: u32| {
-            self.insns.get(&b).is_some_and(|i| i.falls_through() && !self.call_return(b, i) && b + i.len as u32 == a)
+        let falls = |b: u64| {
+            self.insns.get(&b).is_some_and(|i| i.falls_through() && !self.call_return(b, i) && b + i.len as u64 == a)
         };
         before.is_some_and(falls) || flows.contains(&a)
     }
@@ -628,9 +628,9 @@ impl Analysis {
         &self,
         img: &Image,
         owner: &[u8],
-        a: u32,
-        flows: &HashSet<u32>,
-        pure_data: &HashSet<u32>,
+        a: u64,
+        flows: &HashSet<u64>,
+        pure_data: &HashSet<u64>,
     ) -> bool {
         if img.block_of(a).is_none_or(|s| s.addr == a) {
             return true;
@@ -648,8 +648,8 @@ impl Analysis {
     // lean: Java's references here are those its Reference, Data Reference and constant
     // analyzers made by then; these are the constants the local fold sees. Upgrade: a reference
     // store kept by the analyzers of the queue
-    pub(super) fn pure_data_refs(&self) -> HashSet<u32> {
-        let mut refs: HashSet<u32> = self.table_slots.values().copied().collect();
+    pub(super) fn pure_data_refs(&self) -> HashSet<u64> {
+        let mut refs: HashSet<u64> = self.table_slots.values().copied().collect();
         for i in self.insns.values() {
             refs.extend(i.refs.iter().filter(|r| !i.rw.contains(r)));
             refs.extend(&i.code_imms);
@@ -671,10 +671,10 @@ impl Analysis {
         &self,
         img: &Image,
         owner: &[u8],
-        addrs: impl Iterator<Item = u32>,
-        pure_data: &HashSet<u32>,
+        addrs: impl Iterator<Item = u64>,
+        pure_data: &HashSet<u64>,
     ) -> StartHits {
-        let mut flows: HashSet<u32> = self.tables.values().flatten().copied().collect();
+        let mut flows: HashSet<u64> = self.tables.values().flatten().copied().collect();
         for i in self.insns.values() {
             flows.extend(i.target);
             flows.extend(i.computed);
@@ -720,7 +720,7 @@ impl Analysis {
         sl: &Sleigh,
         p: &mut crate::sleigh::Parse,
         owner: &mut [u8],
-        queue: &mut Vec<u32>,
+        queue: &mut Vec<u64>,
         hits: StartHits,
         sweep: bool,
     ) {
@@ -750,14 +750,14 @@ impl Analysis {
         sl: &Sleigh,
         p: &mut crate::sleigh::Parse,
         owner: &mut [u8],
-        queue: &mut Vec<u32>,
+        queue: &mut Vec<u64>,
     ) {
         loop {
             let before = self.funcs.len();
             for sec in img.sections.iter().filter(|s| s.exec) {
                 let d = &sec.data;
                 for o in 1..d.len() {
-                    let a = sec.addr + o as u32;
+                    let a = sec.addr + o as u64;
                     if owner[(a - self.code_lo) as usize] != 0 {
                         continue;
                     }
