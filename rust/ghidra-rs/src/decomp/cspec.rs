@@ -71,6 +71,9 @@ pub(crate) struct CompilerSpec {
     /// `<spacebase>`: the registers that are the base of a space of their own, beside the stack
     /// pointer (`Architecture::decodeSpacebase`; MIPS `gp`): space, offset, size
     pub(crate) spacebases: Vec<(u32, u64, u32)>,
+    /// the storage of each `<prefersplit>` record (space, offset, size), which
+    /// PreferSplitManager splits in half (`Architecture::splitrecords`)
+    pub(crate) prefer_split: Vec<(u32, u64, u32)>,
 }
 
 /// The `.sla`'s register and space names, for resolving the spec's `<register name=..>`.
@@ -146,6 +149,7 @@ impl CompilerSpec {
         let mut unported = Vec::new();
         let mut funcptr_align = 0;
         let mut spacebases = Vec::new();
+        let mut prefer_split = Vec::new();
         let mut spacebase_names = Vec::new();
         for el in &root.kids {
             match el.name.as_str() {
@@ -237,6 +241,19 @@ impl CompilerSpec {
                 // reference runs with has these elements removed (tools/mips-decomp.sh) and the
                 // user op stays a CALLOTHER; skipping them here is the same spec
                 "callotherfixup" if el.kid("pcode").is_some_and(|p| p.attr("dynamic") == Some("true")) => {}
+                // Architecture::decodePreferSplit: the storage of each record; the split offset
+                // is half its size. What is done with them: `heritage::prefer_split_guard`
+                "prefersplit" => {
+                    if el.req("style")? != "inhalf" {
+                        return err(format!("Unknown prefersplit style: {}", el.req("style")?));
+                    }
+                    for r in &el.kids {
+                        if r.name != "register" {
+                            return err(format!("<prefersplit>: <{}> is not supported", r.name));
+                        }
+                        prefer_split.push(names.register(r.req("name")?)?);
+                    }
+                }
                 // `UserOpManage::decodeSegmentOp`
                 "segmentop" => userops.decode(el, sleigh, names)?,
                 n => return err(format!("<compiler_spec>: <{n}> is not supported")),
@@ -258,6 +275,7 @@ impl CompilerSpec {
             global,
             funcptr_align,
             spacebases,
+            prefer_split,
         })
     }
 }

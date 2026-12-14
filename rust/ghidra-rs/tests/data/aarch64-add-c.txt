@@ -1,0 +1,7 @@
+init> print C
+
+int8 func_0x00101000(int8 param_1,int8 param_2)
+
+{
+  return param_1 + param_2;
+}

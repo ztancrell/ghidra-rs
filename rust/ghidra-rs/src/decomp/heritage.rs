@@ -289,6 +289,33 @@ impl Heritage {
     }
 }
 
+/// The start of `PreferSplitManager::splitVarnode` (prefersplit.cc), for the guard of
+/// `heritage`: a varnode with the storage of a `<prefersplit>` record that is written by a COPY,
+/// PIECE, LOAD or INT_ZEXT and not read, or is free and read once, by a COPY, SUBPIECE or STORE.
+/// The C++ goes on to the test of each case (testDefiningCopy, testPiece, ...) and splits where
+/// it passes.
+fn prefer_split_guard(fd: &Funcdata, arch: &Arch) -> Result<()> {
+    for &(space, off, size) in &arch.spec.prefer_split {
+        for id in fd.loc_at(Space::Sleigh(space), off, size) {
+            let v = fd.vn(id);
+            let split = match (v.def, &v.descend[..]) {
+                (Some(def), []) => {
+                    matches!(fd.op(def).opc, Opcode::Copy | Opcode::Piece | Opcode::Load | Opcode::IntZext)
+                }
+                (None, &[read]) if v.is_free() => {
+                    matches!(fd.op(read).opc, Opcode::Copy | Opcode::Subpiece | Opcode::Store)
+                }
+                _ => false,
+            };
+            if split {
+                let name = arch.register_name(space, off, size).map_or("?", |r| r.0);
+                return err(format!("<prefersplit>: PreferSplitManager is not ported ({name} would be split in half)"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Port of `Funcdata::opHeritage` (`Heritage::heritage`): one heritage pass.
 pub(crate) fn heritage(fd: &mut Funcdata, arch: &Arch) -> Result<()> {
     fd.build_loc();
@@ -296,8 +323,15 @@ pub(crate) fn heritage(fd: &mut Funcdata, arch: &Arch) -> Result<()> {
         build_adt(fd);
     }
     process_joins(fd, arch)?;
-    // PreferSplitManager: x86 declares no <prefersplit> ranges
     let pass = fd.heritage.pass;
+    // PreferSplitManager (prefersplit.cc) splits the varnodes of the `<prefersplit>` records in
+    // pass 0 (AARCH64.cspec: q0 to q31, in half; x86's specs declare none).
+    // lean: not ported; a varnode it may split stops the decompile loudly. The guard is
+    // splitVarnode's choice by opcode without each case's own test, so it stops at some
+    // varnodes the C++ leaves whole and passes none it splits. Upgrade: the port
+    if pass == 0 {
+        prefer_split_guard(fd, arch)?;
+    }
     for (i, sp) in arch.sleigh.spaces.iter().enumerate() {
         // the space's heritage delay from the .sla (`AddrSpace::getDelay`), none if not heritaged
         let Some(delay) = sp.delay else { continue };

@@ -128,7 +128,7 @@ fn language(image: &Image) -> Result<(Sleigh, String, &'static str), String> {
     let (cspec, desc) = (lang.cspec, lang.desc);
     let cspec_path = path.with_file_name(cspec);
     let cspec = std::fs::read_to_string(&cspec_path).map_err(|e| format!("{}: {e}", cspec_path.display()))?;
-    Sleigh::refuse_truncated(&path)?;
+    Sleigh::refuse_truncated(&path, lang.id)?;
     Ok((Sleigh::load(&path)?, cspec, desc))
 }
 
@@ -136,8 +136,13 @@ fn language(image: &Image) -> Result<(Sleigh, String, &'static str), String> {
 /// of ghidra-allegrex's `allegrex.ldefs`.
 pub const ALLEGREX_ARCH: &str = "Allegrex:LE:32:default:default";
 
+/// The `arch` of the `<binaryimage>` file `ghidra-rs elf-xml` writes of an AArch64 ELF: the
+/// language and the `default` compiler of AARCH64.ldefs.
+pub const AARCH64_ARCH: &str = "AARCH64:LE:64:v8A:default";
+
 /// A `<binaryimage>` file (`LoadImageXml::open`): each `<bytechunk>` of the ram space is a
-/// block, read-only by its `readonly` attribute. Only the arch [`ALLEGREX_ARCH`] is taken.
+/// block, read-only by its `readonly` attribute. Only the archs [`ALLEGREX_ARCH`]
+/// and [`AARCH64_ARCH`] are taken.
 /// lean: `<symbol>` elements and any other arch are refused, so the upstream datatests still
 /// do not load; reading the arch's language from the `.ldefs` files is the way to them.
 fn binaryimage(text: &str) -> Result<Image, String> {
@@ -145,9 +150,14 @@ fn binaryimage(text: &str) -> Result<Image, String> {
     if root.name != "binaryimage" {
         return Err("Missing binaryimage tag".into());
     }
-    if root.attr("arch") != Some(ALLEGREX_ARCH) {
-        return Err(format!("<binaryimage>: only arch {ALLEGREX_ARCH} is supported"));
-    }
+    // the archs taken, one line each: the language and the file format the image counts as
+    let archs: [(&str, &'static crate::lang::Language, crate::analysis::Format); 2] = [
+        (ALLEGREX_ARCH, &crate::lang::mips::ALLEGREX, crate::analysis::Format::Prx),
+        (AARCH64_ARCH, &crate::lang::aarch64::AARCH64, crate::analysis::Format::Elf),
+    ];
+    let Some(&(_, lang, format)) = archs.iter().find(|a| root.attr("arch") == Some(a.0)) else {
+        return Err(format!("<binaryimage>: only the archs {ALLEGREX_ARCH} and {AARCH64_ARCH} are supported"));
+    };
     let mut sections = Vec::new();
     for el in &root.kids {
         if el.name != "bytechunk" || el.attr("space") != Some("ram") {
@@ -161,7 +171,7 @@ fn binaryimage(text: &str) -> Result<Image, String> {
         let readonly = el.attr("readonly") == Some("true");
         sections.push(Section { name: String::new(), exec: false, readonly, zero_tail: 0, addr, data });
     }
-    Ok(Image { sections, lang: &crate::lang::mips::ALLEGREX, format: crate::analysis::Format::Prx, ..Image::default() })
+    Ok(Image { sections, lang, format, ..Image::default() })
 }
 
 impl Console {
