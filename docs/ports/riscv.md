@@ -171,6 +171,11 @@ it is here. ghidra-rs has the word index where the reference has the byte offset
   `rdtime` of the clang samples): `csreg[0xc01]`, where the reference prints `csreg[0x6008]`
   (`csreg[0x3004]` in the 32-bit sample, whose words are 4 bytes).
 
+With the engine merged (wave 1's landing, 2026-12-14) all four inputs show 0 differing lines:
+the engine places a word-addressed space's varnodes at byte offsets
+(`../ports/sleigh-engine.md`, `Sleigh::word`). Superseded: the 18, 1, 1 and 1 lines above,
+measured on the branch before the merge.
+
 ### The import against Java 12.3
 
 ```sh
@@ -273,7 +278,8 @@ The differences left are not traced:
   the call sites and landing pads of GCC Exception Handlers, Function ID, DWARF.
 - The decompiler and the facts: `decompiler` is off, and `analyze` refuses `--facts` and
   `--decomp-prelude` on a RISC-V file.
-- The word-addressed `csreg` space (the differing p-code lines above): wave 1 item 1.
+- Superseded: "the word-addressed `csreg` space: wave 1 item 1". Done with the engine's merge
+  (above, "Decoding").
 - Relocatable objects, in the shared loader.
 - Relocation cases ported from the source and not run against Java: `ADD8`, `ADD16`, `ADD64`,
   `SUB8`, `SUB16`, `SUB64`, `SET8`, `R_RISCV_32` in a 64-bit file, `R_RISCV_64` in a 32-bit one.
