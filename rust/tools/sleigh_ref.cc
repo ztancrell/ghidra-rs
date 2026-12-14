@@ -2,7 +2,7 @@
 // `ghidra-rs disasm [--pcode]`, so the two outputs can be diffed line by line.
 // Build and use: see rust/README.md ("Verifying against the C++ engine").
 //
-// usage: sleigh_ref <x86-64.sla|x86.sla|mips32le.sla|allegrex.sla|AARCH64.sla|AARCH64_AppleSilicon.sla|ppc_*.sla|ARM8_le.sla> <raw code file> <base address hex> [pcode|text] [<context field>=<default> ...]
+// usage: sleigh_ref <x86-64.sla|x86.sla|mips32le.sla|allegrex.sla|AARCH64.sla|AARCH64_AppleSilicon.sla|ppc_*.sla|ARM8_le.sla|riscv.lp64d.sla|riscv.ilp32d.sla> <raw code file> <base address hex> [pcode|text] [<context field>=<default> ...]
 #include "sleigh.hh"
 #include "loadimage.hh"
 #include <cstdio>
@@ -96,7 +96,11 @@ int main(int argc, char **argv) {
   // ARM8_le.sla (ARMt.pspec): TMode and LRset 0
   bool arm = strstr(argv[1], "ARM8_le.sla") != 0;
   bool thumb = false;
-  if (arm) {
+  // riscv.lp64d.sla (RV64.pspec: MXL 2) or riscv.ilp32d.sla (RV32.pspec: MXL 1)
+  bool riscv = strstr(argv[1], "riscv.") != 0;
+  if (riscv) {
+    context.setVariableDefault("MXL", strstr(argv[1], "lp64") != 0 ? 2 : 1);
+  } else if (arm) {
     context.setVariableDefault("TMode", 0);
     context.setVariableDefault("LRset", 0);
   } else if (aarch64) {
@@ -152,8 +156,8 @@ int main(int argc, char **argv) {
     if (name == "TMode" && v == 1) thumb = true;
   }
   // a word that does not decode is skipped whole on MIPS32, Allegrex, AArch64 and PowerPC, as `ghidra-rs disasm` does;
-  // on ARM 4 bytes, 2 in a Thumb sweep
-  int4 badstep = mips || aarch64 || ppc ? 4 : arm ? (thumb ? 2 : 4) : 1;
+  // on ARM 4 bytes, 2 in a Thumb sweep; on RISC-V 2, the alignment of its instructions
+  int4 badstep = mips || aarch64 || ppc ? 4 : arm ? (thumb ? 2 : 4) : riscv ? 2 : 1;
   AddrSpace *ram = trans.getDefaultCodeSpace();
   uintb a = base, end = base + data.size();
   Line line;

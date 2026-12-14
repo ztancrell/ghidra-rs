@@ -87,6 +87,13 @@ pub trait ElfMachine: Sync {
     /// not ported, a slot in no section, a symbol with no address): the loader counts those.
     fn relocate(&self, cx: &mut RelocCx, r: &Reloc) -> Result<bool, String>;
 
+    /// `relocate` for an entry of an `SHT_RELA` table, with the table (its entries as the file
+    /// has them): for a machine whose relocations read other entries, as Java's handlers do
+    /// through ElfRelocationContext.relocationTable (RISC-V: the HI20 entry a PCREL_LO12 names).
+    fn relocate_in(&self, cx: &mut RelocCx, r: &Reloc, _table: &[Reloc]) -> Result<bool, String> {
+        self.relocate(cx, r)
+    }
+
     /// ElfExtension.evaluateElfSymbol on a defined symbol: the value it stands for, or None for
     /// one that is no symbol of the program. `moved` gives an address of the file its address
     /// in the image.
@@ -184,6 +191,17 @@ impl RelocCx<'_> {
     pub fn symbol_address(&self, r: &Reloc) -> Option<u64> {
         let external = || self.ext_of.get(&r.key).map(|x| u64::from(self.img.externals[*x].addr));
         self.defined.get(&r.key).map(|d| d.addr).or_else(external)
+    }
+
+    /// ElfRelocationContext.getSymbolValue for the symbol `r` names, as a handler reads it past
+    /// handleUnresolvedSymbol (AbstractElfRelocationHandler.java:160-184): its address in the
+    /// image, of an undefined symbol its entry in the EXTERNAL block; 0 for symbol 0; None for
+    /// another symbol with no address, whose relocation fails.
+    pub fn symbol_value(&self, r: &Reloc) -> Option<u64> {
+        if r.key.1 == 0 {
+            return Some(0);
+        }
+        self.symbol_address(r)
     }
 
     /// Write the address of the symbol `r` names plus `addend` at its slot: of a defined symbol
@@ -485,14 +503,19 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
                 }
             }
             elf::SHT_RELA => {
-                for r in s.data_as_array::<Elf::Rela, _>(e, bytes).map_err(|e| e.to_string())? {
-                    let r = Reloc {
+                let relas = s.data_as_array::<Elf::Rela, _>(e, bytes).map_err(|e| e.to_string())?;
+                let mut table = Vec::with_capacity(relas.len());
+                for r in relas {
+                    table.push(Reloc {
                         at: moved(u(r.r_offset(e)))?,
                         kind: r.r_type(e, false),
                         addend: Some(r.r_addend(e).into()),
                         key: (link, r.r_sym(e, false) as usize),
-                    };
-                    if !machine.relocate(&mut cx, &r)? {
+                    });
+                }
+                // the whole table first: a machine may read another entry of it (`relocate_in`)
+                for r in &table {
+                    if !machine.relocate_in(&mut cx, r, &table)? {
                         other += 1;
                     }
                 }

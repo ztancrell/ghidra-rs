@@ -1,6 +1,6 @@
 #!/bin/sh
 # Rebuild Ghidra's C++ SLEIGH compiler out of tree (in target/sleigh-build) and use it to
-# compile x86-64.slaspec, x86.slaspec, MIPS's mips32le.slaspec, mips32be.slaspec and mips64le.slaspec, AARCH64.slaspec, AARCH64_AppleSilicon.slaspec (the language of an arm64 Mach-O file), PowerPC's ppc_32_be.slaspec, ppc_64_isa_altivec_le.slaspec, ppc_64_isa_altivec_be.slaspec, ppc_64_le.slaspec, ppc_64_be.slaspec and ARM8_le.slaspec into .sla files next to the specs, where
+# compile x86-64.slaspec, x86.slaspec, MIPS's mips32le.slaspec, mips32be.slaspec and mips64le.slaspec, AARCH64.slaspec, AARCH64_AppleSilicon.slaspec (the language of an arm64 Mach-O file), PowerPC's ppc_32_be.slaspec, ppc_64_isa_altivec_le.slaspec, ppc_64_isa_altivec_be.slaspec, ppc_64_le.slaspec, ppc_64_be.slaspec, ARM8_le.slaspec and RISC-V's riscv.lp64d.slaspec and riscv.ilp32d.slaspec into .sla files next to the specs, where
 # Ghidra keeps them (*.sla is gitignored upstream). The upstream source tree is not modified.
 # It also compiles the PSP's allegrex.slaspec (rust/processors/Allegrex, from ghidra-allegrex).
 # And four specs that only the engine's tests read (docs/ports/sleigh-engine.md): Toy's
@@ -21,6 +21,7 @@ for spec in "$proc/x86/data/languages/x86-64" "$proc/x86/data/languages/x86" "$p
     "$proc/PowerPC/data/languages/ppc_32_be" "$proc/PowerPC/data/languages/ppc_64_isa_altivec_le" \
     "$proc/PowerPC/data/languages/ppc_64_isa_altivec_be" \
     "$proc/PowerPC/data/languages/ppc_64_le" "$proc/PowerPC/data/languages/ppc_64_be" \
+    "$proc/RISCV/data/languages/riscv.lp64d" "$proc/RISCV/data/languages/riscv.ilp32d" \
     "$proc/Toy/data/languages/toy_builder_be" "$proc/Toy/data/languages/toy_wsz_be" \
     "$proc/Hexagon/data/languages/hexagon" "$proc/Atmel/data/languages/avr8" \
     "$here/processors/Allegrex/data/languages/allegrex"; do

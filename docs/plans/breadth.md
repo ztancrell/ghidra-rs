@@ -32,13 +32,13 @@ in scope: a proxy for size, not a time estimate, and the Rust port can be smalle
 
 | Wave | Theme | Java lines in scope | Largest item | Items with no test input on this machine |
 |---|---|---|---|---|
-| 1 | engine gaps, analysis layout, raw and Mach-O loaders, big-endian decompiler, three ELF targets | about 29,000 | Mach-O (about 21,000) | none |
+| 1 | **Done.** engine gaps, analysis layout, raw and Mach-O loaders, big-endian decompiler, three ELF targets | about 29,000 | Mach-O (about 21,000) | none |
 | 2 | the generic analyzers, PE, five more ELF targets | about 17,000 | constant propagation (about 4,200) | none |
-| 3 | processor analyzers for the targets that are in, Hexagon, 16-bit x86 | about 9,000 | Hexagon (about 3,100) | DOS `MZ` |
-| 4 | microcontrollers and embedded ELF | about 9,000 | PIC 12 to 18 (about 3,000) | 12 families and 6 parts of families (4.4) |
-| 5 | debug info, compilers, language runtimes | about 166,000 | PDB (about 92,000) | Swift; linked Objective-C images |
-| 6 | old loaders, Dalvik, JVM | about 68,000 | DEX and Android (about 32,000) | NE, OMF, SOM, a.out, DEX |
-| 7 | format annotators, interop loaders, leftovers | about 52,000 | crash dumps (about 14,600) | most Apple and Android images, the dyld cache, crash dumps |
+| 3 | **Done.** processor analyzers for the targets that are in, Hexagon, 16-bit x86 | about 9,000 | Hexagon (about 3,100) | DOS `MZ` |
+| 4 | **Done.** microcontrollers and embedded ELF | about 9,000 | PIC 12 to 18 (about 3,000) | 12 families and 6 parts of families (4.4) |
+| 5 | **Done.** debug info, compilers, language runtimes | about 166,000 | PDB (about 92,000) | Swift; linked Objective-C images |
+| 6 | **Done.** old loaders, Dalvik, JVM | about 68,000 | DEX and Android (about 32,000) | NE, OMF, SOM, a.out, DEX |
+| 7 | **Done.** format annotators, interop loaders, leftovers | about 52,000 | crash dumps (about 14,600) | most Apple and Android images, the dyld cache, crash dumps |
 
 Waves 1 and 2 are a firm proposal. Waves 3 to 7 are the queue in order and should be cut again
 when the wave before reports.
@@ -520,7 +520,7 @@ Ground rules proposed for every wave:
 | 5 | The decompiler on big-endian code | PowerPC BE is in and decompiled (`../ports/ppc.md`; Superseded: "cannot be decompiled"); MIPS BE, Sparc, 68000 and PA-RISC wait on it | `decomp/` | `decomp_dbg` on functions of Debian ports powerpc `ls` | none: the reference is the C++ decompiler |
 | 6 | MIPS ELF: relocation handler and load adapter; decode of the BE and 64-bit specs | MIPS decodes today, but `analyze` takes only a PRX | new `reloc/mips.rs` | Debian mipsel, mips64el and mips `ls`; clang shared objects; a decode sweep per `.sla` | about 3,200 |
 | 7 | PowerPC ELF: the 64-bit handler and adapter, little endian | only `PowerPC:BE:32:default` is in | new `reloc/ppc64.rs` | Debian ppc64el and ports ppc64 `ls`; `/usr/share/qemu/u-boot.e500` | about 2,700 |
-| 8 | RISC-V ELF: relocation handler and load adapter; decode | a common target with nothing in | new `reloc/riscv.rs` | Debian riscv64 `ls`; clang and Go builds | about 800 |
+| 8 | **Done.** RISC-V ELF: relocation handler and load adapter; decode | a common target with nothing in | new `reloc/riscv.rs` | Debian riscv64 `ls`; clang and Go builds | about 800 |
 
 - **Shared lines.** Items 3 and 4 each add format sniffing to `main.rs`; items 6 to 8 each
   register a handler with the ELF loader. A line or two each, for the merger to join.
@@ -528,8 +528,25 @@ Ground rules proposed for every wave:
   move up in its place (Sparc and PA-RISC; Loongarch, SuperH4 and 68000).
 - **Item 4 is the one item that will not finish in a run.** Its rest is in later waves: the
   Mach-O analyzers in wave 5, the dyld cache and the file sets in wave 7.
+- **Done (2026-12-14), merged together.** Superseded: the plan of items 1, 3, 4, 6, 7 and 8
+  above (their "Owns" names `loaders/` and `reloc/` files that were not made); what landed:
+  - 1: `../ports/sleigh-engine.md`, in `rust/ghidra-rs/src/sleigh.rs` and `sla.rs`;
+  - 3: `../ports/raw-hex.md`, in `rust/ghidra-rs/src/analysis/raw.rs` and `analysis/hex.rs`;
+  - 4: `../ports/macho.md`, in `rust/ghidra-rs/src/analysis/macho.rs`;
+  - 6: `../ports/mips-elf.md`, in `rust/ghidra-rs/src/lang/mips.rs`;
+  - 7: `../ports/ppc64.md`, in `rust/ghidra-rs/src/lang/ppc.rs`;
+  - 8: `../ports/riscv.md`, in `rust/ghidra-rs/src/lang/riscv.rs`.
+- **Item 5 is done by `../ports/ppc.md`** (PowerPC step 3, the decompiler on big-endian code).
+  Item 2 is open.
 
 ### 4.2 Wave 2
+
+Queued first (2026-12-14, the user's decision), before item 1:
+
+1. Shared ELF loader: block permissions from `PT_LOAD` segments, `PT_GNU_RELRO` read-only, the
+   `segment_N` header block, `_DYNAMIC`/`__DT_*` labels (Java's `ElfProgramBuilder`); re-measure
+   every ELF processor after.
+2. Mach-O chained fixups (`LC_DYLD_CHAINED_FIXUPS`), measured on an lld-linked executable.
 
 | # | Item | Needs | Owns | Check and input | Java lines |
 |---|---|---|---|---|---|
