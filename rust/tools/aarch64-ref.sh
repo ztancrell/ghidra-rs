@@ -8,6 +8,9 @@
 # thunk of one is written `EXTERNAL`. Columns: entry, purge, thunk, body min, body max, address
 # count, no-return.
 #
+# A language with a second memory space (RISC-V: `csreg`) has Java write the name of the
+# space before each address (`ram:00103bb0`): it is taken off.
+#
 # Usage: tools/aarch64-ref.sh <aarch64-elf>
 # Environment: GHIDRA (default /opt/ghidra; the reference is the 12.3 build, README "The 12.3
 # reference"), JAVA_HOME, GHIDRA_RS (default the release build), OUT (default
@@ -33,7 +36,7 @@ if [ ! -s "$out/$t.java" ]; then
     rm -r "$proj/proj-$t"
 fi
 "$rs" analyze "$b" --purges "$out/$t.rs" 2>"$out/$t.rs.log" >/dev/null
-awk '$3 ~ /^EXTERNAL:/ { ext[$1] = 1; next } { rows[++n] = $0 }
+awk '{ gsub(/ram:/, "") } $3 ~ /^EXTERNAL:/ { ext[$1] = 1; next } { rows[++n] = $0 }
     END { for (i = 1; i <= n; i++) { split(rows[i], f, " "); if (f[3] in ext) sub(" " f[3] " ", " EXTERNAL ", rows[i]); print rows[i] } }' \
     "$out/$t.java" | sort >"$out/$t.java.n"
 sort "$out/$t.rs" >"$out/$t.rs.n"

@@ -16,6 +16,7 @@ pub mod aarch64;
 pub mod arm;
 pub mod mips;
 pub mod ppc;
+pub mod riscv;
 pub mod x86;
 
 /// Every language ghidra-rs takes, one line each, by the alphabet. The order decides nothing;
@@ -32,6 +33,8 @@ pub static LANGUAGES: &[&Language] = &[
     &ppc::PPC32BE,
     &ppc::PPC64BE,
     &ppc::PPC64LE,
+    &riscv::RV32,
+    &riscv::RV64,
     &x86::X86,
     &x86::X86_64,
 ];
@@ -189,7 +192,7 @@ pub struct Language {
     pub callee_purge: bool,
     /// the stack purge of each function is derived after the queue (`Analysis::stack_purges`)
     pub stack_purges: bool,
-    /// GCC Exception Handlers as a task of the queue (PowerPC, AArch64): its references to code
+    /// GCC Exception Handlers as a task of the queue (PowerPC, AArch64, RISC-V): its references to code
     /// (`.eh_frame_hdr`'s table, the PcBegin of each FDE) and the loader's `.got*` pointers
     /// (`Image::elf_pointers`) are the listing's, and the code at each FDE's PcBegin is
     /// disassembled. lean: off for x86-64, where it is not measured. Upgrade: on every ELF language
