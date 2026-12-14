@@ -53,7 +53,9 @@ in `rust/README.md`, each MIPS section's "Retail" lines):
   `ModuleMgrForUser` 0xF0A26395).
 - MIPS-4: `tools/corpus/socom-retail50.txt` 49 / 50 identical, `socom-retail500.txt` 499 / 500;
   the reference ran all; the two others are ghidra-rs refusing loudly (a multistage jump table;
-  `ActionParamDouble`).
+  `ActionParamDouble`). Superseded (2026-12-09, branch `mips-m4-all`): `socom-retail500.txt`
+  500 / 500 with the join of two call inputs ported (`ActionParamDouble`); `socom-retail50.txt`
+  stays 49 / 50 (the multistage jump table).
 
 ## Milestones
 
