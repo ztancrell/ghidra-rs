@@ -146,8 +146,10 @@ fn tree(jumptable: bool, disabled: &std::collections::HashSet<String>) -> Action
             ("deadcode", "deadcode", c::dead_code),
             ("dynamicmapping", "dynamic", c::nothing),
             ("spacebase", "base", c::spacebase),
-            ("infertypes", "typerecovery", super::infertypes::infer_types),
+            // nonzeromask before infertypes, as the C++ orders them (coreaction.cc: ActionSpacebase
+            // "must come before infertypes and nonzeromask"): propagateAcrossReturns reads the masks
             ("nonzeromask", "analysis", super::rules::nonzero_mask),
+            ("infertypes", "typerecovery", super::infertypes::infer_types),
             ("restructure_varnode", "localrecovery", super::mapstate::restructure_varnode),
         ],
     );
