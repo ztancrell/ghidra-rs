@@ -552,6 +552,12 @@ impl Image {
         ptr_value(s.data.get(o..o + 8)?)
     }
 
+    /// The value the walk loads from the image at `a`: a pointer, and None for a zero, as
+    /// VarnodeContext.getValue trusts no zero loaded out of memory (VarnodeContext.java:581-584).
+    fn loaded_value(&self, a: u64) -> Option<u32> {
+        u32::try_from(a).ok().and_then(|a| self.read_ptr(a)).filter(|&v| v != 0)
+    }
+
     /// The pointer size in bytes.
     pub fn ptr_size(&self) -> u32 {
         if self.elf64 {
@@ -625,6 +631,46 @@ pub enum Val {
     S(u64, u32),
 }
 
+/// How the fold came by a value. `suspect` is VarnodeContext's suspect constant: a 0 or -1
+/// read from a register (VarnodeContext.java:466-471), and what arithmetic makes of one
+/// (`Mark::of`). A LOAD or STORE through a suspect address is no known reference
+/// (SymbolicPropogator.java:932, 954).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Mark {
+    computed: bool, // not a plain immediate
+    suspect: bool,
+}
+
+const COMPUTED: Mark = Mark { computed: true, suspect: false };
+
+impl Mark {
+    /// The mark of the value `v` read from the fold's state: a constant 0 or -1 that a
+    /// register holds is suspect (VarnodeContext.getValue, java:466-471); temporaries and
+    /// memory keep the mark they were written with.
+    fn read(self, register: bool, v: Val) -> Mark {
+        Mark { suspect: self.suspect || register && matches!(v, Val::C(0 | u64::MAX)), ..self }
+    }
+
+    /// Whether the constant that the p-code `opc` makes of the constants `x` and `y` is
+    /// suspect, as VarnodeContext's `add`, `subtract`, `and`, `or` and `left` carry the
+    /// suspect space (VarnodeContext.java:1446, 1680, 1541, 1597, 1630; equal values make a
+    /// plain constant, SymbolicPropogator.java:1301-1305). None where Java has no value: an
+    /// AND whose second operand is suspect, as the suspect space is no symbol space
+    /// (java:2141). Every other operation makes a plain constant (`createConstantVarnode`).
+    fn of(opc: u64, (x, mx): (u64, Mark), (y, my): (u64, Mark)) -> Option<bool> {
+        let (sx, sy) = (mx.suspect, my.suspect);
+        let same = x == y && sx == sy;
+        Some(match opc {
+            19 | 20 => (sx || sy) && !same,
+            27 if !same && sy => return None,
+            27 | 29 => sx,
+            28 if same => sx,
+            28 => sy || x == 0 && sx,
+            _ => false,
+        })
+    }
+}
+
 /// The call fixups of the facts' walks: function entry -> (installed before Constant
 /// Propagation, the fixup's p-code). The Call-Fixup Installer (301) sets one when the function
 /// gets its name: Function ID's names (799) come after Constant Propagation (596).
@@ -635,8 +681,8 @@ pub type Fixups = HashMap<u32, (bool, Vec<crate::sleigh::PcodeOp>)>;
 /// address (address, value or unknown, computed).
 #[derive(Clone, Default)]
 pub struct Fold {
-    regs: Vec<(u32, u64, u32, Option<Val>, bool)>,
-    mem: Vec<(Val, Option<Val>, bool)>,
+    regs: Vec<(u32, u64, u32, Option<Val>, Mark)>,
+    mem: Vec<(Val, Option<Val>, Mark)>,
     whole: bool, // a whole-function walk (`propagate`): keeps more memory
     /// the stack slots the last instruction read or wrote through a folded address: (offset
     /// from ESP at the entry, bytes, written)
@@ -648,8 +694,9 @@ pub struct Fold {
     /// bytes of the last LOAD or STORE of the last instruction, 0 without one
     pub mem_size: u32,
     /// the memory the last instruction read or wrote through an address the fold knows (a
-    /// constant a register holds): (address, bytes, written)
-    pub data: Vec<(u32, u32, bool)>,
+    /// constant a register holds): (address, bytes, written, known: a reference of Java's
+    /// even outside every memory block)
+    pub data: Vec<(u32, u32, bool, bool)>,
     /// `AND ESP,mask` keeps a stack address (the mask applies to its offset), as Ghidra's
     /// stack analysis has it; off for the walks of `propagate`
     stack_and: bool,
@@ -2677,6 +2724,7 @@ impl Analysis {
             return None;
         }
         let ops = sl.pcode(p).ok()?;
+        let single = ops.len() == 1; // `Instruction.getPcode`, before any call fixup
         let code = sl.code_space();
         // MIPS: a branch-likely's (and `bc1t`'s) `if (!cond) goto inst_next`
         let mut skips = false;
@@ -2713,41 +2761,48 @@ impl Analysis {
         fold.stack_regs.clear();
         fold.mem_size = 0;
         fold.data.clear();
-        let val = |v: &crate::sleigh::Varnode, fold: &Fold| -> Option<(Val, bool)> {
+        let val = |v: &crate::sleigh::Varnode, fold: &Fold| -> Option<(Val, Mark)> {
             // an address past 32 bits is in no block: memory there is unknown
             let mem = |x: u64| match fold.mem.iter().find(|m| m.0 == Val::C(x)) {
                 Some(m) => m.1.map(|v| (v, m.2)),
-                None => u32::try_from(x).ok().and_then(|x| img.read_ptr(x)).map(|x| (Val::C(x.into()), true)),
+                // "Don't trust zero values loaded out of memory, even if it is read-only memory"
+                // (VarnodeContext.getValue, VarnodeContext.java:581-584): a zero read from the
+                // image is no value
+                None => img.loaded_value(x).map(|v| (Val::C(v.into()), COMPUTED)),
             };
             match v.space {
-                0 => Some((Val::C(mask(v.offset, v.size)), false)),
+                0 => Some((Val::C(mask(v.offset, v.size)), Mark::default())),
                 s if s == code => (v.size == w).then(|| mem(v.offset)).flatten(),
                 s => match fold
                     .regs
                     .iter()
                     .find(|f| f.0 == s && f.1 < v.offset + v.size as u64 && v.offset < f.1 + f.2 as u64)
                 {
-                    Some(f) if f.1 == v.offset && f.2 == v.size => f.3.map(|x| (x, f.4)),
+                    Some(f) if f.1 == v.offset && f.2 == v.size => f.3.map(|x| (x, f.4.read(s == rs, x))),
                     // a constant's low bytes, `ROL EDX,CL` after `MOV ECX,[a]`
                     Some(f) if f.1 <= v.offset && v.offset + v.size as u64 <= f.1 + f.2 as u64 => match f.3 {
                         Some(Val::C(c)) if v.offset - f.1 < 4 => {
-                            Some((Val::C(mask(c >> (8 * (v.offset - f.1)), v.size)), f.4))
+                            let c = Val::C(mask(c >> (8 * (v.offset - f.1)), v.size));
+                            Some((c, f.4.read(s == rs, c)))
                         }
                         _ => None,
                     },
-                    None if s == rs && v.size == w => Some((Val::S(v.offset, 0), false)),
+                    None if s == rs && v.size == w => Some((Val::S(v.offset, 0), Mark::default())),
                     _ => None,
                 },
             }
         };
-        let load = |p: Val, fold: &Fold| -> Option<(Val, bool)> {
+        let load = |p: Val, fold: &Fold| -> Option<(Val, Mark)> {
             match p {
                 Val::C(x) => val(&crate::sleigh::Varnode { space: code, offset: x, size: w }, fold),
                 // memory nothing was stored to holds a symbol of its own (its first value), as
                 // Ghidra keeps an unknown location: `MOV EBP,[ESP+0xc]` is the third argument
                 Val::S(b, d) => match fold.mem.iter().find(|m| m.0 == p) {
                     Some(m) => m.1.map(|v| (v, m.2)),
-                    None => Some((Val::S(1 << 63 | (b.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ d as u64) >> 1, 0), false)),
+                    None => Some((
+                        Val::S(1 << 63 | (b.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ d as u64) >> 1, 0),
+                        Mark::default(),
+                    )),
                 },
             }
         };
@@ -2791,8 +2846,15 @@ impl Analysis {
                         fold.stack.push((d, size, op.opc == 3));
                         fold.stack_regs.push(held);
                     }
-                    Some((Val::C(x), _)) if x <= u64::from(u32::MAX) => {
-                        fold.data.push((x as u32, size, op.opc == 3));
+                    Some((Val::C(x), m)) if x <= u64::from(u32::MAX) => {
+                        // an address that is not suspect is a reference even outside every
+                        // memory block (SymbolicPropogator.makeReference, java:2696), but never
+                        // address 0 (java:2670), nor one within 4 of either end of the space
+                        // unless the instruction is a single p-code op
+                        // (ConstantPropagationContextEvaluator.evaluateReference, java:206-215)
+                        let ends = x < 4 || w == 4 && u64::from(u32::MAX) - x < 4;
+                        let known = !m.suspect && x != 0 && (!ends || single);
+                        fold.data.push((x as u32, size, op.opc == 3, known));
                         // SymbolicPropogator's LOAD makes a READ reference through a folded
                         // address whatever the size loaded (Hatred's 0x1d461d0 `MOVUPS XMM0,[RCX]`);
                         // a pointer's size is the LOAD case below
@@ -2828,7 +2890,7 @@ impl Analysis {
                     }
                     fold.mem.retain(|m| m.0 != p);
                     let size4 = op.ins.get(2).is_some_and(|v| v.size == w);
-                    fold.mem.push((p, v.filter(|_| size4).map(|v| v.0), v.is_some_and(|v| v.1)));
+                    fold.mem.push((p, v.filter(|_| size4).map(|v| v.0), v.map(|v| v.1).unwrap_or_default()));
                 }
             }
             if let Some(o) = op.out.as_ref() {
@@ -2837,10 +2899,11 @@ impl Analysis {
                     // smaller constants, for the carry of `STC; ADC EBP,[a]` (SecuROM)
                     (1, [x]) if o.size < w => val(x, fold).filter(|v| matches!(v.0, Val::C(_))),
                     (17 | 18, [x]) if o.size == w && x.size < w => match val(x, fold) {
-                        Some((Val::C(c), _)) => {
+                        // `VarnodeContext.extendValue` keeps the value's space, suspect or not
+                        Some((Val::C(c), m)) => {
                             let sh = 64 - 8 * x.size;
                             let c = if op.opc == 17 { c } else { ((c << sh) as i64 >> sh) as u64 };
-                            Some((Val::C(mask(c, o.size)), true))
+                            Some((Val::C(mask(c, o.size)), Mark { computed: true, ..m }))
                         }
                         _ => None,
                     },
@@ -2855,11 +2918,11 @@ impl Analysis {
                                 }
                             }
                         }
-                        load(p, fold).map(|(v, _)| (v, true))
+                        load(p, fold).map(|(v, m)| (v, Mark { computed: true, ..m }))
                     }),
                     (24 | 25, [x]) if o.size == w => match val(x, fold) {
                         Some((Val::C(x), _)) => {
-                            Some((Val::C(mask(if op.opc == 24 { x.wrapping_neg() } else { !x }, o.size)), true))
+                            Some((Val::C(mask(if op.opc == 24 { x.wrapping_neg() } else { !x }, o.size)), COMPUTED))
                         }
                         _ => None,
                     },
@@ -2869,7 +2932,11 @@ impl Analysis {
                             && (o.size == w || op.opc != 31)
                             && (o.size <= 4 || !matches!(op.opc, 30 | 31)) =>
                     {
-                        val(x, fold).zip(val(y, fold)).and_then(|((x, _), (y, _))| {
+                        val(x, fold).zip(val(y, fold)).and_then(|((x, mx), (y, my))| {
+                            let suspect = match (x, y) {
+                                (Val::C(x), Val::C(y)) => Mark::of(u64::from(op.opc), (x, mx), (y, my))?,
+                                _ => false,
+                            };
                             let r = match (op.opc, x, y) {
                                 (_, Val::C(x), Val::C(y)) => Val::C(mask(
                                     match op.opc {
@@ -2903,7 +2970,7 @@ impl Analysis {
                                 }
                                 _ => return None,
                             };
-                            Some((r, true))
+                            Some((r, Mark { computed: true, suspect }))
                         })
                     }
                     _ => None,
@@ -2925,11 +2992,20 @@ impl Analysis {
                     // a direct store, `MOV [g],reg`
                     let p = Val::C(o.offset);
                     fold.mem.retain(|m| m.0 != p);
-                    fold.mem.push((p, r.map(|r| r.0), r.is_some_and(|r| r.1)));
+                    fold.mem.push((p, r.map(|r| r.0), r.map(|r| r.1).unwrap_or_default()));
                 } else {
                     let end = o.offset + o.size as u64;
                     fold.regs.retain(|f| f.0 != o.space || f.1 >= end || f.1 + f.2 as u64 <= o.offset);
-                    fold.regs.push((o.space, o.offset, o.size, r.map(|r| r.0), r.is_some_and(|r| r.1)));
+                    // a register set to no value gets a symbol of its own, named for the register
+                    // and the instruction, as VarnodeContext.putValue makes a `REG-<address>`
+                    // space for a bad value (VarnodeContext.java:927-929, 961-972), the symbol a
+                    // call's clobber gets. lean: 4-byte registers only (Java: every register
+                    // wider than 8 bits, shouldTrackRegister); smaller ones stay without value.
+                    let r = r.or_else(|| {
+                        (o.space == rs && o.size == w)
+                            .then(|| (Val::S(1 << 40 | (a as u64) << 8 | o.offset, 0), Mark::default()))
+                    });
+                    fold.regs.push((o.space, o.offset, o.size, r.map(|r| r.0), r.map(|r| r.1).unwrap_or_default()));
                 }
             }
             if matches!(op.opc, 6 | 8) && op.ins[0].space != code {
@@ -2963,7 +3039,7 @@ impl Analysis {
                 fold.regs.retain(|f| f.0 != rs || f.1 < 0x200 && !gone(f.1));
                 for r in self.killed.iter().copied().chain([sp]) {
                     let new = Val::S(1 << 40 | (a as u64) << 8 | r, 0);
-                    fold.regs.push((rs, r, w, Some(if r == sp { after.unwrap_or(new) } else { new }), false));
+                    fold.regs.push((rs, r, w, Some(if r == sp { after.unwrap_or(new) } else { new }), Mark::default()));
                 }
             }
             match op.opc {
@@ -4416,6 +4492,55 @@ impl RangeSet {
 
 #[cfg(test)]
 mod tests {
+    /// VarnodeContext's suspect constant: a 0 or -1 that a register holds reads as suspect,
+    /// a temporary's does not; INT_ADD and INT_SUB carry the mark unless their values are
+    /// equal, INT_AND has no value for a suspect second operand, and INT_MULT makes a plain
+    /// constant, so `XOR EAX,EAX; MOV ECX,[EAX*4 + 4]` reads the known address 4 and
+    /// `MOV ECX,[EAX + 4]` a suspect one.
+    #[test]
+    fn suspect_constants_as_varnode_context() {
+        use super::{Mark, Val};
+        let plain = Mark::default();
+        let zero = plain.read(true, Val::C(0));
+        assert!(zero.suspect && plain.read(true, Val::C(u64::MAX)).suspect);
+        assert!(!plain.read(false, Val::C(0)).suspect && !plain.read(true, Val::C(4)).suspect);
+        assert!(!plain.read(true, Val::S(0, 0)).suspect);
+        assert!(zero.read(false, Val::C(8)).suspect); // a mark that was written stays
+        for (opc, x, y, want) in [
+            (19, (0, zero), (4, plain), Some(true)), // INT_ADD
+            (19, (4, plain), (0, zero), Some(true)),
+            (19, (0, zero), (0, zero), Some(false)),
+            (20, (8, plain), (0, zero), Some(true)), // INT_SUB
+            (20, (0, zero), (0, zero), Some(false)),
+            (26, (0, zero), (4, plain), Some(false)), // INT_XOR
+            (27, (0, zero), (7, plain), Some(true)),  // INT_AND
+            (27, (7, plain), (0, zero), None),
+            (27, (0, zero), (0, zero), Some(true)),
+            (28, (7, plain), (0, zero), Some(true)), // INT_OR
+            (28, (0, zero), (7, plain), Some(true)),
+            (28, (4, zero), (7, plain), Some(false)),
+            (29, (0, zero), (2, plain), Some(true)), // INT_LEFT
+            (29, (1, plain), (0, zero), Some(false)),
+            (32, (0, zero), (4, plain), Some(false)), // INT_MULT
+        ] {
+            assert_eq!(Mark::of(opc, x, y), want, "{opc} {x:?} {y:?}");
+        }
+    }
+
+    /// VarnodeContext.getValue's zero rule: a zero loaded from the image is no value, a
+    /// non-zero one is, and an address past 32 bits or outside every block is no value.
+    #[test]
+    fn zero_loaded_from_memory_is_no_value() {
+        use super::{Image, Section};
+        let data = vec![0, 0, 0, 0, 0x10, 0x20, 0, 0];
+        let text = Section { name: ".data".into(), exec: false, readonly: true, zero_tail: 0, addr: 0x100, data };
+        let img = Image { sections: vec![text], ..Image::default() };
+        assert_eq!(img.loaded_value(0x100), None);
+        assert_eq!(img.loaded_value(0x104), Some(0x2010));
+        assert_eq!(img.loaded_value(0x200), None);
+        assert_eq!(img.loaded_value(0x1_0000_0104), None);
+    }
+
     /// The labelled start patterns of x86win_patterns.xml: every one parses, a `.` nibble is
     /// not tested, and other bytes have no label.
     #[test]
