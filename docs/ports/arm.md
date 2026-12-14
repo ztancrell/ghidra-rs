@@ -210,3 +210,7 @@ functions outside the Thumb regions, 88 Thumb functions at even steps) and runs
   (`analysis/arm.rs`), `plt_slot_of_a_stub` (`lang/arm.rs`); `decomp::inject::tests::errors`
   now asks for the kept error.
 - x86 decompiler gate: `CORPORA=m8 tools/bars.sh` with this branch's binary and with a build of master `6c1caf1317`, the same scripts, reference and prelude: 57 of 57 summary lines equal.
+- The other targets' analysis, `analyze --purges` with this branch's binary and with a build of master
+  `6c1caf1317`: the same functions and warnings on Debian's arm64 `ls` (436 functions, 22,691
+  instructions) and on Debian ports' powerpc `ls` (413, 26,771), the same 30,504 lines on
+  `Mercenaries2.analysis.exe`. The PSP sample was not rerun.
