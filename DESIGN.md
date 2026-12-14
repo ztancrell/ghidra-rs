@@ -832,7 +832,7 @@ Ghidra 1:1", the idea until 2026-12-05.
    for `analyze` (`rust/README.md`, "ARM, step 1"). Open: Function Start Search, the ARM
    constant analyzer, PLT thunks, the decompiler.
    ARM step 2 (2026-12-14, branch `arm32-s2`): `analyze` finds 278 of Java's 283 functions (8
-   extra), and `print C` matches the C++ reference on 85 of 88 sampled functions (`docs/ports/arm.md`).
+   extra), and `print C` matches the C++ reference on 86 of 88 sampled functions (`docs/ports/arm.md`).
    MIPS-2 (2026-11-26, branch `mips-m2`): a PRX is decoded with ghidra-allegrex's Allegrex
    spec; every word of SOCOM FTB's `.text` decodes, identical to the C++ engine.
    MIPS-3 (2026-11-26, branch `mips-m3`): `analyze` takes a PRX; on SOCOM FTB 11,398 of Java's

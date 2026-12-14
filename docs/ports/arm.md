@@ -29,9 +29,9 @@ Thumb-2 with ARM code in `.init`, `.plt` and `.fini`. It has no exception tables
 | `print C` against `decomp_dbg`, 100 functions (12 ARM, 88 Thumb) | |
 |---|---|
 | the reference finishes | 88 |
-| identical | 85 |
+| identical | 86 |
 | loud (ghidra-rs stops with an error) | 2 |
-| silent (different C) | 1 |
+| silent (different C) | 0 |
 | the reference does not finish | 12 |
 
 All 12 ARM functions of the sample are identical (`.init`, 9 PLT stubs, `call_weak_fn`, `.fini`).
@@ -124,6 +124,7 @@ The system's libbfd reads no ARM ELF, so both engines load a `<binaryimage>` fil
 | `<callotherfixup>` with its p-code in the spec (`setISAMode`): the user op is replaced where flow meets it, its COPYs marked incidental | `FlowInfo::injectUserOp`, `doInjection`, `PcodeOpBank::markIncidentalCopy`, `PcodeOp::isIncidentalCopy` at its six readers | `decomp/flow.rs`, `inject.rs`, `cspec.rs`, `coreaction.rs`, `op.rs` |
 | the `<rule>`s of `ARM.cspec`'s prototypes: `<join/>` in the output fill-in; the kind of the filter, the qualifiers and the side effects are read over | `MultiSlotAssign::fillinOutputMap` (modelrules.cc:998-1045), `ModelRule::decode` | `decomp/fspec.rs` |
 | a function symbol covers the instruction alignment (a Thumb function pointer, the entry plus 1, prints as `func + 1`) | `Architecture::min_funcsymbol_size` (architecture.cc:640) | `Arch::add_function` |
+| the `<default_symbols>` of the processor spec as symbols of the global scope, of an unknown data-type and not locked (the constant 8 used as a pointer prints `&SupervisorCall`) | `SleighArchitecture::buildSymbols` (sleigh_arch.cc:265-319), `Scope::addSymbol`, `ActionConstantPtr::isPointer` | `Sleigh::default_symbols` (`sleigh.rs`), `Arch::default_symbol` (`decomp/mod.rs`), `global_target` (`decomp/infertypes.rs`), `query_symbol` (`decomp/facts.rs`) |
 | the processor spec the language names (`ARMt.pspec`) | `SleighArchitecture` | `console::language` |
 
 Marked `lean:`: a call fixup whose body the snippet compiler does not take (the six Thumb-1
@@ -131,7 +132,10 @@ switch helpers of `ARM.cspec`: `if .. goto`, labels, `goto [pc]`) is kept as its
 fails where a call uses it, not at load; none is used on the sample. Assigning storage to a
 locked prototype by the rules is not ported. The user ops are injected before the call fixups,
 where the C++ has one list. The incidental mark is not carried to a cloned op
-(funcdata_block.cc:987).
+(funcdata_block.cc:987). A default symbol without a size takes 1 byte, the word size of the spaces
+read here, and one with a `volatile` attribute stops the load loudly (the specs of the languages
+the console takes have none). With facts the default symbols are not added: there the symbols
+are those of Java's program.
 
 ## Measured: the analysis
 
@@ -185,8 +189,11 @@ functions outside the Thumb regions, 88 Thumb functions at even steps) and runs
 |---|---|---|
 | 0x126c4 (`main`) | loud | `jump table: an address made by a CALLOTHER (fail_callother) is not implemented` |
 | 0x17b18 | loud | `heritage after dead-code removal in the ram space: the restart with a longer dead-code delay is not implemented` |
-| 0x1f64c | silent, line 1028 of its C | the reference prints `&SupervisorCall` for the constant 8: the `<default_symbols>` of the `.pspec` are not read |
 | 12 Thumb functions (0x1430c, 0x1873c, 0x1985c, 0x1a674, 0x1b074, 0x1b614, 0x1da48, 0x21960, 0x221c4, 0x2224c, 0x22d40, 0x22df8) | the reference does not finish | `Bytes at 0x00042... are not mapped` at `load function`: flow reaches the EXTERNAL block through a GOT slot. Java's decompiler warns of the same addresses in its log. Not traced further |
+
+Superseded: 0x1f64c was a silent miss (identical 85, silent 1) until the `<default_symbols>` of
+`ARMt.pspec` were read: the reference prints `&SupervisorCall` for the constant 8 at line 1028 of
+its C, where ghidra-rs printed `(char *)0x8`.
 
 ## Not ported, not run
 
@@ -195,8 +202,8 @@ functions outside the Thumb regions, 88 Thumb functions at even steps) and runs
   parameters); the decompiler's jump-table recovery in `analyze` and `ARM_switch_patterns.xml`;
   the code an instruction's constant names (Reference analyzer, 54 ranges in Java); the GCC
   exception tables (nothing in the sample); Function ID; DWARF; the purge of external functions.
-- **Decompiler:** the facts of an ARM file (`--facts`), the project store, the
-  `<default_symbols>`, the call fixups above, locked prototypes on ARM.
+- **Decompiler:** the facts of an ARM file (`--facts`), the project store, the call fixups
+  above, locked prototypes on ARM, a volatile default symbol.
 - **Not run:** another ARM binary, a big-endian file, another ARM language (`ARM7_le`, Cortex),
   a file with `$a`/`$t` mapping symbols, C++ code with exception tables. The whole function
   list (286) was not decompiled, only the sample of 100. The x86 bars were run on `m8` only
@@ -212,6 +219,7 @@ functions outside the Thumb regions, 88 Thumb functions at even steps) and runs
   (`analysis/arm.rs`), `plt_slot_of_a_stub` (`lang/arm.rs`); `decomp::inject::tests::errors`
   now asks for the kept error.
 - x86 decompiler gate: `CORPORA=m8 tools/bars.sh` with this branch's binary and with a build of master `6c1caf1317`, the same scripts, reference and prelude: 57 of 57 summary lines equal.
+- The `<default_symbols>` of the processor specs of the languages the console takes, by `<symbol>` count: x86.pspec 0 (0 volatile), x86-64.pspec 0 (0 volatile), allegrex.pspec 0 (0 volatile), ARMt.pspec 16 (0 volatile). The x86 gate above was run again with them read (57 of 57 equal); the PSP sample was not rerun.
 - The other targets' analysis, `analyze --purges` with this branch's binary and with a build of master
   `6c1caf1317`: the same functions and warnings on Debian's arm64 `ls` (436 functions, 22,691
   instructions) and on Debian ports' powerpc `ls` (413, 26,771), the same 30,504 lines on
