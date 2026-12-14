@@ -121,8 +121,8 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
 - `ghidra-rs/tests/abi.rs`: register reads and writes (sub-registers as base-register bytes)
   of a few fixed instructions.
 - `build-sla.sh`: builds Ghidra's SLEIGH compiler and compiles `x86-64.sla`, `x86.sla`,
-  MIPS's `mips32le.sla`, `AARCH64.sla`, ARM's `ARM8_le.sla`, PowerPC's `ppc_32_be.sla` and the
-  PSP's `allegrex.sla`.
+  MIPS's `mips32le.sla`, `AARCH64.sla`, ARM's `ARM8_le.sla`, PowerPC's `ppc_32_be.sla`, RISC-V's
+  `riscv.lp64d.sla` and `riscv.ilp32d.sla`, and the PSP's `allegrex.sla`.
 - `processors/Allegrex/`: the Allegrex (PSP) SLEIGH spec of ghidra-allegrex, copied unmodified
   (`data/languages`), with its `LICENSE` (Apache 2.0) and a `NOTICE` naming the source commit
   ("Allegrex (MIPS-2)").
@@ -373,7 +373,7 @@ tools were decided on 2026-12-05 (`../DESIGN.md`).
 ## Analysis (Milestone 2): the mercs2 Ghidra scripts
 
 ```sh
-ghidra-rs analyze <pe32|elf64|psp-prx> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
+ghidra-rs analyze <pe32|elf64|aarch64-elf|ppc32be-elf|arm-elf|riscv-elf|psp-prx> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
                          [--decomp-prelude <out>] [--facts <out> [--protos <file>] [--exports <dir>]...] [--seeds <csv> | --functions-from <csv>]... [--store <file>] [--sla <file>]
 ```
 
@@ -11469,7 +11469,8 @@ Results on 2026-11-11 (text and p-code identical in every case):
 `sleigh_ref` uses the 64-bit context defaults for a `.sla` whose path contains `x86-64`, those
 of `AARCH64.pspec` for one whose path contains `AARCH64.sla` ("AArch64, step 1"), that of
 `ppc_32.pspec` for one whose path contains `ppc_32_be.sla` ("PowerPC, step 1"), those of
-`ARMt.pspec` for one whose path contains `ARM8_le.sla` ("ARM, step 1"), those
+`ARMt.pspec` for one whose path contains `ARM8_le.sla` ("ARM, step 1"), the `MXL` of
+`RV64.pspec` or `RV32.pspec` for one whose path contains `riscv.` (`../docs/ports/riscv.md`), those
 of `allegrex.pspec` for one whose path contains `allegrex.sla`, of `mips32.pspec` for another one
 whose path contains `mips` (see "MIPS32 and the PSP (MIPS-1)"; a directory named `mips...` on
 the path counts too, so an x86 `.sla` under one gets the wrong defaults), and
