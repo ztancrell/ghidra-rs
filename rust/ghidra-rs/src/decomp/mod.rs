@@ -433,7 +433,7 @@ impl Arch {
         let byte = |a: u64| {
             let a = u32::try_from(a).ok()?;
             // ELF: bfd reads a section without contents (`.bss`) as zeros (LoadImageBfd::loadFill)
-            let len = |s: &crate::analysis::Section| if self.image.elf64 { s.data.len() } else { loaded_len(s) };
+            let len = |s: &crate::analysis::Section| if self.image.is_elf() { s.data.len() } else { loaded_len(s) };
             let s = self.image.sections.iter().find(|s| s.addr <= a && ((a - s.addr) as usize) < len(s))?;
             s.data.get((a - s.addr) as usize).copied()
         };

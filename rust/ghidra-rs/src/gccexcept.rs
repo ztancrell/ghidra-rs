@@ -60,11 +60,11 @@ impl Mem<'_> {
         self.byte(a).is_ok()
     }
     /// An integer of `n` bytes in the program's byte order (Memory.getInt and the like): big
-    /// endian in a PowerPC image
+    /// endian in the image of a big-endian language (PowerPC)
     fn uint(&self, a: u64, n: u64) -> R<u64> {
         let mut v = 0u64;
         for i in (0..n).rev() {
-            let at = if self.img.ppc { a + n - 1 - i } else { a + i };
+            let at = if self.img.lang.big_endian { a + n - 1 - i } else { a + i };
             v = v << 8 | u64::from(self.byte(at)?);
         }
         Ok(v)
@@ -503,7 +503,7 @@ fn fde(m: &Mem, img: &Image, at: u64, eh: u64, cies: &mut HashMap<u64, Cie>, out
     let width = if wide { 8 } else { 4 };
     let mut range = m.bytes(a, width)?;
     range.resize(width as usize, 0);
-    if !img.ppc {
+    if !img.lang.big_endian {
         range.reverse();
     }
     let mut pc_range = range.iter().fold(0u64, |v, &b| v << 8 | u64::from(b)) as u32 as i32;
@@ -829,7 +829,12 @@ mod tests {
             data,
         };
         let sections = vec![section(".eh_frame_hdr", hdr, h), section(".eh_frame", eh, d)];
-        let f = frames(&Image { ppc: true, sections, ..Image::default() });
+        let f = frames(&Image {
+            lang: &crate::lang::ppc::PPC32BE,
+            format: crate::analysis::Format::Elf,
+            sections,
+            ..Image::default()
+        });
         assert_eq!(f.stopped, None);
         assert_eq!(f.table, [(0x100c, 0x3000)]);
         assert_eq!(f.pc_begins, [(u64::from(pc_at), 0x3000)]);
@@ -866,7 +871,8 @@ mod tests {
         // (start 0x10, length 5, landing pad 0x30, no action)
         let lsda = vec![0xff, 0xff, 0x01, 4, 0x10, 5, 0x30, 0];
         let img = Image {
-            elf64: true,
+            lang: &crate::lang::x86::X86_64,
+            format: crate::analysis::Format::Elf,
             sections: vec![
                 Section { name: ".eh_frame".into(), exec: false, readonly: true, zero_tail: 0, addr: eh, data: d },
                 Section {

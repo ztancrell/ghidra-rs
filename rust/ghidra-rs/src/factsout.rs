@@ -277,8 +277,8 @@ struct Func {
 impl Func {
     /// Take the name of a symbol through the demangler Ghidra picks by the program's format
     /// (`DemanglerAnalyzer`: GnuDemangler for ELF, MicrosoftDemangler for PE).
-    fn name_from(&mut self, raw: &str, elf64: bool) {
-        if !elf64 {
+    fn name_from(&mut self, raw: &str, elf: bool) {
+        if !elf {
             return self.named(raw);
         }
         // a GNU name: Java takes the demangled name, puts it in its namespaces and gives the
@@ -586,7 +586,7 @@ pub fn call_fixups(
 
 impl Exporter<'_> {
     fn writable(&self, a: u32) -> bool {
-        (!self.img.elf64 && a >= TEB.0) || self.img.block_of(a).is_some_and(|s| !s.readonly && s.name != "Headers")
+        (!self.img.is_elf() && a >= TEB.0) || self.img.block_of(a).is_some_and(|s| !s.readonly && s.name != "Headers")
     }
 
     /// The body range holding `a`: (first, last, entry).
@@ -627,7 +627,7 @@ impl Exporter<'_> {
         // Archives applied (`archived`)
         let proto = match archived {
             Some((n, _)) => self.protos.by_name.get(n),
-            None => self.protos.by_name.get(&f.name).filter(|_| f.import.is_some() && !self.img.elf64),
+            None => self.protos.by_name.get(&f.name).filter(|_| f.import.is_some() && !self.img.is_elf()),
         };
         if let Some(xml) = proto {
             let mut xml = xml.clone();
@@ -670,7 +670,7 @@ impl Exporter<'_> {
         // 8 (FunctionPrototype; the callee purge analyzer does not run on x86-64)
         let extrapop = match purge {
             Some(p) => (p + self.ptr).to_string(),
-            None if self.img.elf64 => "8".to_string(),
+            None if self.img.is_elf() => "8".to_string(),
             None => "unknown".to_string(),
         };
         let (mut model, mut lock) = f.model.map_or(("unknown", ""), |m| (m, " modellock=\"true\""));
@@ -1020,8 +1020,8 @@ impl Exporter<'_> {
         const PREFIXES: [u8; 10] = [0x66, 0x67, 0xf2, 0xf3, 0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65];
         let (rs, list) = self.sl.registers();
         // x86-64: RSP and 8-byte registers (RAX 0, RCX 8, ..., RDI 0x38; R8-R15 from 0x80)
-        let (elf64, w) = (self.img.elf64, self.ptr);
-        let sp_name = if elf64 { "RSP" } else { "ESP" };
+        let (x64, w) = (self.ptr == 8, self.ptr);
+        let sp_name = if x64 { "RSP" } else { "ESP" };
         let sp = list.iter().find(|r| r.0 == sp_name).map_or(4 * w as u64, |r| r.1);
         // offset -> (bytes, of no data-type)
         type Vars = BTreeMap<i32, (u32, bool)>;
@@ -1077,7 +1077,7 @@ impl Exporter<'_> {
             let bytes = &sec.data[(a - sec.addr) as usize..];
             let op = &bytes[bytes.iter().take_while(|b| PREFIXES.contains(b)).count()..];
             // x86-64: a REX prefix, before the opcode
-            let rex = op.first().copied().filter(|b| elf64 && (0x40..=0x4f).contains(b));
+            let rex = op.first().copied().filter(|b| x64 && (0x40..=0x4f).contains(b));
             let op = &op[rex.is_some() as usize..];
             let reg = |r: u64| fold.stack_offset(rs, sp, w, r);
             let modrm = op.get(1).map_or(0, |m| (m >> 3) & 7);
@@ -1093,7 +1093,7 @@ impl Exporter<'_> {
             // STORE through a stack address
             let mut refs = Vec::new();
             let mut ops = Vec::new();
-            if !fold.stack.is_empty() || elf64 {
+            if !fold.stack.is_empty() || x64 {
                 ops = match self.sl.decode(&mut fp, u64::from(a), bytes) {
                     Ok(_) => self.sl.fid_parts(&fp).ops,
                     Err(_) => Vec::new(),
@@ -1133,7 +1133,7 @@ impl Exporter<'_> {
             // register on some paths (a loop's counter) and makes references the fold cannot, so
             // the variables are not derived (Hatred's 0x1bb8950, 0x25c8930)
             use crate::sleigh::FidObj::Reg;
-            if elf64 && refs.is_empty() {
+            if x64 && refs.is_empty() {
                 indexed |= ops.iter().any(|o| {
                     o.objs.iter().any(|x| matches!(x, Reg(r) if reg(*r).is_some()))
                         && o.objs.iter().any(|x| matches!(x, Reg(r) if reg(*r).is_none()))
@@ -1170,7 +1170,7 @@ impl Exporter<'_> {
         // not derived where those references change the variables. ELF only: on mercs2 (PE) 3
         // of the 9 functions this finds have Java's stack variables, so it is not Java's rule,
         // and the PE facts stay as they were
-        let revisit_new = elf64 && (vars != build(false) || indexed);
+        let revisit_new = x64 && (vars != build(false) || indexed);
         let mut xml = String::new();
         // addStackLocalVariables adds them in offset order; one that overlaps one added before
         // fails VariableUtilities.checkVariableConflict and is left out
@@ -1194,7 +1194,7 @@ impl Exporter<'_> {
                 "<mapsym><symbol id=\"0x0\" name=\"{name}\" typelock=\"false\" namelock=\"true\" cat=\"-1\">{ty}</symbol>\
                  <addr space=\"stack\" offset=\"0x{:x}\" size=\"{len}\"/><rangelist/></mapsym>",
                 // the stack space is as wide as a pointer
-                if elf64 { offset as i64 as u64 } else { u64::from(offset as u32) }
+                if x64 { offset as i64 as u64 } else { u64::from(offset as u32) }
             );
         }
         (xml, revisit_new)
@@ -1231,7 +1231,7 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u32, Applied>, prot
         let mut func = Func { name: format!("FUN_{f:08x}"), ..Func::default() };
         let raw = exports.get(&f).copied().or_else(|| fid.get(&f).map(|a| a.name.as_str()));
         if let Some(raw) = raw {
-            func.name_from(raw, img.elf64);
+            func.name_from(raw, img.is_elf());
         } else if let Some(i) = an.bodies.get(&f).and_then(|b| an.thunk_jump(f, b)) {
             // a thunk: one jump to a function or through an import slot, also after an entry
             // instruction without p-code (Analysis::thunk_jump)
@@ -1279,7 +1279,7 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u32, Applied>, prot
             me.name = raw.clone();
             // a name the archive has stays as it is (`_cexit`); the demangler has the others
             if !protos.by_name.contains_key(raw) {
-                me.name_from(raw, img.elf64);
+                me.name_from(raw, img.is_elf());
             }
         }
     }
@@ -1577,14 +1577,14 @@ pub fn call_purges(img: &Image, an: &Analysis, inputs: &Inputs) -> HashMap<u32, 
     // the prototype of the function itself comes after its symbols
     let proto_purge = |name: &str| {
         // x86-64: no purge from a prototype (every model of x86-64-gcc.cspec has an extrapop)
-        let xml = protos.by_name.get(name).filter(|_| !img.elf64)?;
+        let xml = protos.by_name.get(name).filter(|_| !img.is_elf())?;
         let at = xml.find("</localdb><prototype extrapop=\"")? + "</localdb><prototype extrapop=\"".len();
         xml[at..].split('"').next()?.parse::<u32>().ok()?.checked_sub(4)
     };
     let mut out = HashMap::new();
     for (&slot, (_, name)) in &img.imports {
         // without a prototype, the purge the loader gave the external function
-        let loader = || loader_purge(img, inputs.exports, slot).ok().flatten().filter(|_| !img.elf64);
+        let loader = || loader_purge(img, inputs.exports, slot).ok().flatten().filter(|_| !img.is_elf());
         if let Some(n) = proto_purge(name).or_else(loader) {
             out.insert(slot, n);
         }
@@ -1620,8 +1620,8 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         fixups: callfixups(cspec),
         underived: BTreeSet::new(),
         types: BTreeSet::new(),
-        core: core_ids(if img.elf64 { CORE_TYPES64 } else { CORE_TYPES }),
-        ptr: if img.elf64 { 8 } else { 4 },
+        core: core_ids(if img.is_elf() { CORE_TYPES64 } else { CORE_TYPES }),
+        ptr: img.ptr_size(),
         dwarf_types,
         dwarf_bad: bad_types(dwarf_types),
         ns_ids: HashMap::new(),
@@ -1707,7 +1707,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     let (eh_pre, eh_post) = crate::gccexcept::comments(eh_sites.unwrap_or(&[]), unit, pre0);
 
     writeln!(out, "ghidra-rs-facts 2")?;
-    writeln!(out, "coretypes\t{}", (if img.elf64 { CORE_TYPES64 } else { CORE_TYPES }).trim_end())?;
+    writeln!(out, "coretypes\t{}", (if img.is_elf() { CORE_TYPES64 } else { CORE_TYPES }).trim_end())?;
 
     // every address something refers to, in the order of the functions and their instructions
     let mut targets: BTreeMap<u32, Target> = BTreeMap::new();
@@ -1762,7 +1762,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
             for &(x, size, write, known) in &fold.data {
                 if img.block_of(x).is_none() {
                     // the TEB block (PE) is memory
-                    if known && (img.elf64 || !(TEB.0..=TEB.0 + (TEB.1 - 1)).contains(&x)) {
+                    if known && (img.is_elf() || !(TEB.0..=TEB.0 + (TEB.1 - 1)).contains(&x)) {
                         outside.insert(x);
                     }
                     continue;
@@ -1791,7 +1791,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         writeln!(out, "block\t{:x}\t{last:x}\t{}", s.addr, if ex.writable(s.addr) { "w" } else { "r" })?;
     }
     // the TEB block is the Windows x86 Thread Environment Block analyzer's (PE only)
-    if !img.elf64 {
+    if !img.is_elf() {
         writeln!(out, "block\t{:x}\t{:x}\tw", TEB.0, TEB.0 + (TEB.1 - 1))?;
     }
     // ELF: the EXTERNAL block, writable (ElfProgramBuilder.java:1553-1557)
@@ -1811,7 +1811,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         .tracked
         .iter()
         .map(|(n, v)| (n.as_str(), *v as u64))
-        .chain((!img.elf64).then_some(("FS_OFFSET", TEB.0 as u64)))
+        .chain((!img.is_elf()).then_some(("FS_OFFSET", TEB.0 as u64)))
     {
         if let Some(r) = regs.iter().find(|r| r.0 == name) {
             sets.push((r.1, r.2, val));
@@ -1841,7 +1841,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     };
     // ELF: every symbol name at an address (the Demangler analyzer works on each)
     let mut names_at: HashMap<u32, Vec<&str>> = HashMap::new();
-    if img.elf64 {
+    if img.is_elf() {
         for &(a, n) in &symbols {
             let v = names_at.entry(a).or_default();
             if !v.contains(&n) {
@@ -1888,7 +1888,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         // Java, as one without a symbol is (`name_functions`): it keeps its name and has the
         // prototype of the function it jumps to (to: its entry, the GOT slot of an import,
         // whether that function is not derived)
-        let jump = (img.elf64 && !thunk && an.bodies[&f].len() == 1).then(|| an.insns.get(&f)).flatten();
+        let jump = (img.is_elf() && !thunk && an.bodies[&f].len() == 1).then(|| an.insns.get(&f)).flatten();
         let via = match jump.map(|i| (i.flow, i.target, i.slot)) {
             Some((Flow::Jump, Some(t), _)) if t != f => {
                 ex.funcs.get(&t).map(|x| (x.thunked.unwrap_or(t), x.import, x.underived))
@@ -1905,7 +1905,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         };
         // a thunk is skipped (ApplyFunctionDataTypesCmd.java:206); whether a function with a
         // symbol of the archive was a thunk already when the analyzer ran is not known here
-        let def = match img.elf64 {
+        let def = match img.is_elf() {
             true if (thunk || via.is_some()) && applied.contains_key(&f) => Err(()),
             true if to_underived || (via.is_some() && dwarf.contains_key(&to)) => Err(()),
             true => archived(&ex, proto_of, &func.name),
@@ -1939,7 +1939,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         // prototype override at a call of a function with a variable argument list that takes a
         // format string. Not ported: a function that calls one the archive gives such a list
         // (or a definition whose prototype is not written) is not derived
-        let calls_varargs = img.elf64
+        let calls_varargs = img.is_elf()
             && !thunk
             && an.bodies[&f].iter().filter_map(|a| an.insns.get(a)).any(|i| {
                 let callee = match (i.flow, i.target, i.slot) {
@@ -2001,7 +2001,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         if (dw.is_some() && !dwarf_ok)
             || (dw.is_none() && func.underived)
             || def.is_err()
-            || (!img.elf64 && loader.is_err())
+            || (!img.is_elf() && loader.is_err())
         {
             ex.underived.insert((f, Underived::Function));
             // GHIDRA_RS_UNDERIVED_DEBUG: why, one stderr line per function
@@ -2038,7 +2038,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         // (DemangledObject.applyTo, applyPlateCommentOnly) unless a symbol of its name in a
         // namespace is at the address (isAlreadyDemangled, DemangledObject.java:400-420), as
         // the DWARF importer's of a function in a namespace
-        let plate = match (img.elf64, dw) {
+        let plate = match (img.is_elf(), dw) {
             (true, Some(d)) if !func.underived || d.name.rsplit_once("::").is_some_and(|(_, n)| n == func.name) => {
                 d.plate.clone()
             }
@@ -2050,7 +2050,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
             ),
         };
         // the exception tables not read: no function's comments are known
-        let plate = if (img.elf64 && eh_sites.is_none()) || pic_miss { Err(()) } else { plate };
+        let plate = if (img.is_elf() && eh_sites.is_none()) || pic_miss { Err(()) } else { plate };
         // a DWARF comment whose text is not known in the body
         let plate = match body_ranges[&f]
             .iter()
@@ -2092,14 +2092,14 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     let mut slots: Vec<(&u32, &(String, String))> = img.imports.iter().collect();
     slots.sort();
     for (&slot, (_, raw)) in slots {
-        if img.elf64 {
+        if img.is_elf() {
             // the GOT markup below defines the slot: a pointer to the EXTERNAL block, no external reference
             targets.remove(&slot);
             continue;
         }
         let mut func = Func { name: raw.clone(), import: Some(slot), ..Func::default() };
         if !ex.protos.by_name.contains_key(raw) {
-            func.name_from(raw, img.elf64);
+            func.name_from(raw, img.is_elf());
         }
         let name = &func.name;
         let sym = format!(
@@ -2159,7 +2159,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     // ELF: the GOT markup (ElfDefaultGotPltMarkup.processGOTSections and processGOT,
     // ElfDefaultGotPltMarkup.java:78-93, 360-415): a pointer at every word of an initialized
     // `.got*` block, holding what the relocations wrote (an EXTERNAL entry for an import)
-    if img.elf64 {
+    if img.is_elf() {
         for s in img.sections.iter().filter(|s| s.name.starts_with(".got") && s.zero_tail == 0) {
             for a in (s.addr..s.addr + s.data.len() as u32 / 8 * 8).step_by(8) {
                 let v = img.read_ptr(a).unwrap_or(0);
@@ -2200,7 +2200,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     let mut defined: Vec<(u32, u32)> = Vec::new(); // instructions and data with a data-type
                                                    // the RTTI analyzer's vftables: it runs before the Reference analyzer (priority 599), so
                                                    // what that one would define over a vftable is not made
-    let rtti = if img.elf64 || img.mips { BTreeMap::new() } else { vftable_data(img, an) };
+    let rtti = if img.format != crate::analysis::Format::Pe { BTreeMap::new() } else { vftable_data(img, an) };
     let addrs: BTreeSet<u32> = targets.keys().chain(defs.keys()).chain(rtti.keys()).chain(&outside).copied().collect();
     for &a in &addrs {
         if outside.contains(&a) {
@@ -2239,7 +2239,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
             }
             None => {}
         }
-        let skip = a < covered || img.block_of(a).is_none() || (!img.elf64 && img.imports.contains_key(&a));
+        let skip = a < covered || img.block_of(a).is_none() || (!img.is_elf() && img.imports.contains_key(&a));
         if skip || ex.range_at(a).is_some() || ex.insn_at(a).is_some() {
             continue; // code: its label is written above
         }
@@ -2248,7 +2248,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         let sized = targets.get(&a).map_or(0, |t| t.size);
         let def = defs.get(&a).filter(|d| rtti.range(a + 1..a.saturating_add(d.len(ex.ptr))).next().is_none());
         let (name, size, ty) = match def {
-            Some(Def::Ptr(to)) if img.elf64 => {
+            Some(Def::Ptr(to)) if img.is_elf() => {
                 // SymbolUtilities.getDynamicName: `PTR_<pointee>_<address>`; `PTR_<address>` where the
                 // value is no memory address, as the GOT markup removes its reference
                 // (ElfDefaultGotPltMarkup.isValidPointer, java:603-615); a symbol of the symbol
@@ -2297,7 +2297,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     // the fields of the TEB block (`ThreadEnvironmentBlock.createBlocksAndSymbols`,
     // java:793-815): the block's bytes are zero, so a character array is an empty string, and
     // `Self` is marked constant (`markDataAsConstant`)
-    if !img.elf64 {
+    if !img.is_elf() {
         for (a, size, name, ty) in teb_fields() {
             if ty.contains("char") {
                 writeln!(out, "string\t{a:x}\t{size}\t0")?;
@@ -2356,7 +2356,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     if !ex.types.contains(UNDEFINED.0) {
         writeln!(out, "type\t{}\t{}", UNDEFINED.0, UNDEFINED.1)?;
     }
-    if !img.elf64 {
+    if !img.is_elf() {
         for (id, rec) in TEB_TYPES.iter().filter(|t| !ex.types.contains(t.0)) {
             writeln!(out, "type\t{id}\t{rec}")?;
         }

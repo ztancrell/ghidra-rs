@@ -13,6 +13,7 @@ pub mod gdt;
 pub mod gnudemangle;
 pub mod gnuparse;
 mod json;
+pub mod lang;
 pub mod mcp;
 pub mod mdmang;
 pub mod psp;
