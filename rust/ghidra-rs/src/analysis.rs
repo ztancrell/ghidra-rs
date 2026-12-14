@@ -7,7 +7,9 @@ use crate::queue::{priority, Analyzer, Kind, Manager};
 
 pub(crate) mod arm;
 pub mod elf;
+pub mod hex;
 pub(crate) mod hooks;
+pub mod raw;
 mod repair;
 use crate::lang::{CallRules, Language, StartSearch, SwitchTable};
 use crate::sleigh::Sleigh;
@@ -36,6 +38,12 @@ pub enum Format {
     Elf,
     /// a PSP PRX (`Image::from_prx`), or the `<binaryimage>` file of one
     Prx,
+    /// a raw binary (analysis/raw.rs: Java's BinaryLoader)
+    Raw,
+    /// an Intel HEX file (analysis/hex.rs: Java's IntelHexLoader)
+    IntelHex,
+    /// a Motorola S-record file (analysis/hex.rs: Java's MotorolaHexLoader)
+    MotorolaHex,
 }
 
 #[derive(Default)]
@@ -91,6 +99,10 @@ pub struct Image {
     pub elf_process_entry: Option<u32>,
     /// PRX: why `sceModuleInfo` was not read, or the notes of its tables (`psp::Module::notes`)
     pub psp_notes: Vec<String>,
+    /// a raw or hex file: the labels its loader makes (analysis/raw.rs: the default symbols of
+    /// the processor spec, an Intel HEX file's `entry`), in Java's order; the entry points among
+    /// them that lie in a block are in `exports` too
+    pub labels: Vec<raw::Label>,
 }
 
 /// An entry of Java's EXTERNAL block (ElfProgramBuilder.allocateExternalSymbol).
@@ -947,7 +959,8 @@ impl Analysis {
     /// prologue patterns and far jumps, then compute function bodies. `extra` entries are
     /// disassembled and made functions too; with `exact`, they are the whole function set.
     pub fn run(img: &Image, sl: &Sleigh, extra: &[u32], exact: bool) -> Result<Analysis, String> {
-        let text = img.section(".text").ok_or("no .text section")?;
+        // a raw or hex file has no `.text`: its first executable block stands in (analysis/raw.rs)
+        let text = img.section(".text").or_else(|| img.flat_text()).ok_or("no .text section")?;
         let exec = || img.sections.iter().filter(|s| s.exec);
         let mut an = Analysis {
             text_start: text.addr,

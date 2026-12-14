@@ -59,6 +59,10 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
   read from the entry ("Adding a processor").
 - `ghidra-rs/src/analysis/elf.rs`: the ELF loader of every registered machine (32- and 64-bit,
   either byte order) and the `ElfMachine` trait the per-machine handlers implement.
+- `ghidra-rs/src/analysis/raw.rs`, `ghidra-rs/src/analysis/hex.rs`: the loaders of a file without
+  a container: a raw binary, and the parsers of Intel HEX and Motorola S-records, with the
+  default memory blocks and symbols of the processor spec ("Raw binaries and hex files",
+  `../docs/ports/raw-hex.md`).
 - `ghidra-rs/src/analysis/hooks.rs`: the analysis hooks the registry names (the switch idioms,
   the AArch64 PLT thunks), for what `analysis.rs` has ported.
 - `ghidra-rs/src/scripts.rs`: writers for the ExportFunctions and ExportGaps CSV files, plus
@@ -80,6 +84,11 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
   names (MIPS-5)").
 - `ghidra-rs/tests/psp.rs`: the PSP relocation rules, and the module tables, on hand-made
   images.
+- `ghidra-rs/tests/rawhex.rs`: the raw and hex loaders on `objcopy`'s conversions of an ELF: the
+  bytes of its sections at their addresses.
+- `tools/rawhex-ref.sh`, `tools/ghidra/DumpBlocks.java`, `tools/ghidra/ImportHex.java`: the check
+  of the raw and hex loaders against Java: the memory blocks, the loader's symbols and the
+  function counts (`../docs/ports/raw-hex.md`).
 - `tools/mips-ref.sh`: the MIPS-3 check: Java's auto-analysis of a PRX (through `ghidra-rs
   prx-elf` and ghidra-allegrex in a throwaway settings directory) against `analyze --purges`
   ("Function discovery on MIPS (MIPS-3)").
@@ -235,7 +244,7 @@ gets `ARM8_le.sla` with `ARMt.pspec` (the language `ARM:LE:32:v8` of `ARM.ldefs`
 ## Usage
 
 ```sh
-ghidra-rs disasm <binary|psp-prx> [--func <symbol>|--addr <hex>] [--count N] [--pcode] [--context <name>=<value>] [--sla <file>]
+ghidra-rs disasm <binary|psp-prx|raw|hex> [--func <symbol>|--addr <hex>] [--count N] [--pcode] [--context <name>=<value>] [--sla <file>] [raw and hex options]
 ```
 
 The binary is an ELF, PE or Mach-O file for x86-64 or 32-bit x86, a little-endian MIPS32 ELF,
@@ -269,6 +278,37 @@ $ ghidra-rs disasm /usr/bin/ls --count 2 --pcode
 
 Varnodes print as a register name when one matches exactly, `0x5:4` for constants and
 `space[offset]:size` otherwise.
+
+### Raw binaries and hex files
+
+A raw binary, an Intel HEX file and a Motorola S-record file have no container that names a
+processor. `disasm` and `analyze` take one with the options Java's `analyzeHeadless` has for it,
+under Java's names with a second dash (`../docs/ports/raw-hex.md`):
+
+- `--processor <language id>`: the language, one of the processor registry
+  (`x86:LE:64:default`); Java's `-processor`. Always needed.
+- `--loader BinaryLoader|IntelHexLoader|MotorolaHexLoader`: the loader. Without it a hex file is
+  told by its first line (`:` or `S`, then hex digits), and any other file without a container
+  is a raw binary. `--loader BinaryLoader` loads an ELF or a PE as raw bytes.
+- `--loader-baseAddr <hex>`: where the first byte of a raw binary goes (default 0). A hex file
+  has its own addresses, counted from the base; an extended address record of an Intel HEX file
+  names an address of its own, as in Java.
+- `--loader-blockName <name>`: the name of the memory blocks (default: the default space's,
+  `ram`).
+- `--loader-fileOffset <hex>`, `--loader-length <hex>`: the part of a raw binary that is loaded
+  (default: all of it).
+
+The memory blocks and the labels are Java's: one block for a raw binary, one for each run of
+records of a hex file, then the default memory blocks and default symbols of the language's
+`.pspec`. `disasm` starts at `--addr`, else at the start address an Intel HEX file names, else
+at the first byte, and stops at the end of the block; `--func` is refused. On such a file
+`analyze` writes `--purges` and `--blocks <txt>` (the memory blocks and the loader's labels, the
+lines of `tools/ghidra/DumpBlocks.java`) and refuses its other outputs.
+
+```
+$ ghidra-rs disasm fw.bin --processor ARM:LE:32:v8 --loader-baseAddr 0x8000000 --count 4
+$ ghidra-rs analyze fw.hex --processor ARM:LE:32:v8 --blocks blocks.txt
+```
 
 ## Adding a processor
 
