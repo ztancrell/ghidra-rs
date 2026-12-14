@@ -5,6 +5,7 @@
 
 use crate::queue::{priority, Analyzer, Kind, Manager};
 
+mod ppc;
 mod repair;
 use crate::sleigh::Sleigh;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -38,6 +39,10 @@ pub struct Image {
     /// A little-endian AArch64 ELF image (`from_elf_aarch64`, with `elf64`): 4-byte
     /// instructions at 4-byte alignment, the language AARCH64:LE:64:v8A
     pub aarch64: bool,
+    /// A big-endian 32-bit PowerPC ELF image (`from_elf_ppc32`): 4-byte instructions at 4-byte
+    /// alignment, 4-byte pointers, the words of the image big endian; the language
+    /// PowerPC:BE:32:default
+    pub ppc: bool,
     /// ELF: the functions the loader makes, in its order (ElfProgramBuilder: the symbol-table
     /// STT_FUNC symbols, then the entry point and the dynamic entries); the exports hold the
     /// global and weak ones and the entries
@@ -584,7 +589,8 @@ impl Image {
     pub fn read_u32(&self, a: u32) -> Option<u32> {
         let s = self.block_of(a)?;
         let o = (a - s.addr) as usize;
-        Some(u32::from_le_bytes(s.data.get(o..o + 4)?.try_into().ok()?))
+        let b = s.data.get(o..o + 4)?.try_into().ok()?;
+        Some(if self.ppc { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) })
     }
 }
 
@@ -815,6 +821,9 @@ pub const X86_64_GCC_CSPEC: &str = include_str!("../../../Ghidra/Processors/x86/
 /// The compiler spec of AARCH64:LE:64:v8A (`default` in AARCH64.ldefs), read as data at build time
 const AARCH64_CSPEC: &str = include_str!("../../../Ghidra/Processors/AARCH64/data/languages/AARCH64.cspec");
 
+/// The compiler spec of PowerPC:BE:32:default (`default` in ppc.ldefs), read as data at build time
+const PPC32_CSPEC: &str = include_str!("../../../Ghidra/Processors/PowerPC/data/languages/ppc_32.cspec");
+
 const KNOWN_NORETURN: [&str; 9] = [
     "ExitProcess",
     "ExitThread",
@@ -928,7 +937,7 @@ const START_LABELS: [(&str, &str, bool); 7] = [
 // and the `noreturn` of `__break` does not reach the flow of its callers.
 // Upgrade: the labelled patterns in `start_hits_x86`, their labels and `noreturn` in `Analysis`.
 pub(crate) fn start_label(img: &Image, a: u32) -> Option<(&'static str, bool)> {
-    if img.elf64 || img.mips || img.aarch64 {
+    if img.elf64 || img.mips || img.aarch64 || img.ppc {
         return None;
     }
     let s = img.block_of(a).filter(|s| s.exec)?;
@@ -971,6 +980,9 @@ const GCC64_PATTERNS: &str = include_str!("../../../Ghidra/Processors/x86/data/p
 /// The function start patterns of ghidra-allegrex (`rust/processors/Allegrex/NOTICE`), read as
 /// data at build time
 const ALLEGREX_PATTERNS: &str = include_str!("../../processors/Allegrex/data/patterns/Allegrex_patterns.xml");
+
+/// The function start patterns of PowerPC:BE:*:* (patternconstraints.xml), read as data at build time
+const PPC_BE_PATTERNS: &str = include_str!("../../../Ghidra/Processors/PowerPC/data/patterns/PPC_BE_patterns.xml");
 
 /// What a pattern of a Function Start Search file does where it matches (FunctionStartAnalyzer's
 /// match actions): `<funcstart/>`, `<funcstart after="defined" .../>`, `<codeboundary/>`,
@@ -1119,6 +1131,9 @@ fn start_patterns(xml: &str) -> Result<Vec<StartSet>, String> {
                 // the default (FunctionStartAnalyzer.java:209)
                 ("contiguous", "true") => {}
                 ("thunk", _) => acts.thunk = true,
+                // PPC_BE_patterns.xml: the label of a `<possiblefuncstart/>` with
+                // `validcode="function"`; not applied (`start_search_mips`)
+                ("label", _) => {}
                 _ => return Err(bad()),
             }
         }
@@ -1219,16 +1234,19 @@ impl Analysis {
         let (rs, list) = sl.registers();
         an.fpu_ip = list.iter().find(|r| r.0 == "FPUInstructionPointer").map(|r| (rs, r.1));
         an.reg_space = rs;
-        if img.elf64 {
+        if img.elf64 || img.ppc {
             // the fold of x86-64: 8-byte registers, RSP, and the `<killedbycall>` registers of
             // x86-64-gcc.cspec's default prototype (x86win.cspec's EAX, ECX, EDX for the PE)
             let reg = |n: &str| list.iter().find(|r| r.0 == n).map(|r| r.1).ok_or(format!("no register {n}"));
-            an.width = 8;
+            an.width = if img.ppc { 4 } else { 8 };
             // AArch64: the same fold with `sp` and the `<killedbycall>` registers of
             // AARCH64.cspec's default prototype (`__cdecl`: extrapop 0, stackshift 0)
-            let (cspec, name, sp) = match img.aarch64 {
-                true => (AARCH64_CSPEC, "AARCH64.cspec", "sp"),
-                false => (X86_64_GCC_CSPEC, "x86-64-gcc.cspec", "RSP"),
+            // PowerPC: the same fold with 4-byte registers, `r1` and the `<killedbycall>`
+            // registers of ppc_32.cspec's default prototype (`__stdcall`: extrapop 0, stackshift 0)
+            let (cspec, name, sp) = match (img.aarch64, img.ppc) {
+                (true, _) => (AARCH64_CSPEC, "AARCH64.cspec", "sp"),
+                (_, true) => (PPC32_CSPEC, "ppc_32.cspec", "r1"),
+                _ => (X86_64_GCC_CSPEC, "x86-64-gcc.cspec", "RSP"),
             };
             an.sp = reg(sp)?;
             let root = crate::xml::parse(cspec).map_err(|e| format!("{name}: {e}"))?;
@@ -1248,8 +1266,9 @@ impl Analysis {
                     .find(|x| Some(x.0) == r.attr("name"))
                     .map(|x| (x.1, x.2))
                     .ok_or(format!("{name}: unknown killedbycall register"))?;
-                // the vector registers lie past the integer ones the fold keeps
-                if size == 8 {
+                // the vector registers lie past the integer ones the fold keeps (PowerPC: `f1`
+                // is 8 bytes, a float register)
+                if size == an.width {
                     an.killed.push(off);
                 }
             }
@@ -1264,7 +1283,9 @@ impl Analysis {
             let named = img.imports.iter().map(|(&s, (_, n))| (s, n)).chain(img.elf_funcs.iter().map(|(a, n)| (*a, n)));
             an.noreturn.extend(named.filter(|(_, n)| listed(n)).map(|(a, _)| a).collect::<Vec<_>>());
             an.warnings.push(
-                if img.aarch64 {
+                if img.ppc {
+                    "not ported for PowerPC: Function Start Search's `<pattern>`s (PPC_BE_patterns.xml: `after=\"defined\"`, the `blrl` label, the PLT thunks; its two `<patternpairs>` are searched), the decompiler's jump-table recovery (the cases of a `bctr` are not followed), the PowerPC address analyzer's references and computed calls (`lis`/`addi` pairs, `bctrl`) with the code Java disassembles at a pointer they lead to, the thunks of the PLT call stubs (a stub is a function only where a call names it), Repair Flow Damage after a non-returning function is found (not run: the references from pointer data are missing), Create Address Tables (runs of 2+ code pointers stand in), PowerPC_ElfExtension's `get_pc_thunk_lr` function at the `blrl` of `.got`, the GCC exception tables, Function ID, DWARF"
+                } else if img.aarch64 {
                     "not ported for AArch64: the constant analyzer's references and computed calls (`adrp` pairs, `blr`), the GCC exception tables but the disassembly at each FDE's PcBegin, Function ID, DWARF"
                 } else {
                     "not ported for x86-64: Function ID, the PLT markup, the EXTERNAL block (in the facts only), DWARF; the X86 Function Callee Purge analyzer does not run on 64-bit (Java's canAnalyze)"
@@ -1292,7 +1313,7 @@ impl Analysis {
             an.warnings.extend(img.psp_notes.iter().map(|n| format!("PSP module tables: {n}")));
         }
         // not on a PRX: Java reads no import of one, so no stub is no-return there by its name
-        for (slot, (_, name)) in img.imports.iter().filter(|_| !img.elf64 && !img.mips) {
+        for (slot, (_, name)) in img.imports.iter().filter(|_| !img.elf64 && !img.mips && !img.ppc) {
             if KNOWN_NORETURN.contains(&name.as_str()) {
                 an.noreturn.insert(*slot);
             }
@@ -1309,7 +1330,7 @@ impl Analysis {
         // RTTI vftable slots: the RTTI analyzer (599) makes a function of each
         // (`EHDataTypeUtilities.createFunctionIfNeeded`); MSVC's, so not on ELF
         let mut rtti = Vec::new();
-        let tables = if img.elf64 || img.mips { BTreeMap::new() } else { crate::scripts::vftables(img) };
+        let tables = if img.elf64 || img.mips || img.ppc { BTreeMap::new() } else { crate::scripts::vftables(img) };
         for &v in tables.keys() {
             for i in 0..4096 {
                 match img.read_u32(v + 4 * i) {
@@ -1331,7 +1352,13 @@ impl Analysis {
         for sec in img.sections.iter().filter(|s| !s.exec && s.name != "Headers") {
             let mut run = Vec::new();
             for o in (0..sec.data.len().saturating_sub(w - 1) + w).step_by(w) {
-                let t = sec.data.get(o..o + w).and_then(ptr_value).unwrap_or(0);
+                let word = sec.data.get(o..o + w);
+                // a PowerPC image's words are big endian
+                let t = match img.ppc {
+                    true => word.and_then(|b| b.try_into().ok()).map(u32::from_be_bytes),
+                    false => word.and_then(ptr_value),
+                };
+                let t = t.unwrap_or(0);
                 if an.is_code(img, t) {
                     run.push(t);
                     continue;
@@ -1399,7 +1426,7 @@ impl Analysis {
         // x86win_patterns.xml has `after="defined"`.
         // lean: not on x86-64, whose `<funcstart after="defined"/>` patterns are not applied
         // (`start_search_gcc64`). Upgrade: with those patterns
-        let after_code = !img.elf64 && !img.mips;
+        let after_code = !img.elf64 && !img.mips && !img.ppc;
         // AArch64: AARCH64_LE_patterns.xml has `after="defined"` too; the instructions added
         // are tracked for it (`told`), the x86-32 Reference analyzer below does not run
         let told_code = after_code || img.aarch64;
@@ -1482,7 +1509,10 @@ impl Analysis {
         // the instructions the no-return analyzer looked at, and INT3 (checkNonReturningIndicators)
         let mut noreturn_seen = HashSet::new();
         let int3 = |a: u32| {
-            !img.mips && !img.aarch64 && img.block_of(a).is_some_and(|s| s.data[(a - s.addr) as usize] == 0xcc)
+            !img.mips
+                && !img.aarch64
+                && !img.ppc
+                && img.block_of(a).is_some_and(|s| s.data[(a - s.addr) as usize] == 0xcc)
         };
         let mut repair = repair::RepairCounts::default();
         while let Some((task, set)) = mgr.next_task() {
@@ -1554,6 +1584,14 @@ impl Analysis {
                     an.start_apply(img, sl, &mut p, &mut owner, &mut queue, hits, false);
                     mgr.notify(Kind::OneTime, &an.possible_starts);
                 }
+                // PPC_BE_patterns.xml has no after="data" pattern either
+                Task::StartSearchAfterData if img.ppc => {}
+                // PowerPC: the two `<patternpairs>` of PPC_BE_patterns.xml (`<possiblefuncstart/>`);
+                // its `<pattern>`s are not applied (`start_search_mips`)
+                Task::StartSearch if img.ppc => {
+                    an.start_search_mips(PPC_BE_PATTERNS, img, sl, &mut p, &mut owner, &mut queue)?;
+                    mgr.notify(Kind::OneTime, &an.possible_starts);
+                }
                 // x86win_patterns.xml is the PE's, x86-64gcc_patterns.xml the ELF's
                 Task::StartSearch | Task::StartSearchAfterData if img.elf64 => {
                     an.start_search_gcc64(img, sl, &mut p, &mut owner, &mut queue)?
@@ -1562,7 +1600,7 @@ impl Analysis {
                 // Allegrex_patterns.xml has no after="data" pattern
                 Task::StartSearchAfterData if img.mips => {}
                 Task::StartSearch if img.mips => {
-                    an.start_search_mips(img, sl, &mut p, &mut owner, &mut queue)?;
+                    an.start_search_mips(ALLEGREX_PATTERNS, img, sl, &mut p, &mut owner, &mut queue)?;
                     mgr.notify(Kind::OneTime, &an.possible_starts);
                 }
                 Task::StartSearchAfterCode if !after_code => {}
@@ -1642,7 +1680,7 @@ impl Analysis {
                 Task::SharedReturns => an.shared_returns(&set),
                 Task::SlotJumps => slot_thunks = an.slot_jumps(img, sl, &mut p, &mut owner, &set),
                 // X86FunctionPurgeAnalyzer.canAnalyze: 32-bit only
-                Task::Purge if img.elf64 || img.mips => {}
+                Task::Purge if img.elf64 || img.mips || img.ppc => {}
                 Task::Purge => an.callee_purge(img, &set, &body_noreturn),
             }
             mgr.notify(Kind::Data, &data);
@@ -1672,7 +1710,13 @@ impl Analysis {
                 // cleared, re-disassembled or handed to codeDefined
                 let mut cx =
                     repair::Repair::new(img, sl, &mut p, &mut owner, allowed.as_ref(), &mut defined, &mut repair);
-                while !found.is_empty() {
+                // lean: not run on PowerPC. The repair goes by the references of the listing, and
+                // this one holds none from pointer data outside the address tables' runs (Java
+                // has them: `.got2`, `.data.rel.ro`), so it cleared code Java keeps: on Debian's
+                // powerpc `ls`, with every function of Java's seeded, it removed 12 of them.
+                // Upgrade: those references (ElfDefaultGotPltMarkup's pointers, the address
+                // analyzer's), then the repair as on x86
+                while !found.is_empty() && !img.ppc {
                     let before = an.funcs.clone();
                     let again = an.repair_flow_damage(&mut cx, &found)?;
                     if again.is_empty() {
@@ -2728,7 +2772,8 @@ impl Analysis {
         hits
     }
 
-    /// Function Start Search on MIPS, with ghidra-allegrex's `Allegrex_patterns.xml`
+    /// Function Start Search on MIPS, with ghidra-allegrex's `Allegrex_patterns.xml`, and on
+    /// PowerPC, with `PPC_BE_patterns.xml` (`xml`)
     /// (FunctionStartAnalyzer.added): one search of the executable blocks at instruction
     /// alignment. A `<funcstart/>` match at undefined bytes is disassembled and made a function;
     /// a `<possiblefuncstart/>` match there is disassembled (after the others, as Java does at
@@ -2737,13 +2782,14 @@ impl Analysis {
     // unless checkAlreadyInFunctionAbove). Upgrade: that check, FunctionStartAnalyzer.java:296
     fn start_search_mips(
         &mut self,
+        xml: &str,
         img: &Image,
         sl: &Sleigh,
         p: &mut crate::sleigh::Parse,
         owner: &mut [u8],
         queue: &mut Vec<u32>,
     ) -> Result<(), String> {
-        let sets = start_patterns(ALLEGREX_PATTERNS)?;
+        let sets = start_patterns(xml)?;
         let (mut starts, mut possible) = (Vec::new(), Vec::new());
         for sec in img.sections.iter().filter(|s| s.exec) {
             for o in (0..sec.data.len()).step_by(4) {
@@ -2751,9 +2797,14 @@ impl Analysis {
                 if owner[(a - self.code_lo) as usize] != 0 {
                     continue;
                 }
-                match sets.iter().find(|s| s.hit(&sec.data, o)).map(|s| s.act.kind) {
-                    Some(StartAct::Func) => starts.push(a),
-                    Some(StartAct::PossibleFunc) => possible.push(a),
+                match sets.iter().find(|s| s.hit(&sec.data, o)).map(|s| s.act) {
+                    // PPC_BE_patterns.xml: `thunk`, `validcode`, and `after="defined"` on a
+                    // `<possiblefuncstart/>`, are not applied
+                    Some(StartActs { thunk: true, .. })
+                    | Some(StartActs { validcode: 1.., .. })
+                    | Some(StartActs { valid_function: true, .. }) => {}
+                    Some(StartActs { kind: StartAct::Func, .. }) => starts.push(a),
+                    Some(StartActs { kind: StartAct::PossibleFunc, .. }) => possible.push(a),
                     _ => {}
                 }
             }
@@ -3565,7 +3616,7 @@ impl Analysis {
         // operand reads or writes (Ghidra's READ and WRITE references)
         let mut refs = Refs::default();
         // the RTTI analyzer comes before the operand references and the address tables; MSVC's
-        if constants && !img.elf64 && !img.mips && self.vf_slots.is_empty() {
+        if constants && !img.elf64 && !img.mips && !img.ppc && self.vf_slots.is_empty() {
             self.vf_tables(img, sl, &mut p, &owner);
         }
         refs.dests.extend(self.table_slots.values().chain(self.vf_slots.values()));
@@ -4086,9 +4137,9 @@ impl Analysis {
                                                    // the fold of the first jump that reached `start` (Ghidra: first flow wins)
             let mut fold = pending.remove(&start).unwrap_or_default();
             let before = reached.remove(&start).unwrap_or_default();
-            // AArch64: an instruction lies at a multiple of 4 (the language's instruction
+            // AArch64 and PowerPC: an instruction lies at a multiple of 4 (the language's instruction
             // alignment; Java's Disassembler refuses another address)
-            let aligned = |a: u32| !img.aarch64 || a.is_multiple_of(4);
+            let aligned = |a: u32| !(img.aarch64 || img.ppc) || a.is_multiple_of(4);
             while self.is_code(img, a) && aligned(a) && owner[(a - self.code_lo) as usize] == 0 {
                 let Some(ins) = self.decode(img, sl, p, a, &mut fold) else { break };
                 let o = (a - self.code_lo) as usize;
@@ -4137,6 +4188,7 @@ impl Analysis {
                                 None => None,
                             }
                         }
+                        false if img.ppc => None,
                         false => self.switch_table(img, a, &recent).map(|t| (t, img.ptr_size())),
                     };
                     if found.is_none() && img.elf64 && !img.aarch64 {
@@ -4161,7 +4213,7 @@ impl Analysis {
                     || ins.flow == Flow::Call && ins.target.is_some_and(|t| self.noreturn.contains(&t))
                     // ELF: Java's flow goes on past `CALL [GOT slot]` of a non-returning import (the slot
                     // points into its EXTERNAL block; measured on libtcl, not traced)
-                    || ins.flow == Flow::CallInd && !img.elf64 && ins.slot.is_some_and(|s| self.noreturn.contains(&s));
+                    || ins.flow == Flow::CallInd && !img.elf64 && !img.ppc && ins.slot.is_some_and(|s| self.noreturn.contains(&s));
                 recent.push(a);
                 let len = ins.len as u32;
                 log.push(a);

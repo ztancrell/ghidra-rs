@@ -13,7 +13,9 @@
 # reference"), JAVA_HOME, GHIDRA_RS (default the release build), OUT (default
 # rust/target/aarch64-ref), PROJ (default OUT: where the throwaway Ghidra project goes; Ghidra
 # refuses a project path with a component starting with `.`, so in a worktree under .claude/
-# set PROJ to a path without one).
+# set PROJ to a path without one). PROCESSOR (a language id such as PowerPC:BE:32:default,
+# for the import; default: the loader's first choice, which for a 32-bit PowerPC ELF is the e500
+# variant).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 out=${OUT:-$(cd "$here/.." && pwd)/target/aarch64-ref}
@@ -25,7 +27,7 @@ t=$(basename "$b")
 mkdir -p "$out"
 if [ ! -s "$out/$t.java" ]; then
     mkdir -p "$proj/proj-$t"
-    "$ghidra/support/analyzeHeadless" "$proj/proj-$t" p -import "$b" -scriptPath "$here/ghidra" \
+    "$ghidra/support/analyzeHeadless" "$proj/proj-$t" p -import "$b" ${PROCESSOR:+-processor "$PROCESSOR"} -scriptPath "$here/ghidra" \
         -postScript DumpPurges.java "$out/$t.java" \
         -postScript DumpInstructions.java "$out/$t.java.insns" >"$out/$t.java.log" 2>&1
     rm -r "$proj/proj-$t"

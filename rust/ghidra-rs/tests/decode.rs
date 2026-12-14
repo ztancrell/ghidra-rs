@@ -129,3 +129,26 @@ fn decode_allegrex() {
         ]
     );
 }
+
+// PowerPC, step 1: the first word of `.text` of Debian's powerpc `ls`, with ppc_32_be.sla (the
+// language PowerPC:BE:32:default; a big-endian instruction word). Text and p-code are what
+// sleigh_ref prints for the same bytes.
+#[test]
+fn decode_ppc32be() {
+    let path = Sleigh::ppc32be_sla_path();
+    assert!(path.exists(), "{} is missing: run rust/build-sla.sh first", path.display());
+    let sl = Sleigh::load_with_pspec(&path, Some(&path.with_file_name("ppc_32.pspec"))).unwrap();
+    let mut p = sl.new_parse();
+    let ins = sl.disasm(&mut p, 0x39c0, &[0x94, 0x21, 0xfb, 0xd0]).unwrap();
+    assert_eq!((ins.len, p.fall), (4, 4));
+    assert_eq!(format!("{} {}", ins.mnemonic, ins.body), "stwu r1,-0x430(r1)");
+    let ops: Vec<String> = sl.pcode(&p).unwrap().iter().map(|o| sl.fmt_op(o)).collect();
+    assert_eq!(
+        ops,
+        [
+            "unique[0x1a300]:4 = INT_ADD r1, 0xfffffbd0:4",
+            "STORE ram, unique[0x1a300]:4, r1",
+            "r1 = COPY unique[0x1a300]:4"
+        ]
+    );
+}
