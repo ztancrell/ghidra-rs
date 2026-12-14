@@ -591,8 +591,8 @@ pub(super) fn double_arith_shift(fd: &mut Funcdata, op: OpId, _: &Arch) -> Resul
 }
 
 /// Port of `RuleLeftRight`: `(V << c) s>> c  =>  sext(sub(V, 0))`, and zext for `>>`
-/// (little-endian: the truncated varnode keeps the address).
-pub(super) fn left_right(fd: &mut Funcdata, op: OpId, _: &Arch) -> Result<i32> {
+/// (the truncated varnode holds the least significant bytes: the last ones in a big-endian space).
+pub(super) fn left_right(fd: &mut Funcdata, op: OpId, arch: &Arch) -> Result<i32> {
     let c = inp(fd, op, 1)?;
     if !is_const(fd, c) {
         return Ok(0);
@@ -612,6 +612,7 @@ pub(super) fn left_right(fd: &mut Funcdata, op: OpId, _: &Arch) -> Result<i32> {
     if space == Space::Join {
         return err("RuleLeftRight: truncating a join-space varnode (Address::renormalize) is not ported");
     }
+    let offset = if arch.big_endian(space) { offset + u64::from(sz(fd, shiftin)) - tsz as u64 } else { offset };
     fd.op_unset_output(leftshift);
     let newvn = fd.new_varnode_out(tsz as u32, space, offset, leftshift);
     fd.op_set_opcode(leftshift, Subpiece);

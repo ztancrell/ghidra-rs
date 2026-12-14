@@ -5,8 +5,9 @@
 //! trace that succeeds gives a [`Replacement`], which then edits the function.
 //!
 //! The marks of the trace (`Varnode::setMark`) are the keys of `varmap`. Shifts by an amount
-//! the C++ does not bound wrap as its shifts do on x86. Little-endian only (`Arch::new`
-//! rejects a big-endian processor). `copySymbolIfValid` is left out as in `rules/extend.rs`.
+//! the C++ does not bound wrap as its shifts do on x86. The address of a replacement follows the
+//! byte order of its space (`getReplacementAddress`). `copySymbolIfValid` is left out as in
+//! `rules/extend.rs`.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -1038,13 +1039,18 @@ impl Replacement {
         v.consume | ((1u64 << self.bitsize) - 1) == mask
     }
 
-    /// `getReplacementAddress` in a join (`Address::renormalize`, little-endian
+    /// `getReplacementAddress` in a join (`Address::renormalize`,
     /// `AddrSpaceManager::renormalizeJoinAddress`): the `size` bytes `sa` bytes above the least
     /// significant end of join record `join`, as a piece when one piece holds them, else as a
     /// join of the truncated pieces.
     fn join_replacement(fd: &mut Funcdata, arch: &Arch, join: u64, sa: u32, size: u32) -> Result<(Space, u64)> {
         if arch.sleigh.big_endian {
-            return err("subflow: renormalizeJoinAddress on a big-endian target is not ported");
+            // the bytes are counted from the start of the join, its most significant end
+            // (subflow.cc:1300-1305)
+            let Some(whole) = usize::try_from(join).ok().and_then(|i| fd.joins.get(i)).map(|j| j.unified) else {
+                return err("subflow: join address not covered by a join record");
+            };
+            return fd.renormalize_join(join, i64::from(whole) - i64::from(size) - i64::from(sa), size);
         }
         let Some(pieces) = usize::try_from(join).ok().and_then(|i| fd.joins.get(i)).map(|j| j.pieces.clone()) else {
             return err("subflow: join address not covered by a join record");
@@ -1120,7 +1126,7 @@ impl Replacement {
             let (space, off) = if v.space == Space::Join {
                 Self::join_replacement(fd, arch, v.offset, sa, self.flowsize)?
             } else {
-                (v.space, v.offset + u64::from(sa))
+                (v.space, v.offset + u64::from(if arch.big_endian(v.space) { v.size - self.flowsize - sa } else { sa }))
             };
             if is_input {
                 self.g.vars[rvn.0].vn = Some(Self::replace_input(fd, arch, vn, uniq)?);

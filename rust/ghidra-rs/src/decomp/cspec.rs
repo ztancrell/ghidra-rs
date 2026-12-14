@@ -90,6 +90,16 @@ impl<'a> SleighNames<'a> {
 }
 
 impl SleighNames<'_> {
+    /// The `bigendian` attribute of the `.sla`: the byte order of every space but the constant one.
+    pub(crate) fn big_endian(&self) -> bool {
+        self.sleigh.big_endian
+    }
+
+    /// The bytes of an address of the default code space.
+    pub(crate) fn addr_size(&self) -> u32 {
+        self.sleigh.spaces.get(self.sleigh.code_space() as usize).map_or(4, |s| s.size)
+    }
+
     /// The register `name`: space, offset, size.
     pub(crate) fn register(&self, name: &str) -> Result<(u32, u64, u32)> {
         self.regs.get(name).copied().ok_or_else(|| LowlevelError(format!("Unknown register name: {name}")))

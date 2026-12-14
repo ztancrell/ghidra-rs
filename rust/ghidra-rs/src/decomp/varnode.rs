@@ -241,6 +241,17 @@ impl Varnode {
     pub(crate) fn overlap(&self, space: Space, off: u64, size: u32, mask: u64) -> Option<u32> {
         overlap(self.space, self.offset, space, off, size, mask)
     }
+
+    /// `Varnode::overlap(const Address &,int4)` in the byte order of the space (varnode.cc:215-229):
+    /// how many bytes of the range `[off, off + size)` are less significant than this varnode,
+    /// which lies in it. In a big-endian space they are counted from the end of the range.
+    pub(crate) fn overlap_in(&self, big_endian: bool, space: Space, off: u64, size: u32, mask: u64) -> Option<u32> {
+        if !big_endian {
+            return self.overlap(space, off, size, mask);
+        }
+        let last = self.offset.wrapping_add(u64::from(self.size) - 1);
+        overlap(self.space, last, space, off, size, mask).map(|over| size - 1 - over)
+    }
 }
 
 /// Port of `Address::overlap(0, ..)`: the distance of `(space, off)` past the start of the range

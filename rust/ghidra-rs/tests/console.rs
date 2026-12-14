@@ -47,3 +47,29 @@ fn mips_delay_slot_print_c() {
     assert!(c.command("print C", &mut out).unwrap());
     assert_eq!(String::from_utf8(out).unwrap(), include_str!("data/mips-delay-c.txt"));
 }
+
+/// The first big-endian target (docs/ports/ppc.md): two hand-made PowerPC functions from
+/// `tests/data/ppc-be.xml`, with decomp_dbg's C. The first returns in `r3:r4` the 8 bytes its
+/// parameter points to, loaded as two words (the high one at the lower address); the second
+/// stores a word on the stack and returns its low byte, the last one of a big-endian word.
+///   lwz r9,0(r3); lwz r4,4(r3); mr r3,r9; blr
+///   stwu r1,-16(r1); stw r3,8(r1); lbz r3,11(r1); addi r1,r1,16; blr
+#[test]
+fn ppc_big_endian_print_c() {
+    let sla = ghidra_rs::lang::ppc::PPC32BE.sla_path();
+    assert!(sla.exists(), "{} is missing: run rust/build-sla.sh first", sla.display());
+    let xml = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ppc-be.xml");
+    let mut c = Console::default();
+    let mut out = Vec::new();
+    assert!(c.command(&format!("load file {}", xml.display()), &mut out).unwrap());
+    let mut text = String::new();
+    for addr in ["0x00010000", "0x00010010"] {
+        for line in [&format!("load addr {addr}"), "decompile"] {
+            assert!(c.command(line, &mut out).unwrap());
+        }
+        out.clear();
+        assert!(c.command("print C", &mut out).unwrap());
+        text += &String::from_utf8(std::mem::take(&mut out)).unwrap();
+    }
+    assert_eq!(text, include_str!("data/ppc-be-c.txt"));
+}

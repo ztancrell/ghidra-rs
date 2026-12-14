@@ -14,8 +14,8 @@
 //! it off on both engines (`rust/tools/corpus/r1-options.txt` and the other options files,
 //! written by `rust/tools/r1-options.sh` from these tables). The script also keeps `aliasupdate`
 //! off in the older rule checks: it is ported, but in the function itself it fails on a guarded
-//! stack STORE. x86 is little-endian, so the big-endian address arithmetic of the rules is left
-//! out.
+//! stack STORE. A rule that makes a varnode at a piece of another one places it in the byte order
+//! of the space (`Funcdata::be`); `docs/ports/ppc.md` names the rules that stop loudly instead.
 
 mod arith;
 mod bitfield;

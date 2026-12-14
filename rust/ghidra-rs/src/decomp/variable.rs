@@ -1097,7 +1097,7 @@ fn find_piece_shadow(fd: &Funcdata, me: VarnodeId, mut least: u32, piece: Varnod
     find_piece_shadow(fd, tmp, least, piece)
 }
 
-/// Port of `Varnode::partialCopyShadow` (little-endian spaces: every x86 space).
+/// Port of `Varnode::partialCopyShadow`.
 pub(crate) fn partial_copy_shadow(fd: &Funcdata, me: VarnodeId, op2: VarnodeId, rel_off: i32) -> bool {
     let (s1, s2) = (fd.vn(me).size, fd.vn(op2).size);
     let (vn, big, rel) = match s1.cmp(&s2) {
@@ -1108,6 +1108,10 @@ pub(crate) fn partial_copy_shadow(fd: &Funcdata, me: VarnodeId, op2: VarnodeId, 
     if rel < 0 || rel as u32 + fd.vn(vn).size > fd.vn(big).size {
         return false;
     }
-    let least = rel as u32;
+    // the least significant byte: from the end of the larger varnode in a big-endian space
+    let least = match fd.be(fd.vn(me).space) {
+        true => fd.vn(big).size - fd.vn(vn).size - rel as u32,
+        false => rel as u32,
+    };
     find_subpiece_shadow(fd, vn, least, big, 0) || find_piece_shadow(fd, big, least, vn)
 }

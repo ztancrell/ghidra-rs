@@ -633,15 +633,25 @@ fn propagate_type(
             if inslot != -1 {
                 return Ok(None);
             }
-            // little-endian: input 0 is the most significant piece
-            let off = if outslot == 0 { fd.vn(fd.op(op).ins[1]).size } else { 0 };
+            // TypeOpPiece::computeByteOffsetForComposite: where the piece starts in the whole
+            let (hi, lo) = (fd.vn(fd.op(op).ins[0]), fd.vn(fd.op(op).ins[1]));
+            let off = match (fd.be(hi.space), outslot == 0) {
+                (true, true) | (false, false) => 0,
+                (true, false) => hi.size,
+                (false, true) => lo.size,
+            };
             narrow(fd, arch, alt, i64::from(off), fd.vn(outvn).size)?
         }
         Opcode::Subpiece => {
             if inslot != 0 || outslot != -1 {
                 return Ok(None);
             }
-            let off = fd.vn(fd.op(op).ins[1]).offset as i64;
+            // TypeOpSubpiece::computeByteOffsetForComposite
+            let (whole, lsb) = (fd.vn(fd.op(op).ins[0]), fd.vn(fd.op(op).ins[1]).offset as i64);
+            let off = match fd.be(whole.space) {
+                true => i64::from(whole.size) - i64::from(fd.vn(outvn).size) - lsb,
+                false => lsb,
+            };
             narrow(fd, arch, alt, off, fd.vn(outvn).size)?
         }
         // TypeOpPtradd::propagateType (stage R5)

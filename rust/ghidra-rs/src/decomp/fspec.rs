@@ -233,6 +233,9 @@ impl ParamEntry {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ParamList {
     pub(crate) entries: Vec<ParamEntry>,
+    /// the byte order of the language's spaces: an entry of a big-endian space is right
+    /// justified (`ParamEntry::isLeftJustified`; `reversejustify` is refused when the spec is read)
+    pub(crate) big_endian: bool,
     /// `killedbycall="true"`: a possible output is killed by the call (`autoKilledByCall`)
     pub(crate) killed_by_call: bool,
     /// the `<rule>`s after the entries (`modelRules`), in order
@@ -250,6 +253,9 @@ pub(crate) struct ModelRule {
     pub(crate) minsize: u32,
     /// 0: no size filtering (`SizeRestrictedFilter::filterOnSize`)
     pub(crate) maxsize: u32,
+    /// the kind of the filter: a meta-type of a `MetaTypeFilter` (`float`, `struct`, `union`) or
+    /// `homogeneous-float-aggregate`; None: any data-type
+    pub(crate) meta: Option<String>,
     pub(crate) action: AssignAction,
 }
 
@@ -265,8 +271,10 @@ pub(crate) enum AssignAction {
     /// `<join_dual_class/>` (`MultiSlotDualAssign`, little endian): tiles from `base` registers,
     /// floating-point parts from `alt` ones
     JoinDualClass { base: TypeClass, alt: TypeClass, consume_from_stack: bool },
-    /// `<join/>` (`MultiSlotAssign`, little endian): tiles from the registers of `class`
-    Join { class: TypeClass },
+    /// `<join/>` (`MultiSlotAssign`): the parameter fills consecutive entries of `class`;
+    /// `justify_right` and `most_sig` are `justifyRight` and `consumeMostSig`, which a
+    /// big-endian list has on by default
+    Join { class: TypeClass, justify_right: bool, most_sig: bool },
     /// `<join_per_primitive/>` (`MultiMemberAssign`): a register of `class` for each primitive
     /// member; None without a `storage` attribute (`isRecursive`)
     JoinPerPrimitive { class: Option<TypeClass> },
@@ -294,14 +302,19 @@ impl ModelRule {
         let Some((action, effects)) = rest[qualifiers.count()..].split_first() else {
             return err("<rule>: no action");
         };
-        // DatatypeFilter::decodeFilter: `any`, `homogeneous-float-aggregate`, else a metatype.
-        // Only the name is checked: no filter is evaluated here, since storage is never assigned
-        // by a rule (`locked.rs` refuses a locked prototype of a model with rules) and
-        // `fillinOutputMap` reads the action alone
-        let known = ["any", "homogeneous-float-aggregate", "float", "struct", "union"];
-        if filter.name != "datatype" || !filter.attr("name").is_some_and(|n| known.contains(&n)) {
-            return err(format!("<rule>: the data-type filter {:?} is not supported", filter.attr("name")));
+        if filter.name != "datatype" {
+            return err(format!("<rule>: the filter <{}> is not supported", filter.name));
         }
+        // DatatypeFilter::decodeFilter: `any` filters on the size alone (SizeRestrictedFilter), a
+        // meta-type name on the meta-type too (MetaTypeFilter), `homogeneous-float-aggregate` on
+        // the members (HomogeneousAggregate). The kind is kept, not evaluated: storage is never
+        // assigned by a rule (`locked.rs` refuses a locked prototype of a model with rules) and
+        // `fillinOutputMap` reads the action alone
+        let meta = match filter.attr("name") {
+            Some("any") => None,
+            Some(n @ ("float" | "struct" | "union" | "homogeneous-float-aggregate")) => Some(n.to_string()),
+            n => return err(format!("<rule>: the data-type filter {n:?} is not supported")),
+        };
         // AssignAction::decodeSideeffect: a side effect uses up resources where storage is
         // assigned, so only its decoding is ported (ConsumeExtra::initializeEntries)
         for e in effects {
@@ -338,6 +351,9 @@ impl ModelRule {
                 AssignAction::HiddenReturn { voidlock: action.attr("voidlock").is_some() }
             }
             "join_dual_class" => {
+                if list.big_endian {
+                    return err("<join_dual_class> on a big-endian target is not ported");
+                }
                 // MultiSlotDualAssign::decode (modelrules.cc:1444-1471), little endian
                 let mut a = AssignAction::JoinDualClass {
                     base: TypeClass::General,
@@ -368,25 +384,26 @@ impl ModelRule {
                 }
                 a
             }
-            // MultiSlotAssign::decode and initializeEntries (modelrules.cc:931-945, 1050-1084),
-            // little endian. `align`, `stackspill` and `backfill` matter only where storage is
-            // assigned.
-            // lean: initializeEntries' test for a stack entry (consumeFromStack, the default of
-            // an input list) is left out: the list's kind is not known here. Upgrade: with it
+            // MultiSlotAssign's constructor and decode (modelrules.cc:895-918): in a big-endian
+            // list the most significant bytes come first and a partial piece is right justified
             "join" => {
                 let mut class = TypeClass::General;
+                let (mut justify_right, mut most_sig) = (list.big_endian, list.big_endian);
                 for n in action.attr_names() {
                     match n {
-                        "reversesignif" | "reversejustify" if !action.flag(n) => {}
+                        "reversejustify" => justify_right ^= action.flag(n),
+                        "reversesignif" => most_sig ^= action.flag(n),
                         "storage" => class = TypeClass::parse(action.attr(n).unwrap_or_default())?,
+                        // enforceAlignment, consumeFromStack and allowBackfill steer assignAddress only
                         "align" | "stackspill" | "backfill" | "fill" => {}
                         _ => return err(format!("<join {n}=...> is not supported")),
                     }
                 }
+                // initializeEntries
                 if list.tiles(class).is_empty() {
                     return err("Could not find matching resources for action: join");
                 }
-                AssignAction::Join { class }
+                AssignAction::Join { class, justify_right, most_sig }
             }
             // MultiMemberAssign::decode (modelrules.cc:1197-1211)
             "join_per_primitive" => {
@@ -403,7 +420,7 @@ impl ModelRule {
             "consume" => AssignAction::Consume { class: TypeClass::parse(action.req("storage")?)? },
             n => return err(format!("<rule>: the action <{n}> is not supported")),
         };
-        Ok(ModelRule { minsize, maxsize, action })
+        Ok(ModelRule { minsize, maxsize, meta, action })
     }
 }
 
@@ -427,9 +444,7 @@ impl ParamList {
         if el.kids[n..].iter().any(|k| k.name != "rule") {
             return err("<pentry> and <group> elements must come before any <modelrule>");
         }
-        if el.attr("pointermax").is_some() {
-            return err(format!("<{}>: pointermax is not supported", el.name));
-        }
+        let pointermax = el.attr("pointermax").map_or(Ok(0), |_| el.int("pointermax"))?;
         // parsePentry: the storage classes only go down, each change starting a resource section
         let mut last = TypeClass::Class(4);
         for e in &entries {
@@ -442,10 +457,20 @@ impl ParamList {
             effects
                 .extend(entries.iter().map(|e| Effect { storage: e.storage.clone(), kind: EffectKind::KilledByCall }));
         }
-        let mut list = ParamList { entries, killed_by_call: el.flag("killedbycall"), rules: Vec::new() };
+        let mut list = ParamList {
+            entries,
+            big_endian: regs.big_endian(),
+            killed_by_call: el.flag("killedbycall"),
+            rules: Vec::new(),
+        };
         for k in &el.kids[n..] {
             let rule = ModelRule::decode(k, &list)?;
             list.rules.push(rule);
+        }
+        if pointermax > 0 {
+            // a rule at the end converts a data-type too big to a pointer (fspec.cc:1497-1501)
+            let minsize = u32::try_from(pointermax + 1).map_err(|_| LowlevelError("pointermax out of range".into()))?;
+            list.rules.push(ModelRule { minsize, maxsize: 0, meta: None, action: AssignAction::ConvertToPointer });
         }
         Ok(list)
     }
@@ -857,7 +882,7 @@ impl ParamList {
                 let mut skipped = 0;
                 for &(s, base, psize) in pieces.iter().rev() {
                     if s == space && base <= off && end < base + u64::from(psize) {
-                        if skipped + off - base == 0 {
+                        if skipped + if self.big_endian { base + u64::from(psize) - 1 - end } else { off - base } == 0 {
                             return Containment::ContainsJustified;
                         }
                         contains = true;
@@ -872,9 +897,9 @@ impl ParamList {
             if s != space || eend < off || base > end {
                 continue;
             }
-            // justifiedContain, little endian and alignment 0 (register entries)
+            // justifiedContain with alignment 0 (register entries): right justified when big endian
             if e.align == 0 && base <= off && end <= eend {
-                if off == base {
+                if if self.big_endian { end == eend } else { off == base } {
                     return Containment::ContainsJustified;
                 }
                 contains = true;
@@ -930,7 +955,7 @@ impl ParamList {
         for e in &self.entries {
             let Storage::Stack { offset: base, .. } = e.storage else { continue };
             let eend = base.wrapping_add(e.size as u64).wrapping_sub(1);
-            match e.stack_justified(base, off, size) {
+            match e.stack_justified(self.big_endian, base, off, size) {
                 Some(0) => return Containment::ContainsJustified,
                 Some(_) => contains = true,
                 None => {}
@@ -951,15 +976,22 @@ impl ParamList {
 }
 
 impl ParamEntry {
-    /// Port of `ParamEntry::justifiedContain` (little-endian) for an entry at `base` of the stack
+    /// Port of `ParamEntry::justifiedContain` (right justified with `be`, big endian) for an entry at `base` of the stack
     /// space and the stack range `[off, off + size)`, with the C++'s wrapping offsets: the offset
     /// into an exclusion entry (`alignment == 0`, `Address::justifiedContain`), into the slot of
     /// an aligned one.
-    fn stack_justified(&self, base: u64, off: u64, size: u32) -> Option<i32> {
+    fn stack_justified(&self, be: bool, base: u64, off: u64, size: u32) -> Option<i32> {
         let end = off.wrapping_add(u64::from(size)).wrapping_sub(1);
         let eend = base.wrapping_add(self.size as u64).wrapping_sub(1);
         if off < base || end > eend || (self.align != 0 && end < off) {
             return None;
+        }
+        if be {
+            // right justified: the range ends at the end of the entry, or of a slot of it
+            return Some(match self.align as u64 {
+                0 => eend - end,
+                al => (al - (end - base + 1) % al) % al,
+            } as i32);
         }
         let start = off - base;
         Some(if self.align == 0 { start } else { start % self.align as u64 } as i32)
@@ -1059,6 +1091,9 @@ impl ParamTrial {
 /// of their analysis across passes.
 #[derive(Debug, Clone)]
 pub(crate) struct ParamActive {
+    /// `joinMostSigFirst`: the output trials of a join are listed most significant first
+    /// (`MultiSlotAssign::fillinOutputMap` in a big-endian list)
+    pub(crate) join_most_sig_first: bool,
     pub(crate) trials: Vec<ParamTrial>,
     slotbase: usize,
     /// `stackplaceholder`: -1 none, -2 freed
@@ -1086,6 +1121,7 @@ impl ParamActive {
             fully_checked: false,
             needs_final_check: false,
             recover_subcall: false,
+            join_most_sig_first: false,
         }
     }
 
@@ -1262,18 +1298,19 @@ impl ParamList {
         None
     }
 
-    /// Port of `ParamEntry::justifiedContain` (little endian): for a register or join entry
+    /// Port of `ParamEntry::justifiedContain`: for a register or join entry
     /// the offset of the range within the entry, for an aligned stack entry its offset within
     /// the slot, or `None`.
     pub(crate) fn justified_contain(&self, i: usize, space: Space, off: u64, size: u32) -> Option<i32> {
         if space == Space::Stack {
             let e = &self.entries[i];
             let Storage::Stack { offset: base, .. } = e.storage else { return None };
-            return e.stack_justified(base, off, size);
+            return e.stack_justified(self.big_endian, base, off, size);
         }
         let Space::Sleigh(sp) = space else { return None };
         let contain = |s: u32, base: u64, esize: u64| -> Option<i32> {
-            (s == sp && base <= off && off + u64::from(size) <= base + esize).then(|| (off - base) as i32)
+            (s == sp && base <= off && off + u64::from(size) <= base + esize)
+                .then(|| if self.big_endian { base + esize - (off + u64::from(size)) } else { off - base } as i32)
         };
         match &self.entries[i].storage {
             Storage::Join(pieces) => {
@@ -1333,7 +1370,11 @@ impl ParamList {
             t.offset = res.unwrap_or(-1);
         }
         active.sort_trials(self);
-        if self.rules.iter().any(|r| self.rule_fillin_output(r.action, active)) {
+        if let Some(r) = self.rules.iter().find(|r| self.rule_fillin_output(r.action, active)) {
+            // MultiSlotAssign::fillinOutputMap, `setJoinMostSigFirst`
+            if matches!(r.action, AssignAction::Join { most_sig: true, .. }) {
+                active.join_most_sig_first = true;
+            }
             for t in &mut active.trials {
                 if t.is_active() {
                     t.set(ParamTrial::USED);
@@ -1393,13 +1434,14 @@ impl ParamList {
                 }
                 count != 0
             }
-            // MultiSlotAssign::fillinOutputMap (modelrules.cc:998-1048), little endian: the
-            // trials are consecutive registers of the class from its first; one may be partial,
-            // the last, holding the least significant bytes
-            AssignAction::Join { class } => {
-                let (mut count, mut cur_group, mut partial) = (0, -1i64, None);
+            // MultiSlotAssign::fillinOutputMap
+            AssignAction::Join { class, justify_right, most_sig } => {
+                let (mut count, mut cur_group, mut partial) = (0usize, -1i64, None);
                 for (i, (t, e)) in entries.enumerate() {
-                    if self.entries[e].class != class {
+                    let entry = &self.entries[e];
+                    // the trials come from the action's class, start on its first entry and
+                    // are consecutive
+                    if entry.class != class {
                         return false;
                     }
                     if count == 0 {
@@ -1410,7 +1452,7 @@ impl ParamList {
                         return false;
                     }
                     cur_group = self.group(e) as i64;
-                    if t.size as i32 != self.entries[e].size {
+                    if t.size as i32 != entry.size {
                         if partial.is_some() {
                             return false;
                         }
@@ -1418,8 +1460,15 @@ impl ParamList {
                     }
                     count += 1;
                 }
-                if partial.is_some_and(|p| p != count - 1 || active.trials[p].offset != 0) {
-                    return false;
+                if let Some(p) = partial {
+                    let (t, edge) = (&active.trials[p], if justify_right { 0 } else { count - 1 });
+                    let Some(e) = t.entry.filter(|_| p == edge) else { return false };
+                    // the partial trial holds the least significant bytes of its entry, or the
+                    // most significant ones
+                    let least = justify_right == most_sig;
+                    if (least && t.offset != 0) || (!least && t.offset + t.size as i32 != self.entries[e].size) {
+                        return false;
+                    }
                 }
                 count != 0
             }
@@ -1689,7 +1738,7 @@ impl ParamList {
         }
     }
 
-    /// Port of `ParamEntry::justifiedContain` (little endian): the range's offset in the entry,
+    /// Port of `ParamEntry::justifiedContain`: the range's offset in the entry,
     /// modulo the alignment of a multi-slot entry; for a join entry, its offset from the least
     /// significant piece on.
     fn justified_in(&self, i: usize, space: Space, off: u64, size: u32) -> Option<i32> {
@@ -1699,7 +1748,9 @@ impl ParamList {
             let mut res = 0u32;
             for &(s, o, z) in pieces.iter().rev() {
                 if space == Space::Sleigh(s) && off >= o && end <= o.wrapping_add(u64::from(z)).wrapping_sub(1) {
-                    return i32::try_from(u64::from(res) + (off - o)).ok();
+                    let last = o.wrapping_add(u64::from(z)).wrapping_sub(1);
+                    let cur = if self.big_endian { last - end } else { off - o };
+                    return i32::try_from(u64::from(res) + cur).ok();
                 }
                 res = res.wrapping_add(z);
             }
@@ -1708,6 +1759,14 @@ impl ParamList {
         let base = self.base_in(i, space)?;
         if off < base || end > base.wrapping_add(e.size as u64).wrapping_sub(1) {
             return None;
+        }
+        if self.big_endian {
+            // right justified in the entry, or in a slot of it
+            let last = base.wrapping_add(e.size as u64).wrapping_sub(1);
+            return Some(match e.align as u64 {
+                0 => last - end,
+                al => (al - (end - base + 1) % al) % al,
+            } as i32);
         }
         let rel = off - base;
         Some(if e.align == 0 { rel as i32 } else { (rel % e.align as u64) as i32 })
@@ -1721,7 +1780,7 @@ impl ParamList {
             .find(|&i| self.entries[i].minsize <= size as i32 && self.justified_in(i, space, off, size) == Some(0))
     }
 
-    /// Port of `ParamListStandard::checkJoin` (little endian; `mask` wraps offsets in the space,
+    /// Port of `ParamListStandard::checkJoin` (`mask` wraps offsets in the space,
     /// `Address::isContiguous`): whether the ranges `hi` and `lo` (space, offset, size) can be
     /// one parameter: two aligned, contiguous slots of one multi-slot entry, or the two
     /// justified halves of an entry of their summed size.
@@ -1735,7 +1794,11 @@ impl ParamList {
             if h.align == 0 || l.align == 0 {
                 return false;
             }
-            if hi.0 != lo.0 || lo.1.wrapping_add(u64::from(lo.2)) & mask != hi.1 {
+            let contiguous = match self.big_endian {
+                true => hi.1.wrapping_add(u64::from(hi.2)) & mask == lo.1,
+                false => lo.1.wrapping_add(u64::from(lo.2)) & mask == hi.1,
+            };
+            if hi.0 != lo.0 || !contiguous {
                 return false;
             }
             let aligned = |e: usize, r: (Space, u64, u32), align: i32| {
@@ -2230,7 +2293,7 @@ mod tests {
         }
     }
     fn list(entries: Vec<ParamEntry>) -> ParamList {
-        ParamList { entries, killed_by_call: false, rules: Vec::new() }
+        ParamList { entries, big_endian: false, killed_by_call: false, rules: Vec::new() }
     }
     fn trials(active: &[(Space, u64)]) -> ParamActive {
         let mut a = ParamActive::new(0);

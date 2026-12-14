@@ -195,12 +195,16 @@ pub const AARCH64_ARCH: &str = "AARCH64:LE:64:v8A:default";
 /// language and the default compiler of `ARM.ldefs` (`ARM.cspec`).
 pub const ARM_ARCH: &str = "ARM:LE:32:v8:default";
 
+/// The `arch` of the `<binaryimage>` file `ghidra-rs elf-xml` writes for a 32-bit big-endian
+/// PowerPC ELF: the language and the `default` compiler of `ppc.ldefs` (`ppc_32.cspec`).
+pub const PPC_ARCH: &str = "PowerPC:BE:32:default:default";
+
 /// The archs of the `<binaryimage>` files `prx-xml` and `elf-xml` write and `load file` takes,
 /// one line each: the arch and its language. The image counts as the language's file format
 /// (`Language::prx`).
-fn binaryimage_archs() -> [(&'static str, &'static Language); 3] {
-    use crate::lang::{aarch64::AARCH64, arm::ARM, mips::ALLEGREX};
-    [(ALLEGREX_ARCH, &ALLEGREX), (AARCH64_ARCH, &AARCH64), (ARM_ARCH, &ARM)]
+fn binaryimage_archs() -> [(&'static str, &'static Language); 4] {
+    use crate::lang::{aarch64::AARCH64, arm::ARM, mips::ALLEGREX, ppc::PPC32BE};
+    [(ALLEGREX_ARCH, &ALLEGREX), (AARCH64_ARCH, &AARCH64), (ARM_ARCH, &ARM), (PPC_ARCH, &PPC32BE)]
 }
 
 /// The `arch` a `<binaryimage>` file of the language has, where `load file` takes one.

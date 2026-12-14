@@ -320,12 +320,17 @@ pub(super) fn expand_load(fd: &mut Funcdata, op: OpId, _: &Arch) -> Result<i32> 
         return Ok(0);
     }
     let add_form = check_and_comparison(fd, out_vn)?;
+    // whether the LOAD takes the least significant bytes of the element, and how many bytes lie
+    // below it: counted from the end of the element in a big-endian space (ruleaction.cc:10976-10994)
+    let be = fd.big_endian;
+    let least = if be { out_size + offset as u32 == el_size } else { offset == 0 };
+    let lsb_cut = if be { (el_size - out_size) as i32 - offset } else { offset };
     if !add_form {
         if !matches!(meta, Meta::Int | Meta::Uint) {
             return Ok(0);
         }
         let ot = vn_type(fd, out_vn);
-        if !matches!(fd.types.meta(ot), Meta::Int | Meta::Uint | Meta::Unknown | Meta::Bool) || offset != 0 {
+        if !matches!(fd.types.meta(ot), Meta::Int | Meta::Uint | Meta::Unknown | Meta::Bool) || !least {
             return Ok(0);
         }
     }
@@ -337,7 +342,7 @@ pub(super) fn expand_load(fd: &mut Funcdata, op: OpId, _: &Arch) -> Result<i32> 
     }
     if add_form {
         let dt = if matches!(meta, Meta::Int | Meta::Uint) { el } else { fd.types.base(el_size, Meta::Uint) };
-        modify_and_comparison(fd, out_vn, new_out, dt, offset)?;
+        modify_and_comparison(fd, out_vn, new_out, dt, lsb_cut)?;
     } else {
         let sub = fd.new_op(Subpiece, op_addr(fd, op));
         fd.op_set_input(sub, new_out, 0)?;
@@ -656,7 +661,7 @@ fn convert_zext_to_piece(fd: &mut Funcdata, arch: &Arch, zext: OpId, ct: TypeId,
     }
     // `int4 sz` against `sizeof(uintb)`: a negative difference compares as huge
     let Some(size) = sz(fd, outvn).checked_sub(sz(fd, invn)).filter(|&s| s <= 8) else { return Ok(false) };
-    let mut new_off = offset + i64::from(sz(fd, invn)); // little-endian
+    let mut new_off = offset + if fd.be(fd.vn(outvn).space) { 0 } else { i64::from(sz(fd, invn)) };
     let mut cur = Some(ct);
     while let Some(t) = cur.filter(|&t| fd.types.size(t) > size) {
         cur = sub_type(fd, arch, t, new_off)?.map(|(s, o)| {
@@ -723,6 +728,10 @@ pub(super) fn and_structure(fd: &mut Funcdata, op: OpId, arch: &Arch) -> Result<
         && matches!(fd.types.get(base).kind, Kind::Array { elem, .. } if elem == ct)
     {
         return Ok(0);
+    }
+    if fd.big_endian {
+        // ruleaction.cc:7633, 7645: the field is looked up from the end of the varnode
+        return err("RuleAndStructure is not ported for a big-endian space");
     }
     let sub = fd.new_op(Subpiece, op_addr(fd, op));
     // the C++ sets slot 1 first; the constant is made here, read once slot 0 exists

@@ -170,14 +170,15 @@ fn collapse_indirects_for_copy(fd: &mut Funcdata, copy_op: OpId) -> Result<()> {
         }
         let exact = a.offset == b.offset && a.size == b.size;
         let contained = b.offset >= a.offset && blast <= alast;
-        let trunc = b.offset.wrapping_sub(a.offset);
+        // the bytes below the INDIRECT output: counted from the end in a big-endian space
+        let trunc = if fd.be(a.space) { alast.wrapping_sub(blast) } else { b.offset.wrapping_sub(a.offset) };
         fd.op_uninsert(op);
         if exact {
             fd.op_set_input(op, vn1, 0)?;
             fd.op_remove_input(op, 1);
             fd.op_set_opcode(op, Copy);
         } else if contained {
-            // properly contained in the COPY's output: a SUBPIECE of it (little endian)
+            // properly contained in the COPY's output: a SUBPIECE of it
             fd.op_set_input(op, vn1, 0)?;
             let c = fd.new_constant(4, trunc);
             fd.op_set_input(op, c, 1)?;
