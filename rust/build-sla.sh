@@ -1,6 +1,6 @@
 #!/bin/sh
 # Rebuild Ghidra's C++ SLEIGH compiler out of tree (in target/sleigh-build) and use it to
-# compile x86-64.slaspec, x86.slaspec, MIPS's mips32le.slaspec, AARCH64.slaspec, PowerPC's ppc_32_be.slaspec and ARM8_le.slaspec into .sla files next to the specs, where
+# compile x86-64.slaspec, x86.slaspec, MIPS's mips32le.slaspec, AARCH64.slaspec, PowerPC's ppc_32_be.slaspec, ARM8_le.slaspec and RISC-V's riscv.lp64d.slaspec and riscv.ilp32d.slaspec into .sla files next to the specs, where
 # Ghidra keeps them (*.sla is gitignored upstream). The upstream source tree is not modified.
 # It also compiles the PSP's allegrex.slaspec (rust/processors/Allegrex, from ghidra-allegrex).
 # JOBS (as ~/.claude/bin/heavy-run exports it) sets the parallel jobs; default: all cores.
@@ -17,6 +17,7 @@ make -C "$build" -j"${JOBS:-$(nproc)}" -o xml.cc -o pcodeparse.cc -o slghparse.c
 for spec in "$proc/x86/data/languages/x86-64" "$proc/x86/data/languages/x86" "$proc/MIPS/data/languages/mips32le" \
     "$proc/AARCH64/data/languages/AARCH64" "$proc/ARM/data/languages/ARM8_le" \
     "$proc/PowerPC/data/languages/ppc_32_be" \
+    "$proc/RISCV/data/languages/riscv.lp64d" "$proc/RISCV/data/languages/riscv.ilp32d" \
     "$here/processors/Allegrex/data/languages/allegrex"; do
     "$build/sleigh_opt" "$spec.slaspec" "$spec.sla"
     ls -l "$spec.sla"
