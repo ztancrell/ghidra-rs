@@ -1,0 +1,198 @@
+//! The loaded image the analysis works on: its blocks (`Section`), what a loader found
+//! (`Image`) and the reads of its bytes. The loaders fill it: `pe.rs`, `prx.rs`, `elf.rs`,
+//! `macho.rs`, `raw.rs`.
+
+use super::{ptr_value, raw};
+use crate::lang::Language;
+use crate::sleigh::Sleigh;
+use std::collections::{HashMap, HashSet};
+
+pub struct Section {
+    pub name: String,
+    pub exec: bool,
+    /// not writable (no `IMAGE_SCN_MEM_WRITE`): bfd's `SEC_READONLY`, which the decompiler reads as constant
+    pub readonly: bool,
+    /// how many bytes at the end of `data` lie past the section as bfd loads it (its `size`: the
+    /// raw size when that is smaller than the virtual size, else the virtual size), which the
+    /// decompiler treats as unmapped (`LoadImageBfd`)
+    pub zero_tail: u32,
+    pub addr: u32,
+    pub data: Vec<u8>, // virtual size, zero filled past the raw data
+}
+
+/// The file format an image was loaded from.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Format {
+    /// a 32-bit PE (`Image::from_pe`)
+    #[default]
+    Pe,
+    /// an ELF (`Image::from_elf`, analysis/elf.rs)
+    Elf,
+    /// a PSP PRX (`Image::from_prx`), or the `<binaryimage>` file of one
+    Prx,
+    /// a raw binary (analysis/raw.rs: Java's BinaryLoader)
+    Raw,
+    /// an Intel HEX file (analysis/hex.rs: Java's IntelHexLoader)
+    IntelHex,
+    /// a Motorola S-record file (analysis/hex.rs: Java's MotorolaHexLoader)
+    MotorolaHex,
+    /// a Mach-O file (`Image::from_macho`, analysis/macho.rs)
+    MachO,
+}
+
+#[derive(Default)]
+pub struct Image {
+    pub sections: Vec<Section>, // first entry: the "Headers" block, as Ghidra names it
+    pub entry: Option<u32>,
+    pub exports: Vec<(u32, String)>,
+    pub imports: HashMap<u32, (String, String)>, // IAT slot -> (library, function)
+    pub export_dir: (u32, u32), // export directory (address, size): its tables hold RVAs, not addresses
+    pub eat: Vec<(u32, u32)>,   // export address table: (slot, function it names)
+    /// The language of the image: its entry in the processor registry (`lang.rs`), where every
+    /// rule that depends on the processor is read from. Of an image no loader made:
+    /// x86:LE:32:default, the 32-bit PE's
+    pub lang: &'static Language,
+    /// The file format the image was loaded from
+    pub format: Format,
+    /// The context-register values the loader stores at an address (address, register, value),
+    /// as ARM_ElfExtension stores TMode 1 for a function symbol or an entry with the low bit
+    /// set (Thumb), and TMode by the `$t`/`$a` symbols. `program_context` gives them to the decoder
+    pub context_marks: Vec<(u32, &'static str, u32)>,
+    /// ELF: the functions the loader makes, in its order (ElfProgramBuilder: the symbol-table
+    /// STT_FUNC symbols, then the entry point and the dynamic entries); the exports hold the
+    /// global and weak ones and the entries
+    /// Mach-O: `entry` and the stubs (MachoProgramBuilder.processEntryPoint, processStubs)
+    pub elf_funcs: Vec<(u32, String)>,
+    /// ELF: dynamic relocations `from_elf` does not apply (Ghidra applies them)
+    pub unapplied_relocs: usize,
+    /// ELF (PowerPC): the entries of the `.got*` blocks, which ElfDefaultGotPltMarkup makes
+    /// pointers of, that keep their reference: (slot, value), the value an address of the image
+    /// (processGOT, createPointer, isValidPointer)
+    pub elf_pointers: Vec<(u32, u32)>,
+    /// ELF: what the image base was moved by (ElfHeader.findImageBase: 0x100000 for a PIE linked
+    /// at 0); bfd loads the file where it is linked, so the prelude moves it (`adjust vma`)
+    pub elf_adjust: u32,
+    /// ELF: `e_flags` of the file header, for the rules of its machine (PowerPC64: the ABI version)
+    pub elf_flags: u32,
+    /// ELF: Java's EXTERNAL block, first and last address (ElfProgramBuilder.createExternalBlock,
+    /// ElfProgramBuilder.java:1546-1568: uninitialized, writable). Not a section here: only the
+    /// facts writer reads it, the analysis and the decompiler see no block there
+    pub external_block: Option<(u32, u32)>,
+    /// ELF: the entries of the EXTERNAL block, in allocation order
+    pub externals: Vec<External>,
+    /// ELF: GOT slots a GLOB_DAT or JUMP_SLOT relocation binds to an EXTERNAL entry, and the
+    /// value Java writes there (X86_64_ElfRelocationHandler.java:168-171: the entry plus the
+    /// addend), which the slot holds here too
+    pub got_external: HashMap<u32, u32>,
+    /// ELF: the addresses of the named symbols the symbol tables define (Java's labels there)
+    pub elf_named: HashSet<u32>,
+    /// ELF: every named symbol the symbol tables define at an address, of any type but a
+    /// section's or a file's: Java's labels and function names there
+    /// (ApplyFunctionDataTypesCmd looks a function definition up among them)
+    pub elf_symbols: Vec<(u32, String)>,
+    /// ELF: the entry function, which Java gives the `processEntry` calling convention
+    /// (ElfProgramBuilder.processEntryPoints, ElfProgramBuilder.java:651-668: an executable or
+    /// shared object whose OS/ABI is Linux or none)
+    pub elf_process_entry: Option<u32>,
+    /// PRX: why `sceModuleInfo` was not read, or the notes of its tables (`psp::Module::notes`)
+    pub psp_notes: Vec<String>,
+    /// a raw or hex file: the labels its loader makes (analysis/raw.rs: the default symbols of
+    /// the processor spec, an Intel HEX file's `entry`), in Java's order; the entry points among
+    /// them that lie in a block are in `exports` too
+    pub labels: Vec<raw::Label>,
+    /// Mach-O: what `from_macho` moved every address down by, for an image linked past 4 GiB
+    /// (analysis/macho.rs); 0 for any other
+    pub macho_rebase: u64,
+    /// Mach-O: what the loader logs, as Java's does, and what it leaves out on this file
+    pub macho_notes: Vec<String>,
+}
+
+/// An entry of Java's EXTERNAL block (ElfProgramBuilder.allocateExternalSymbol).
+pub struct External {
+    pub addr: u32,
+    pub name: String,
+    /// an STT_FUNC symbol: Java makes a one-byte thunk to the external function there
+    /// (evaluateElfSymbol, ElfProgramBuilder.java:2140-2152)
+    pub func: bool,
+    /// the versioned names (`puts@GLIBC_2.2.5`) that make its PRE comment
+    /// (processVersionedExternal, ElfProgramBuilder.java:2031-2041)
+    pub versions: Vec<String>,
+}
+
+impl Image {
+    /// Where the language keeps the context by address (`lang::Language::context_by_address`:
+    /// ARM's TMode), make `sl` do so (`Sleigh::use_program_context`) and store the loader's
+    /// marks in it. `Analysis::run` needs it done for such an image; nothing for any other.
+    pub fn program_context(&self, sl: &mut Sleigh) -> Result<(), String> {
+        if !self.lang.context_by_address {
+            return Ok(());
+        }
+        sl.use_program_context();
+        self.context_marks.iter().try_for_each(|&(a, name, v)| sl.set_context_at(a.into(), name, v))
+    }
+
+    /// A pointer of the image: 4 bytes, or 8 for a 64-bit language (None past 32 bits).
+    pub fn read_ptr(&self, a: u32) -> Option<u32> {
+        if self.lang.ptr_size == 4 {
+            return self.read_u32(a);
+        }
+        let s = self.block_of(a)?;
+        let o = (a - s.addr) as usize;
+        ptr_value(s.data.get(o..o + 8)?, self.lang.big_endian)
+    }
+
+    /// The value the walk loads from the image at `a`: a pointer, and None for a zero, as
+    /// VarnodeContext.getValue trusts no zero loaded out of memory (VarnodeContext.java:581-584).
+    pub(super) fn loaded_value(&self, a: u64) -> Option<u32> {
+        u32::try_from(a).ok().and_then(|a| self.read_ptr(a)).filter(|&v| v != 0)
+    }
+
+    /// The pointer size in bytes.
+    pub fn ptr_size(&self) -> u32 {
+        self.lang.ptr_size
+    }
+
+    /// An ELF image (`from_elf`).
+    pub fn is_elf(&self) -> bool {
+        self.format == Format::Elf
+    }
+
+    pub fn c_string(&self, a: u32) -> String {
+        let Some(s) = self.block_of(a) else { return String::new() };
+        let b = &s.data[(a - s.addr) as usize..];
+        String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned()
+    }
+
+    pub fn section(&self, name: &str) -> Option<&Section> {
+        self.sections.iter().find(|s| s.name == name)
+    }
+
+    pub fn block_of(&self, a: u32) -> Option<&Section> {
+        self.sections.iter().find(|s| a >= s.addr && ((a - s.addr) as usize) < s.data.len())
+    }
+
+    pub fn read_u32(&self, a: u32) -> Option<u32> {
+        let s = self.block_of(a)?;
+        let o = (a - s.addr) as usize;
+        let b = s.data.get(o..o + 4)?.try_into().ok()?;
+        Some(if self.lang.big_endian { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    /// VarnodeContext.getValue's zero rule: a zero loaded from the image is no value, a
+    /// non-zero one is, and an address past 32 bits or outside every block is no value.
+    #[test]
+    fn zero_loaded_from_memory_is_no_value() {
+        use super::{Image, Section};
+        let data = vec![0, 0, 0, 0, 0x10, 0x20, 0, 0];
+        let text = Section { name: ".data".into(), exec: false, readonly: true, zero_tail: 0, addr: 0x100, data };
+        let img = Image { sections: vec![text], ..Image::default() };
+        assert_eq!(img.loaded_value(0x100), None);
+        assert_eq!(img.loaded_value(0x104), Some(0x2010));
+        assert_eq!(img.loaded_value(0x200), None);
+        assert_eq!(img.loaded_value(0x1_0000_0104), None);
+    }
+}

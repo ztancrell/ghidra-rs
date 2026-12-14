@@ -4,7 +4,8 @@
 //! constant analyzer (ArmAnalyzer.java) with the Reference and Data Reference analyzers behind
 //! it. docs/ports/arm.md has what Java does on the sample (traced) and what is left.
 
-use super::{After, Analysis, Flow, Image, StartAct, StartHits, StartSet};
+use super::start_search::{self, After, StartAct, StartHits, StartSet};
+use super::{Analysis, Flow, Image};
 use crate::lang::SwitchTable;
 use crate::sleigh::{Parse, Sleigh};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -50,12 +51,17 @@ fn thumb_imm(w1: u32, w2: u32) -> u32 {
 /// (PatternPairSet.createFinalPatterns, as `StartSet::hit`).
 fn match_starts(set: &StartSet, d: &[u8], o: usize) -> Vec<usize> {
     let bits = |p: &[(u8, u8)]| p.iter().map(|&(_, m)| m.count_ones()).sum::<u32>();
-    let posts: Vec<u32> =
-        set.posts.iter().filter(|p| super::matches(&d[o..], p)).map(|p| bits(p)).filter(|&b| b >= set.post).collect();
+    let posts: Vec<u32> = set
+        .posts
+        .iter()
+        .filter(|p| start_search::matches(&d[o..], p))
+        .map(|p| bits(p))
+        .filter(|&b| b >= set.post)
+        .collect();
     if posts.is_empty() || set.pres.is_empty() {
         return posts.first().map(|_| o).into_iter().collect();
     }
-    let pres = set.pres.iter().filter(|p| o >= p.len() && super::matches(&d[o - p.len()..o], p));
+    let pres = set.pres.iter().filter(|p| o >= p.len() && start_search::matches(&d[o - p.len()..o], p));
     pres.filter(|p| posts.iter().any(|&b| bits(p) + b >= set.total)).map(|p| o - p.len()).collect()
 }
 
@@ -412,7 +418,7 @@ mod tests {
     // Thumb pairs need 32 fixed bits: `bx lr` before `push {r4, lr}; sub sp, #8`.
     #[test]
     fn arm_patterns_read_with_their_context() {
-        let sets = super::super::start_patterns(ARM_LE_PATTERNS).expect("ARM_LE_patterns.xml");
+        let sets = start_search::start_patterns(ARM_LE_PATTERNS).expect("ARM_LE_patterns.xml");
         let first = &sets[0];
         assert_eq!((first.act.kind, first.act.align, first.act.setcontext), (StartAct::Func, 1, Some(1)));
         assert!(first.hit(&[0x70, 0x47, 0x10, 0xb5, 0x82, 0xb0], 2));

@@ -1,0 +1,348 @@
+//! Non-returning functions: the named ones, and FindNoReturnFunctionsAnalyzer's evidence at
+//! the call sites.
+
+use super::{Analysis, Flow, Ins};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+/// Ghidra's list for ELF (noReturnFunctionConstraints.xml), read as data at build time
+pub(super) const ELF_NORETURN: &str = include_str!("../../../../Ghidra/Features/Base/data/ElfFunctionsThatDoNotReturn");
+
+pub(super) const KNOWN_NORETURN: [&str; 9] = [
+    "ExitProcess",
+    "ExitThread",
+    "exit",
+    "_exit",
+    "abort",
+    "_amsg_exit",
+    "RaiseException",
+    "_CxxThrowException",
+    "FatalAppExitA",
+];
+
+impl Analysis {
+    /// FindNoReturnFunctionsAnalyzer.added: the call sites of `seen`'s complement (the
+    /// instructions this analyzer has not looked at, its `set`) give evidence that a target does
+    /// not return (`checkNonReturningIndicators`); a target with 3 callers that do (the evidence
+    /// threshold) or that only calls non-returning functions (`targetOnlyCallsNoReturn`) is
+    /// marked, again once more if some stayed suspicious. A mark on a thunk is its thunked
+    /// function's (FunctionDB.setNoReturn), and so on every thunk of it. The calls of an address
+    /// found lose their fallthrough (`setNoFallThru`) and the functions holding them get their
+    /// bodies fixed up (`fixCallingFunctionBody`); the calls of the other addresses marked keep
+    /// theirs (`fallthru`). Bodies set go to `changed`. `int3`: the instruction at an address is
+    /// INT3.
+    // ponytail: run after each batch of functions made, where Java's instruction analyzer runs
+    // on instructions added (DISASSEMBLY + 2), so the functions it sees may differ;
+    // "Repair Flow Damage" follows (`repair_flow_damage`, on the addresses returned); not
+    // ported: a function made at a target that is none (setFunctionNonReturning), nor the
+    // call-fixup exception
+    pub(super) fn find_noreturn(
+        &mut self,
+        changed: &mut BTreeSet<u32>,
+        seen: &mut HashSet<u32>,
+        int3: &dyn Fn(u32) -> bool,
+    ) -> BTreeSet<u32> {
+        // the references the analyzer reads: calls (with computed ones) and reads or writes
+        let mut calls_to: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut data_to: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (&a, i) in &self.insns {
+            if let Some(t) = self.call_flows(i) {
+                calls_to.entry(t).or_default().push(a);
+            }
+            for &t in i.refs.iter().filter(|&&t| self.insns.contains_key(&t)) {
+                data_to.entry(t).or_default().push(a);
+            }
+        }
+        let set: Vec<u32> = self.insns.keys().copied().filter(|a| !seen.contains(a)).collect();
+        seen.extend(&set);
+        let mut found = BTreeSet::new();
+        for _ in 0..2 {
+            if !self.detect_noreturn(&set, &calls_to, &data_to, &mut found, int3) {
+                break;
+            }
+        }
+        if found.is_empty() {
+            return found;
+        }
+        let ends: HashSet<u32> = found.iter().map(|&t| self.thunked_end(t)).collect();
+        let marked: Vec<u32> =
+            self.bodies.keys().chain(&found).copied().filter(|&f| ends.contains(&self.thunked_end(f))).collect();
+        // setNoFallThru on the calls of the addresses found; the calls of the other addresses
+        // marked (FunctionDB's flag is the thunked function's) keep their fallthrough
+        for m in marked.iter().filter(|m| !found.contains(m) && !self.noreturn.contains(m)) {
+            self.fallthru.extend(calls_to.get(m).into_iter().flatten().filter(|c| self.insns[c].flow == Flow::Call));
+        }
+        for t in &found {
+            for c in calls_to.get(t).into_iter().flatten() {
+                self.fallthru.remove(c);
+            }
+        }
+        self.noreturn.extend(&marked);
+        // fixCallingFunctionBody: the functions holding a call of an address found
+        let callers: BTreeSet<u32> = found
+            .iter()
+            .flat_map(|t| calls_to.get(t).into_iter().flatten())
+            .filter_map(|a| self.body_owner.get(a).copied())
+            .collect();
+        for g in callers {
+            self.fixup_body(g, changed);
+        }
+        found
+    }
+
+    /// The call targets of an instruction (Instruction.getFlows, getAllFlows): the direct one,
+    /// or the computed one of an indirect call.
+    fn call_flows(&self, i: &Ins) -> Option<u32> {
+        match i.flow {
+            Flow::Call => i.target,
+            Flow::CallInd => i.computed,
+            _ => None,
+        }
+    }
+
+    /// A function that does not return: marked, or a thunk of one (Function.hasNoReturn).
+    pub fn is_noreturn(&self, f: u32) -> bool {
+        let t = self.thunked_end(f);
+        // an ELF's PLT thunk of a non-returning import: x86-64's by its one jump, and the thunks
+        // the PLT hooks made (`ext_thunks`: AArch64, ARM)
+        self.noreturn.contains(&f)
+            || self.noreturn.contains(&t)
+            || (self.width == 8 || self.ext_thunks.contains_key(&t)) && self.import_thunk_noreturn(t)
+    }
+
+    /// A function of one `JMP [slot]` through a non-returning import's slot: Ghidra makes it a
+    /// thunk of the external function (CreateThunkFunctionCmd.getThunkedExternalFunction),
+    /// whose no-return flag it takes. ELF only (a PLT entry); the PE path keeps its rule.
+    fn import_thunk_noreturn(&self, f: u32) -> bool {
+        self.slot_thunk(f).is_some_and(|s| self.noreturn.contains(&s))
+    }
+
+    /// detectNoReturn: one pass over the calls of `set`; true if a suspicious target stayed
+    /// under the threshold.
+    fn detect_noreturn(
+        &self,
+        set: &[u32],
+        calls_to: &HashMap<u32, Vec<u32>>,
+        data_to: &HashMap<u32, Vec<u32>>,
+        found: &mut BTreeSet<u32>,
+        int3: &dyn Fn(u32) -> bool,
+    ) -> bool {
+        const THRESHOLD: usize = 3;
+        let mut checked = HashSet::new();
+        let mut suspicious = false;
+        for &a in set {
+            if !checked.insert(a) {
+                continue;
+            }
+            let i = &self.insns[&a];
+            // a call with a fallthrough (a CALL_RETURN override has none)
+            if !matches!(i.flow, Flow::Call | Flow::CallInd) || self.call_return(a, i) {
+                continue;
+            }
+            if !self.noreturn_indicators(a, data_to, calls_to, int3) {
+                continue;
+            }
+            let Some(t) = self.call_flows(i) else { continue };
+            let mut count = 1;
+            for &from in calls_to.get(&t).into_iter().flatten() {
+                if !checked.insert(from) || found.contains(&t) {
+                    continue;
+                }
+                if !self.noreturn_indicators(from, data_to, calls_to, int3) {
+                    continue;
+                }
+                count += 1;
+                if count >= THRESHOLD {
+                    found.insert(t);
+                    break;
+                }
+            }
+            if count < THRESHOLD {
+                if self.only_calls_noreturn(t, found) {
+                    found.insert(t);
+                    continue;
+                }
+                suspicious = true;
+            }
+        }
+        suspicious
+    }
+
+    /// checkNonReturningIndicators: from the call's fallthrough on, while instructions fall
+    /// through: a function starts there or inside the instruction, no instruction is there
+    /// (data), a read or write from earlier in the calling function (or from anywhere, outside
+    /// a function) or a call refers to it (hasInconsistentRefsTo), an address table is there,
+    /// or it is an INT3.
+    fn noreturn_indicators(
+        &self,
+        call: u32,
+        data_to: &HashMap<u32, Vec<u32>>,
+        calls_to: &HashMap<u32, Vec<u32>>,
+        int3: &dyn Fn(u32) -> bool,
+    ) -> bool {
+        // getFallThrough is null under a CALL_RETURN override: nothing to check
+        if self.call_return(call, &self.insns[&call]) {
+            return false;
+        }
+        let caller = self.body_owner.get(&call).copied();
+        let mut fall = call + self.insns[&call].len as u32;
+        let next = self.bodies.range(fall..).next().map(|(&f, _)| f);
+        loop {
+            if next == Some(fall) {
+                return true;
+            }
+            let Some(i) = self.insns.get(&fall) else { return true };
+            if next.is_some_and(|n| n < fall + i.len as u32) {
+                return true;
+            }
+            let data = data_to.get(&fall).into_iter().flatten().any(|&from| match caller {
+                Some(g) => from < fall && self.body_owner.get(&from) == Some(&g),
+                None => true,
+            });
+            if data || calls_to.contains_key(&fall) || self.table_slots.contains_key(&fall) || int3(fall) {
+                return true;
+            }
+            if i.flow != Flow::Fall {
+                return false;
+            }
+            fall += i.len as u32;
+        }
+    }
+
+    /// targetOnlyCallsNoReturn: every path from `t` (SimpleBlockModel's blocks, calls not
+    /// followed, computed jumps followed as their COMPUTED_JUMP destinations: switch cases and a
+    /// computed target) ends in a call or jump to a non-returning function.
+    fn only_calls_noreturn(&self, t: u32, found: &BTreeSet<u32>) -> bool {
+        let nr = |d: u32| found.contains(&d) || self.is_noreturn(d);
+        let mut todo = vec![t];
+        let mut visited = HashSet::new();
+        let mut hit = false;
+        while let Some(mut a) = todo.pop() {
+            if !visited.insert(a) {
+                continue;
+            }
+            // the block from `a`: to its first instruction that is not a plain fallthrough
+            let i = loop {
+                let Some(i) = self.insns.get(&a) else { return false };
+                if i.flow != Flow::Fall {
+                    break i;
+                }
+                a += i.len as u32;
+            };
+            let ret = self.call_return(a, i);
+            let fall = a + i.len as u32;
+            match i.flow {
+                Flow::Return => return false,
+                Flow::Call | Flow::Jump => {
+                    let Some(d) = i.target else { return false };
+                    if nr(d) {
+                        hit = true;
+                    } else if ret {
+                        // CALL_TERMINATOR: a call or a jump to a function that returns
+                        return false;
+                    } else if i.flow == Flow::Jump {
+                        todo.push(d);
+                    }
+                    if i.flow == Flow::Call && !ret {
+                        todo.push(fall);
+                    }
+                }
+                Flow::CondJump => {
+                    let d = i.target.unwrap_or(fall);
+                    if nr(d) {
+                        hit = true;
+                    } else {
+                        todo.push(d);
+                    }
+                    todo.push(fall);
+                }
+                Flow::CallInd | Flow::JumpInd => {
+                    let slot = i.slot.is_some_and(|s| self.noreturn.contains(&s));
+                    let cases = self.tables.get(&a).map_or(&[][..], Vec::as_slice);
+                    let dests = slot || i.computed.is_some() || !cases.is_empty();
+                    if !dests && (ret || i.flow == Flow::JumpInd) {
+                        return false;
+                    }
+                    if slot || i.computed.is_some_and(nr) {
+                        hit = true;
+                    } else if ret {
+                        return false;
+                    }
+                    if i.flow == Flow::CallInd {
+                        if !ret {
+                            todo.push(fall);
+                        }
+                    } else {
+                        // COMPUTED_JUMP destinations (switch cases, a computed target) are
+                        // followed: only an INDIRECTION one (isIndirect) is not
+                        for &d in cases.iter().chain(i.computed.iter().filter(|&&d| !nr(d))) {
+                            if nr(d) {
+                                hit = true;
+                            } else {
+                                todo.push(d);
+                            }
+                        }
+                    }
+                }
+                Flow::Fall => unreachable!(),
+            }
+        }
+        hit
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::analysis::tests::bare;
+    use crate::analysis::Flow;
+    use std::collections::{BTreeSet, HashSet};
+
+    #[test]
+    fn noreturn_takes_three_call_sites_of_evidence() {
+        // calls of 0x40 followed by a function (0x11, 0x21) and by no instruction (0x31);
+        // 0x50 is a thunk of 0x40
+        let calls = |n: u32| {
+            // 0x60 calls the thunk 0x50 before the mark: it keeps its fallthrough (setNoFallThru
+            // overrides only the calls of 0x40)
+            let mut v = vec![
+                (0x40, Flow::Return, None),
+                (0x50, Flow::Jump, Some(0x40)),
+                (0x60, Flow::Call, Some(0x50)),
+                (0x61, Flow::Return, None),
+            ];
+            for k in 1..=n {
+                v.push((0x10 * k, Flow::Call, Some(0x40)));
+                if k < 3 {
+                    v.push((0x10 * k + 1, Flow::Return, None));
+                }
+            }
+            v
+        };
+        for (n, nr) in [(2, false), (3, true)] {
+            let (mut an, mut changed) = bare(&calls(n), &[0x40, 0x50, 0x10, 0x11, 0x20, 0x21, 0x30]);
+            an.find_noreturn(&mut changed, &mut HashSet::new(), &|_| false);
+            assert_eq!(an.noreturn.contains(&0x40), nr);
+            assert_eq!(an.noreturn.contains(&0x50), nr);
+            assert!(!an.call_return(0x60, &an.insns[&0x60]));
+            assert_eq!(an.call_return(0x10, &an.insns[&0x10]), nr);
+        }
+    }
+
+    #[test]
+    fn only_calls_noreturn_follows_switch_cases() {
+        // 0x60: a switch whose case 0x62 returns and case 0x63 calls 0x40, which does not return
+        let (mut an, _) = bare(
+            &[
+                (0x40, Flow::Return, None),
+                (0x60, Flow::JumpInd, None),
+                (0x62, Flow::Return, None),
+                (0x63, Flow::Call, Some(0x40)),
+            ],
+            &[0x40, 0x60],
+        );
+        an.noreturn.insert(0x40);
+        an.tables.insert(0x60, vec![0x63]);
+        assert!(an.only_calls_noreturn(0x60, &BTreeSet::new()));
+        an.tables.insert(0x60, vec![0x62, 0x63]);
+        assert!(!an.only_calls_noreturn(0x60, &BTreeSet::new()));
+    }
+}

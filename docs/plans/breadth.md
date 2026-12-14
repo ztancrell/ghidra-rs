@@ -84,6 +84,11 @@ when the wave before reports.
   README's own use of `deb.debian.org` (arm64, armhf) and `ftp.ports.debian.org` (powerpc).
 - "Java lines" are `wc -l` of the `.java` files named.
 
+- Superseded (2026-12-14): the `analysis.rs:<line>` references of this plan are of the file as
+  measured. Wave 1 item 2 split it: `Image` is in `rust/ghidra-rs/src/analysis/image.rs`,
+  `Image::from_pe` in `analysis/pe.rs`, the queue and its tasks in `analysis/driver.rs`, and each
+  analyzer in a file of its own (the map is in `rust/README.md`, "Layout").
+
 ## 1. Processors
 
 ### 1.1 What the specs need that ghidra-rs lacks

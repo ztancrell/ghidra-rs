@@ -75,7 +75,7 @@ The decompiler (`decompile`, the console, the MCP server):
 The registry entry `AARCH64` (`rust/ghidra-rs/src/lang/aarch64.rs`): `eh_frame_refs`,
 `shared_returns_noreturn`, `decompiler` with `desc`, and `Aarch64Elf::process_got_plt`. Shared
 files, each a small edit: `lang.rs` (the column `shared_returns_noreturn`; `eh_frame_code`
-removed), `analysis.rs` (the three schedules in the task loop, the INDIRECTION references in
+removed), `analysis.rs` (Superseded: split, now `analysis/driver.rs` and `analysis/start_search.rs`; the three schedules in the task loop, the INDIRECTION references in
 `start_hits_aarch64`, the Shared Return task), `gccexcept.rs` (`pc_begins` removed), `main.rs`
 (`elf-xml`, `--decomp-prelude` by `decompiler`), `console.rs` (the arch of a `<binaryimage>`),
 `sleigh.rs` (`refuse_truncated` by id, `<volatile>` kept with the user-op elements),

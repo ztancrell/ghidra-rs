@@ -1,5 +1,5 @@
 //! The analysis hooks the processor registry names (`lang::Language::switch_table`,
-//! `plt_thunks`, `plt_slot`) for the idioms `analysis.rs` has ported. A new processor keeps
+//! `plt_thunks`, `plt_slot`) for the idioms the modules of `analysis/` have ported. A new processor keeps
 //! its hooks in its own file under `lang/`; one that needs what is private to `Analysis` gets
 //! a function here.
 

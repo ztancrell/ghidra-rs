@@ -51,8 +51,34 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
   printing and p-code templates. It ports the runtime half of Ghidra's C++ sleigh
   (`Ghidra/Features/Decompiler/src/decompile/cpp`: sleigh.cc, slghsymbol.cc, slghpattern.cc,
   slghpatexpress.cc, context.cc, semantics.cc).
-- `ghidra-rs/src/analysis.rs`: PE32 loading and Ghidra-style analysis: disassembly by recursive
-  descent, function discovery, switch tables, function bodies, flows and data references.
+- `ghidra-rs/src/analysis.rs`, `ghidra-rs/src/analysis/`: Ghidra-style analysis: disassembly by
+  recursive descent, function discovery, switch tables, function bodies, flows and data
+  references. `analysis.rs` holds what the modules share: an instruction (`Ins`, `Flow`), the
+  state of a run (`Analysis`), `RangeSet` and the compiler specs read as data. Each loader and
+  each analyzer is a file of its own under `analysis/`:
+  - `image.rs`: the loaded image (`Image`, `Section`, `Format`, `External`) and the reads of
+    its bytes. `pe.rs`: the PE32 loader (`Image::from_pe`). `prx.rs`: the PSP PRX loader
+    (`Image::from_prx`). The ELF, raw, hex and Mach-O loaders are the next entries.
+  - `driver.rs`: `Analysis::run`: the task queue (`queue.rs`) and the order the analyzers run in.
+  - `disasm.rs`: an instruction's flow and references from its p-code, with the local constant
+    fold (`decode_ops`, `Fold`); `disassemble` and `descend`.
+  - `functions.rs`: CreateFunctionCmd: functions, their bodies and thunks (`create_function`,
+    `resolve_thunk`, `fixup_body`, `walk`, `body_of`).
+  - `start_search.rs`: Function Start Search: the pattern files, their matches and what a match
+    does. `plt_thunks.rs`: the AArch64 PLT thunks. `pseudo.rs`: PseudoDisassembler's checks of a
+    valid subroutine.
+  - `operands.rs`: the Reference analyzer (operands and the data words they point at).
+    `address_tables.rs`: Create Address Tables. `vftables.rs`: the RTTI analyzer's vftables.
+  - `switch.rs`: the switch tables read from the bytes (x86, the PIC switch of x86-64, AArch64,
+    MIPS).
+  - `noreturn.rs`: non-returning functions. `shared_returns.rs`: Shared Return Calls.
+    `purge.rs`: stack purges (X86 Function Callee Purge). `propagate.rs`: Constant Propagation.
+  - `repair.rs`: Repair Flow Damage. `arm.rs`: what is ARM's and Thumb's own (the start search
+    with TMode, the constants, the `tbb`/`tbh` switch).
+
+  Superseded (2026-12-14): until wave 1 item 2 of `../docs/plans/breadth.md`, `analysis.rs` held
+  all of these but `repair.rs` and `arm.rs`. A section below that names `analysis.rs` for a
+  loader or an analyzer means its module in this list.
 - `ghidra-rs/src/lang.rs`, `ghidra-rs/src/lang/`: the processor registry: one `Language` entry
   per Ghidra language, each in its own file (`x86.rs`, `aarch64.rs`, `arm.rs`, `ppc.rs`,
   `mips.rs`) with the ELF relocation handler of its machine. What depends on the processor is
@@ -67,7 +93,7 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
   executable or object as Java's import leaves it (`Macho::load`), and that as an `Image`
   (`Image::from_macho`): [docs/ports/macho.md](../docs/ports/macho.md).
 - `ghidra-rs/src/analysis/hooks.rs`: the analysis hooks the registry names (the switch idioms,
-  the AArch64 PLT thunks), for what `analysis.rs` has ported.
+  the AArch64 PLT thunks), for what the modules of `analysis/` have ported.
 - `ghidra-rs/src/scripts.rs`: writers for the ExportFunctions and ExportGaps CSV files, plus
   RTTI vftables and (since 2026-11-20) Ghidra's Microsoft demangler, `ghidra-rs/src/mdmang.rs`.
 - `ghidra-rs/src/store.rs`: the project store: a text file of edits (functions, bodies, no-return
@@ -401,7 +427,8 @@ The steps, in order. `<p>` is a short name of the processor (`ppc`), `<P>` its d
    `build-sla.sh` line of "Layout"; no new section here. The sections of the processors ported
    before this layout stay where they are.
 
-Files a new processor does not edit: `analysis.rs`, `analysis/elf.rs`, `console.rs`, `mcp.rs`,
+Files a new processor does not edit: `analysis.rs` and the loaders and analyzers under
+`analysis/` (but for `analysis/hooks.rs`, as step 2 says), `console.rs`, `mcp.rs`,
 and `main.rs` but for `USAGE`. A rule the registry has no column for is a new column on
 `Language` with its default in `Language::BASE` (no other processor's file changes), read at
 the one place that needs it.

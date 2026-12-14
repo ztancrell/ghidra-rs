@@ -52,7 +52,7 @@ No registry entry: `lang::by_id` finds any language of the registry by its id.
   `load`), `build` (the image: the file's blocks, the `.pspec`'s blocks, the labels), `binary`,
   `default_blocks`, `default_symbols`, `dump_blocks`.
 - `rust/ghidra-rs/src/analysis/hex.rs` (new): `sniff`, `intel`, `motorola`.
-- `analysis.rs`: `Format::Raw`, `IntelHex`, `MotorolaHex`; `Image::labels`; `Analysis::run`
+- `analysis.rs` (Superseded: split, now `analysis/image.rs` and `analysis/driver.rs`): `Format::Raw`, `IntelHex`, `MotorolaHex`; `Image::labels`; `Analysis::run`
   takes the first executable block of such an image where it takes `.text` of another
   (`Image::flat_text`).
 - `lang.rs`: `by_id`; `Language::pspec_path`, which `load_sleigh` now goes through.
