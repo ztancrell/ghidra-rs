@@ -1,7 +1,8 @@
 //! The ELF loader's blocks and labels (analysis/elf.rs, docs/ports/elf-loader.md) on a hand-made
 //! x86-64 shared object.
 
-use ghidra_rs::analysis::{Analysis, Image};
+use ghidra_rs::analysis::{Analysis, Image, Section};
+use ghidra_rs::decomp::{jump_tables, Arch};
 use object::elf;
 
 fn words(v: &[u64]) -> Vec<u8> {
@@ -154,4 +155,31 @@ fn elf_segment_past_32_bits() {
     assert!(Image::from_elf(&shared_object()).unwrap().elf_notes.is_empty());
     // the address of `.data`, the fifth section
     assert!(Image::from_elf(&patched(shared_object(), 0x270 + 5 * 64 + 16, &words(&[2 << 32]))).is_err());
+}
+
+/// A PLT stub whose pointer is read-only jumps to an entry of Java's EXTERNAL block, which has no
+/// bytes: flow is truncated there and the function keeps its jump tables. An address in no block
+/// at all still ends the decompile.
+#[test]
+fn stub_to_an_external_entry() {
+    let lang = &ghidra_rs::lang::ppc::PPC32BE;
+    let cspec = std::fs::read_to_string(lang.sla_path().with_file_name(lang.cspec)).unwrap();
+    let block = |name: &str, exec: bool, addr: u64, code: &[u32]| Section {
+        name: name.into(),
+        exec,
+        readonly: true,
+        zero_tail: 0,
+        addr,
+        data: code.iter().flat_map(|w| w.to_be_bytes()).collect(),
+    };
+    // bl 0x1014; lis r11,4; lwz r11,0x100(r11); mtctr r11; bctr; blr
+    let code = [0x4800_0015, 0x3d60_0004, 0x816b_0100, 0x7d69_03a6, 0x4e80_0420, 0x4e80_0020];
+    let tables = |external_block| {
+        let sections = vec![block(".text", true, 0x1000, &code), block(".plt", false, 0x4_0100, &[0x5_2028])];
+        let image = Image { sections, lang, external_block, ..Image::default() };
+        let sl = lang.load_sleigh(&lang.sla_path()).unwrap();
+        jump_tables(&mut Arch::new(sl, image, &cspec).unwrap(), 0x1000).map_err(|e| e.0)
+    };
+    assert_eq!(tables(Some((0x5_2000, 0x5_2203))), Ok(vec![(0x1010, vec![0x5_2028])]));
+    assert_eq!(tables(None), Err("Unable to load 512 bytes at r0x00052028".to_string()));
 }

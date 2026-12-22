@@ -33,6 +33,15 @@ All in `rust/ghidra-rs/src/analysis/elf.rs`:
   undefined in Java too, and are searched.
 - **A segment past 32 bits** that no section lies in is left out, with a warning
   (`Image::elf_notes`); a section there is still an error. Java loads both.
+- **The EXTERNAL block in the decompiler** (`decomp/flow.rs`, `emit`; `decomp_arch` hands it over):
+  Java's block has no bytes (createExternalBlock, 1546-1568), so DecompileCallback.getPcode gives
+  no instruction there, GhidraTranslate::oneInstruction throws a BadDataError, and
+  FlowInfo::processInstruction truncates the flow ("Bad instruction - Truncating control flow
+  here") and goes on with the function. An address in no block at all still ends the decompile. It
+  is no section of the image: the analyzers see no block there. `elf-xml` writes it as a writable
+  chunk of zeros, which both engines load: a `<binaryimage>` has no block without bytes. Zeros are
+  no PowerPC instruction, so the outcome there is Java's; on ARM they decode (`andeq`), and flow
+  runs through the block to its end, where both engines stop as they did at its start.
 
 The execute flag of the segment is kept apart (`Image::segment_exec`, `Image::block_exec`) for
 reports and comparisons. The analyzers still take a section's own `SHF_EXECINSTR` for code: they
@@ -79,16 +88,15 @@ What is left of the import, none of it new:
 
 **Analysis.** The function and instruction counts of arm64, armhf, ppc64el, ppc64, riscv64,
 `hello-go`, `t64.so`, `t32.so`, the six MIPS files and the six x86-64 files are the ones before.
-PowerPC 32 changes: 421 functions (424), 414 of Java's 433 as before, 7 extra (10), and 31,172
-instructions (31,613; Java 31,630; Superseded: 31,174, while `p_vaddr` and `p_paddr` of
-PT_GNU_EH_FRAME, 0x2a674 twice, counted as a table), 441 fewer. The decompiler, which recovers the switch tables,
-now gives none for the code at 0x13f20: "Unable to load 512 bytes at 0x52028". 0x52028 is a
-function's entry in the EXTERNAL block, which this image has no bytes or block for. With `.plt`
-read-only (as in Java) the pointer a PLT call stub loads is a constant, and its `bctr` is followed
-there. Seen on 0x33fa0: its last call does not return, the flow runs on into the stubs behind it,
-and `decomp_dbg` stops on the same image as well ("Bytes at 0x00052114 are not mapped"). Java's
-program has the EXTERNAL block. The three extras that went (0x16a10, 0x31020, 0x31f90) had come
-with the switch code (`ppc.md`).
+PowerPC 32 too: 424 functions, 414 of Java's 433, 10 extra, and 31,613 instructions (Java 31,630).
+Superseded: 421 functions, 7 extra and 31,174 instructions, before the decompiler had the EXTERNAL
+block (31,172 once the program headers were no longer searched: `p_vaddr` and `p_paddr` of
+PT_GNU_EH_FRAME, 0x2a674 twice, had counted as a table). With `.plt` read-only, as in Java, the
+pointer a PLT call stub loads is a constant, and its `bctr` is followed to the entry of the
+import. The function at 0x13f20 ends in a call that does not return (0x34e60); the flow runs on
+into the entry code behind it (0x15c00) and through the stub 0x340d0 to 0x52028
+(`__libc_start_main`), and the switch of the function was lost
+with "Unable to load 512 bytes". 0x33fa0 runs on into the stubs behind it the same way (0x52114).
 
 **The decompiler** (identical / functions):
 
@@ -96,11 +104,12 @@ with the switch code (`ppc.md`).
 |---|---|---|
 | `aarch64-decomp.sh`, arm64 `ls` | 93 / 100 | 93 / 100 |
 | `arm-decomp.sh`, armhf `ls` | 86 / 100 | 86 / 100 |
-| `ppc-decomp.sh`, every function | 412 / 422, the reference finishes 420 | 408 / 419, the reference finishes 416 |
+| `ppc-decomp.sh`, every function | 412 / 422, the reference finishes 420 | 412 / 422, the reference finishes 420 |
 | `elf64-decomp.sh`, 14 binaries | 809 / 817 | 798 / 817 |
 | `CORPORA=m8 bars.sh` | 57 lines | the same 57 lines |
 
-- PowerPC: three functions are no longer found (above) and 0x33fa0 is not finished by either.
+- PowerPC: both engines load the image with the EXTERNAL block. Superseded: 408 / 419, the reference
+  finishing 416, without it.
 - x86-64: the 11 are all in `cpp3-gcc` and are the check's, not the decompiler's. bfd gives the
   reference the file's bytes without the relocations, so a constant read from the now read-only
   `.data.rel.ro` is unrelocated there (0x1e022 against 0x11e022 at 0x10a570). With the relocated
