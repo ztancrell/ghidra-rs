@@ -1,7 +1,8 @@
 # Constant propagation (ConstantPropagationAnalyzer): x86, x86-64 and AArch64
 
 Branch `w2-constprop`, 2026-12-22: wave 2 item 2 of `../plans/breadth.md` (section 4.2), first
-slice. The analyzer follows the constants of a function over its flows and makes the references
+slice, on master since `295fcdad1c`; second slice on `w2-constprop-queue`, the run in the task queue.
+The analyzer follows the constants of a function over its flows and makes the references
 they form. `analyze --references` writes ghidra-rs's references, to compare with Java's.
 
 ## What was ported
@@ -18,16 +19,48 @@ All of it is in `rust/ghidra-rs/src/analysis/constprop.rs`. `Language::constant_
 processor's `Evaluator`: `X86` for x86 and x86-64, `Basic` for AArch64, which no Java analyzer
 claims. A processor without one keeps the older walk of `analysis/propagate.rs`.
 
+## The run in the task queue
+
+Java's analyzer is an INSTRUCTION_ANALYZER at `REFERENCE_ANALYSIS.before()` x4 = 596. Here it is
+`Task::ConstantWalks` of `analysis/driver.rs`, on the processors with an `Evaluator`.
+
+- **What triggers it.** Instructions. After each task of the queue, the instructions it added are
+  handed to every instruction analyzer (`told`), so also to this one: once for each batch, not once
+  for the program.
+- **Which set it gets.** The new instructions. Java's `added` order: the functions whose body meets
+  the set (the whole body is walked), then the call destinations and starts of ranges outside a
+  body (walked without a bound), then what no walk reached.
+- **What a walk may do.** When it makes a call or jump reference to undefined bytes it stops, the
+  target is decoded, and the walk starts again (`Seen`): Java decodes in the middle of
+  the walk (`evaluateReference`). An address that the walk had looked up before that decode stays
+  "no instruction" for it, as the misses in Java's `instructionAtCache` do. Without this rule the
+  walk goes on into the new code and marks the SecuROM dispatcher 0x1b7d771 non-returning, which
+  costs 48,527 instructions.
+- **What it adds back to the queue.** The decoded code: new instructions, so the no-return analyzer
+  (302), this one (596) and the Reference analyzer (600) run on it. The computed calls: at 600
+  `Task::ComputedCalls` makes the functions behind them (`OperandReferenceAnalyzer` schedules
+  "Subroutine References" there), and new functions start the function analyzers.
+- **What the walks know.** The purges (500) and the non-returning functions (302) found so far, and
+  the call fixups the Call-Fixup Installer (301) has set by then: `factsout::early_fixups`, from
+  names of the loader and of thunks. A name from Function ID (799) comes too late.
+- **What it feeds.** An indirect call has no computed destination for the no-return analyzer until a
+  walk had it (`Ins::walked`); before, the local fold's was used at 302.
+
+`Task::SlotJumps` keeps only the thunk step, now at 600 (Java's Reference analyzer); the
+decode of the slots' targets is the walk's. On the other processors it stays whole, at 596.
+`Task::Constants` (After Data's stand-in for the later references) stays: it decodes the targets of
+code constants, pointers and address tables. It no longer walks the program again, only code that
+no walk had (`walk_new`).
+
 ## Not ported
 
-- The run inside the task queue at priority 596. The walks run once, after the queue and before the
-  targets of code constants, pointers and address tables are decoded (`Analysis::disassemble`), so:
-  - the functions behind their computed calls are not made, and what Java finds while a program is
-    still half disassembled is not found;
-  - code those targets bring is not walked: it has only the references its single instructions make.
-- Call fixups. `Walk::run` has the code for them, but `Analysis::fixups` is filled only around the
-  export of the facts, after the walks, so a call to a function with a fixup has the effects of a
-  plain call. The older walk did not run them there either.
+- Java's order inside one batch: two threads take the functions as they come. Here the walks of a
+  batch see one state of the program, and what they found is decoded after all of them.
+- The code that `disassemble` finds after the queue (targets of code constants, pointers, address
+  tables) is walked, but no function analyzer runs on it. Instructions cleared by Repair Flow
+  Damage and decoded again are walked after the queue only.
+- Superseded (2026-12-22): "the walks run once, after the queue"; "functions behind computed calls
+  are not made"; "code found after the walks is not walked"; "call fixups do not run".
 - The evaluators of the other processors (ARM, MIPS, PowerPC, RISC-V and the rest).
 - Signatures of callees (parameters on the stack), operand indexes, the creation of data at a
   reference, a target outside memory that something refers to already (`hasReferencesTo`).
@@ -107,6 +140,92 @@ after, differ 121 both, only Java 126 and 124, only ghidra-rs 758 both.
 
 The decompiler checks (`CORPORA=m8 tools/bars.sh`) print the same 57 lines as master. On mercs2 the
 analysis decodes 2,526,871 instructions, 2,507,425 before.
+
+### The run in the queue, against Java 12.3
+
+The tables above are the first slice's. "Before" is that slice, master `295fcdad1c`.
+ghidra-rs's own discovery (no function list), entries of functions and starts of instructions:
+
+| sample | Java | both, before | both, after | only Java, before | after | only ghidra-rs, before | after |
+|---|---|---|---|---|---|---|---|
+| mercs2, functions | 30,411 | 30,107 | 30,243 | 304 | 168 | 397 | 429 |
+| mercs2, instructions | 2,408,959 | 2,382,231 | 2,397,024 | 26,728 | 11,935 | 111,647 | 111,935 |
+| `ls` x86-64, functions | 176 | 169 | 173 | 7 | 3 | 6 | 6 |
+| `ls` x86-64, instructions | 23,282 | 22,834 | 22,834 | 448 | 448 | 18 | 18 |
+| `ls` AArch64, functions | 439 | 438 | 439 | 1 | 0 | 0 | 0 |
+| `ls` AArch64, instructions | 23,666 | 23,453 | 23,453 | 213 | 213 | 7 | 7 |
+| `t1`, `t2`, PIE of both, functions | 88 | 88 | 88 | 0 | 0 | 0 | 0 |
+
+New in `ls`: 0x115400, 0x115480, 0x115670, 0x117e60; for AArch64: 0x114fc0.
+
+References on mercs2 with Java's function list (both `ls` do not change):
+
+| class | both, before | both, after | only ghidra-rs, before | after |
+|---|---|---|---|---|
+| all | 210,309 | 213,689 | 18,953 | 18,995 |
+| RW | 93,445 | 93,486 | 3,001 | 3,045 |
+| DATA | 104,194 | 107,370 | 9,230 | 9,161 |
+| CALL | 7,404 | 7,443 | 149 | 160 |
+| JUMP | 5,266 | 5,390 | 6,573 | 6,629 |
+
+`--facts` of mercs2, records with ghidra-rs's functions (with Java's):
+
+| record | equal on master, wrong now | wrong on master, equal now |
+|---|---|---|
+| `func` | 132 (118) | 161 (138) |
+| `body` | 5 (0) | 149 (5) |
+| `data` | 293 (289) | 1,708 (988) |
+| `label` | 288 (264) | 1,260 (936) |
+| `string` | 3 (5) | 3 (3) |
+| `undef` | 36 (6) | 20 (11) |
+| `tracked` | 6 (0) | 145 (5) |
+| `override` | 24 (23) | 29 (21) |
+
+`--abi-callers` of mercs2: verdicts `ok` 18,565 and `violation` 640 do not change. Against Java's
+list: same 56,130 before and 56,132 after, differ 121 both, only Java 124 and 122, only ghidra-rs
+758 and 745. Five functions lose rows; Java's list has none of them: 0x59f770 (call at 0x5b2405, in
+code no longer decoded), 0x73cdc0, 0x73db50, 0x741300 and 0x7413b0 (calls at 0xbd304c to 0xbd3114, not
+traced) and two outputs of 0x84af20 (0x620968, 0x6209cb, not traced). 0x741300 and 0x7413b0 get
+a row without a call instead, which Java has too. The output row of 0x412ce0 (`ok`) no longer
+names `X87#0`, not traced.
+
+What got worse on mercs2:
+
+- 8 functions that Java and the first slice have: 0x444b10, 0x506940, 0x5f91b0, 0x5f92a0, 0x605d40,
+  0x82d7f0, 0x82d870, 0x2566940. Traced for the group around 0x5f9c80, which only the pointer at
+  0xbbb738 brings: `valid_subroutine` refuses it, as a DATA reference from 0x20fcc3d points into an
+  instruction there (0x5f9da5). That reference comes from code at 0x20fcc0b, which is decoded here
+  through the DATA reference 0x20fca71 and not in Java, which has the same reference. Why Java
+  does not decode it is not known.
+- 32 more functions only ghidra-rs has, 16 of them in 0x25xxxxx. Not traced.
+- The no-return marks of 0x2ab0000 and 0x2ab0028, which Java has. 0x1b950a0 is marked before the
+  thunk step (600) makes it a thunk of 0x2ab0000. Java's order was not traced.
+- `func`, 114 of the 118: other locals, mostly more of them. Traced for 0x784260: it calls
+  0x77c370 through a register, and the purge of 0x77c370 is now known (8, as in Java; unknown before),
+  so the older walk that finds
+  the stack slots keeps ESP past the call. Java has no locals after it. By its source, the
+  stack analyzer's evaluator does not read a pointer more than 4,096 bytes away
+  (`ContextEvaluatorAdapter.allowAccess` is false, `VarnodeContext` line 555), so it would not know
+  the callee; that was read, not traced. Three others (0x646940, 0x82d7f0, 0x82d870) lose
+  their purge, cause unknown, and 0x7fabd0 has a local of 4 bytes in place of 1.
+- `label`, `data` and `override`: 1,300 instructions in the lost pieces, most in the SecuROM sections
+  (0x1b4602e, 0x1b19da3 to 0x1b19e3d). The labels are gone with the code; the 23 overrides are
+  `JMP`s to a function in it. Of the 23 references that brought the pieces, 18 are still made
+  (0x1b34e90 to 0x1b77f7d) and their target is not decoded; the check that refuses them was not traced.
+- `undef` (6) and `string` (5), such as 0xbdf893 and 0xbdf884: strings one or more bytes longer
+  than Java's. Not traced.
+
+The first slice's losses: its 19 facts records are all still wrong. Of its 29 references one is back;
+the 14 RW from 0x4d1276 on, the 2 RW at 0x1ce84d6 and 12 DATA are still missing. The run in the queue is
+not what these lack.
+
+x86-64 facts: 12 of the 14 programs of `tools/elf64-facts.sh` are master's. `cpp2-clang`, `cpp3-gcc` and
+`ls` lose no record equal to Java's and gain 2, 28 and 19 (0x106ff0 of `cpp3-gcc`, called by
+`CALL RAX` at 0x11b60e, is a function now, as in Java). ARM (278, 5 and 8), PowerPC (414, 19 and 10) and
+the 57 result lines of `CORPORA=m8 tools/bars.sh` do not change.
+
+Time of the plain analysis of mercs2: 85.5 s before, 125.1 s after with trace code in the build; 102.9 s for the final build
+with Java's function list. The desktop was shared, so these are rough.
 
 ## The facts
 

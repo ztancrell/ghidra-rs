@@ -41,6 +41,11 @@ impl Analysis {
         seen: &mut HashSet<u64>,
         int3: &dyn Fn(u64) -> bool,
     ) -> BTreeSet<u64> {
+        let set: Vec<u64> = self.insns.keys().copied().filter(|a| !seen.contains(a)).collect();
+        if set.is_empty() {
+            return BTreeSet::new();
+        }
+        seen.extend(&set);
         // the references the analyzer reads: calls (with computed ones) and reads or writes
         let mut calls_to: HashMap<u64, Vec<u64>> = HashMap::new();
         let mut data_to: HashMap<u64, Vec<u64>> = HashMap::new();
@@ -52,8 +57,6 @@ impl Analysis {
                 data_to.entry(t).or_default().push(a);
             }
         }
-        let set: Vec<u64> = self.insns.keys().copied().filter(|a| !seen.contains(a)).collect();
-        seen.extend(&set);
         let mut found = BTreeSet::new();
         for _ in 0..2 {
             if !self.detect_noreturn(&set, &calls_to, &data_to, &mut found, int3) {
@@ -90,11 +93,13 @@ impl Analysis {
     }
 
     /// The call targets of an instruction (Instruction.getFlows, getAllFlows): the direct one,
-    /// or the computed one of an indirect call.
+    /// or the computed one of an indirect call. Where Constant Propagation runs in the queue, its
+    /// walks make that reference, not the local fold: this analyzer (302) looks at a new
+    /// instruction before they (596) have had it.
     fn call_flows(&self, i: &Ins) -> Option<u64> {
         match i.flow {
             Flow::Call => i.target,
-            Flow::CallInd => i.computed,
+            Flow::CallInd => i.computed.filter(|_| i.walked || self.conventions.is_none()),
             _ => None,
         }
     }

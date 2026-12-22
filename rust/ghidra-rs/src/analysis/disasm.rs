@@ -585,6 +585,7 @@ impl Analysis {
             nop: ops.is_empty(),
             inner,
             load: loaded,
+            walked: false,
         })
     }
 
@@ -603,20 +604,7 @@ impl Analysis {
     // Ghidra has those of the code it had disassembled when it asked (its analysis works in
     // small steps from the entry points); a faithful order needs its task queue ported
     pub fn disassemble(&mut self, img: &Image, sl: &Sleigh, addrs: &[u64], constants: bool) -> Vec<u64> {
-        let mut owner = vec![0u8; (self.code_hi - self.code_lo) as usize];
-        for (&a, i) in &self.insns {
-            let o = (a - self.code_lo) as usize;
-            owner[o] = 1;
-            owner[o + 1..o + i.len as usize].fill(2);
-        }
-        // the pointers of the address tables made before (`make_table`'s mark) stay data: Ghidra
-        // disassembles a target only where the listing has undefined data
-        // (OperandReferenceAnalyzer.java:544, `getUndefinedDataAt(targetAddr) == null`)
-        let w = img.ptr_size() as usize;
-        for &slot in self.table_slots.keys().filter(|&&s| self.is_code(img, s)) {
-            let o = (slot - self.code_lo) as usize;
-            owner[o..].iter_mut().take(w).filter(|b| **b == 0).for_each(|b| *b = 4);
-        }
+        let mut owner = self.listing(img);
         let funcs = self.funcs.clone();
         let mut queue: Vec<u64> = addrs.iter().copied().filter(|&a| self.is_code(img, a)).collect();
         let mut p = sl.new_parse();
@@ -624,15 +612,22 @@ impl Analysis {
         let known = log.len();
         self.descend(img, sl, &mut p, &mut owner, &mut queue, &mut log);
         let new = log[known..].to_vec();
-        if constants {
-            self.propagate(img, sl);
-        }
         let mut checked = HashSet::new(); // targets asked once, as Ghidra's checkedTargets
         let mut asked = HashSet::new(); // pointer targets asked once
 
         // every reference destination so far, and those in executable blocks that a memory
         // operand reads or writes (Ghidra's READ and WRITE references)
         let mut refs = Refs::default();
+        // the code no walk had: a store's edits (Constant Propagation runs in the queue)
+        let walks = constants && self.conventions.is_some();
+        if walks {
+            let mut left = self.not_walked();
+            let known = left.len();
+            self.walk_new(img, sl, &mut p, &mut owner, &mut refs, &mut left, 0);
+            log.extend(&left[known..]);
+        } else if constants {
+            self.propagate(img, sl);
+        }
         // the RTTI analyzer comes before the operand references and the address tables; MSVC's
         if constants && img.format == Format::Pe && self.vf_slots.is_empty() {
             self.vf_tables(img, sl, &mut p, &owner);
@@ -654,12 +649,35 @@ impl Analysis {
                 queue.retain(|&t| owner[(t - self.code_lo) as usize] == 0);
                 self.descend(img, sl, &mut p, &mut owner, &mut queue, &mut log);
             }
+            if walks {
+                self.walk_new(img, sl, &mut p, &mut owner, &mut refs, &mut log, 0);
+            }
         }
         // MIPS, inside `run` (its Reference task): the call targets in the new code are functions
         if !img.lang.const_analyzer {
             self.funcs = funcs;
         }
         new
+    }
+
+    /// What stands at each byte of the executable sections: 1 an instruction's start, 2 the rest
+    /// of one, 4 a pointer of an address table.
+    pub(super) fn listing(&self, img: &Image) -> Vec<u8> {
+        let mut owner = vec![0u8; (self.code_hi - self.code_lo) as usize];
+        for (&a, i) in &self.insns {
+            let o = (a - self.code_lo) as usize;
+            owner[o] = 1;
+            owner[o + 1..o + i.len as usize].fill(2);
+        }
+        // the pointers of the address tables made before (`make_table`'s mark) stay data: Ghidra
+        // disassembles a target only where the listing has undefined data
+        // (OperandReferenceAnalyzer.java:544, `getUndefinedDataAt(targetAddr) == null`)
+        let w = img.ptr_size() as usize;
+        for &slot in self.table_slots.keys().filter(|&&s| self.is_code(img, s)) {
+            let o = (slot - self.code_lo) as usize;
+            owner[o..].iter_mut().take(w).filter(|b| **b == 0).for_each(|b| *b = 4);
+        }
+        owner
     }
 
     /// Recursive descent from every queued address. Call targets in .text become functions.

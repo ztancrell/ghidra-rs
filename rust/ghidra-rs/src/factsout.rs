@@ -584,6 +584,21 @@ pub fn call_fixups(
         .collect())
 }
 
+/// The call fixups the Call-Fixup Installer (301) has set where Constant Propagation (596) runs:
+/// those of the functions that names of the loader and thunks give one, before Function ID (799).
+/// `names`: target -> fixup, `pcode`: fixup -> its p-code.
+pub(crate) fn early_fixups(
+    img: &Image,
+    an: &Analysis,
+    names: &HashMap<String, String>,
+    pcode: &HashMap<String, Vec<crate::sleigh::PcodeOp>>,
+) -> crate::analysis::Fixups {
+    name_functions(img, an, &BTreeMap::new(), &Protos::default())
+        .iter()
+        .filter_map(|(&f, func)| Some((f, (true, pcode.get(fixup_of(names, &func.name)?)?.clone()))))
+        .collect()
+}
+
 impl Exporter<'_> {
     fn writable(&self, a: u64) -> bool {
         (!self.img.is_elf() && a >= TEB.0) || self.img.block_of(a).is_some_and(|s| !s.readonly && s.name != "Headers")

@@ -62,6 +62,7 @@ pub struct Ins {
     pub nop: bool,             // no p-code (ENDBR64), which getThunkedAddr steps over
     pub inner: bool,           // a p-code branch inside the instruction (MINSS, CMOVcc): it splits a basic block
     pub load: u8,              // bytes of a LOAD, not a pointer's size, through a folded address: READ in `rw` only
+    pub walked: bool, // constprop.rs has it: `refs`, `rw` and `code_imms` are its operands' and the walks', not the local fold's
 }
 
 /// The references `Analysis::disassemble` goes by: every destination, and the destinations in
@@ -167,6 +168,7 @@ pub struct Analysis {
 }
 
 /// The x86-64 System V compiler spec of x86:LE:64:default:gcc, read as data at build time
+pub(crate) const X86_WIN_CSPEC: &str = include_str!("../../../Ghidra/Processors/x86/data/languages/x86win.cspec");
 pub const X86_64_GCC_CSPEC: &str = include_str!("../../../Ghidra/Processors/x86/data/languages/x86-64-gcc.cspec");
 
 /// The compiler spec of AARCH64:LE:64:v8A (`default` in AARCH64.ldefs), read as data at build time
@@ -285,6 +287,7 @@ mod tests {
                 nop: false,
                 inner: false,
                 load: 0,
+                walked: false,
             };
             (a, i)
         };

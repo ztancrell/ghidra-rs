@@ -146,7 +146,10 @@ impl Analysis {
     /// (thunk, target); the targets are in `funcs`, for CreateFunctionCmd after the task.
     // ponytail: only jumps through a direct slot, with the slot's value as the image holds it
     // (Java's propagation would see a store to the slot earlier in the flow); and the thunk
-    // step runs here, at 596, where Java's Reference analyzer (600) runs on code added.
+    // step runs on functions added, where Java's Reference analyzer runs on code added and
+    // CreateFunctionCmd.resolveThunk on the rest. Where the constant analyzer is ported
+    // (constprop.rs) this runs at 600 and its walks have disassembled the targets; elsewhere at
+    // 596, and it disassembles them.
     pub(super) fn slot_jumps(
         &mut self,
         img: &Image,
@@ -293,14 +296,25 @@ impl Analysis {
     /// a non-returning function (the no-return analyzer) and a jump to a function (Shared
     /// Return Calls). An override of the project store wins.
     pub fn call_return(&self, a: u64, i: &Ins) -> bool {
+        self.call_return_by(a, i, &self.noreturn, |t| self.funcs.contains(&t))
+    }
+
+    /// `call_return` by these non-returning functions and these entries.
+    pub(super) fn call_return_by(
+        &self,
+        a: u64,
+        i: &Ins,
+        noreturn: &HashSet<u64>,
+        is_entry: impl Fn(u64) -> bool,
+    ) -> bool {
         if let Some(&o) = self.overrides.get(&a) {
             return o;
         }
         match i.flow {
-            Flow::Call => i.target.is_some_and(|t| self.noreturn.contains(&t)) && !self.fallthru.contains(&a),
+            Flow::Call => i.target.is_some_and(|t| noreturn.contains(&t)) && !self.fallthru.contains(&a),
             // not on ELF (x86-64): see `descend`
-            Flow::CallInd => self.width != 8 && i.slot.is_some_and(|s| self.noreturn.contains(&s)),
-            Flow::Jump => i.target.is_some_and(|t| self.funcs.contains(&t) && self.insns.contains_key(&t)),
+            Flow::CallInd => self.width != 8 && i.slot.is_some_and(|s| noreturn.contains(&s)),
+            Flow::Jump => i.target.is_some_and(|t| is_entry(t) && self.insns.contains_key(&t)),
             _ => false,
         }
     }

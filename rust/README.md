@@ -808,10 +808,11 @@ ghidra-rs instead of a Ghidra project:
   order, so the result does not depend on the thread count. Not modelled: Ghidra's import
   signatures (the purge of a __stdcall import), condition values deciding which branch runs
   first, and call fixups.
-  Superseded on x86, x86-64 and AArch64 (2026-12-22, branch `w2-constprop`): `propagate` runs
-  `constant_references` of `analysis/constprop.rs` there, a port of `SymbolicPropogator`,
+  Superseded on x86, x86-64 and AArch64 (2026-12-22, branches `w2-constprop` and
+  `w2-constprop-queue`): `constant_references` of `analysis/constprop.rs` runs there, in the task
+  queue at 596 on the instructions each task added. It is a port of `SymbolicPropogator`,
   `VarnodeContext` and the evaluator with its bounds, which also walks the code outside every
-  function, follows conditions (call fixups do not run yet) and makes the references of parameters, returned
+  function, follows conditions, runs the call fixups set before 596 and makes the references of parameters, returned
   values and `LEA`. The walk above still serves ARM, MIPS, PowerPC and RISC-V, and the stack
   slots and access sizes of the facts on every processor. See [`docs/ports/constprop.md`](../docs/ports/constprop.md).
 - `analyze --references <txt>` writes one `<from> <to> <RW|DATA|CALL|JUMP>` line for each reference
@@ -6184,6 +6185,8 @@ the target). Here the task disassembles each such target of the batch's bodies a
 thunks after the task's new functions. Not ported (`ponytail` note): the slot's value is the
 image's (Java's propagation would see a store to the slot earlier in the flow), only a direct
 slot, and the thunk step runs at 596 where Java's Reference analyzer runs at 600 on code added.
+Superseded on x86, x86-64 and AArch64 (2026-12-22): the walks of `Task::ConstantWalks` (596) decode
+the targets there, and `slot_jumps` makes the thunks at 600.
 `thunks disagree` now counts a one-instruction `JMP [slot]` body to a function as a one-jump body.
 
 | | before | after |
@@ -8474,6 +8477,8 @@ parameters, so 170,824 of its 180,433 `func` records differ from Java's.
   above ESP), so `MOV EAX,[EBP-4]; MOVZX ECX,word ptr [EAX+2]` at 0x23c5ba1 read it and made
   `LAB_023c59d9` and `LAB_023c59db`; Java's Constant Propagation ran before `__chkstk` had a name.
   ELF has no Function ID names, so its facts do not change.
+  Superseded on x86, x86-64 and AArch64 (2026-12-22): Constant Propagation runs in the queue and
+  gets its fixups from `factsout::early_fixups`, by the same rule.
 
 Measured on the MacBook against Java 12.3 as round 4 (`tools/facts-diff.sh`; mercs2 with
 `GHIDRA_RS_FID`):
@@ -8898,7 +8903,9 @@ in the queue on x86-32 (`analysis.rs`: `Task::Reference`, `operand_targets`,
 queue on x86 (`disassemble` with constants, run for the facts, `--abi-callers` and a store):
 the references of the constant analyzer (`propagate`, not in the queue on x86) with the code
 they reach, and `address_tables`. It still makes no function. Superseded (2026-12-06):
-`address_tables` runs in the queue too, see "Create Address Tables in the queue on x86", below. Not ported: Java's disassembly
+`address_tables` runs in the queue too, see "Create Address Tables in the queue on x86", below, and
+(2026-12-22) so does the constant analyzer, `Task::ConstantWalks`; the instructions added are
+tracked on x86-64 too since then. Not ported: Java's disassembly
 and Data Reference as queue items at 602 (both run inside the task at 600: the queue has no
 background commands); the task on x86-64 (the instructions added are not tracked there);
 strings at a reference. MIPS keeps its own Reference task (`Task::Constants`, on each batch of

@@ -302,10 +302,10 @@ measured"). **ghidra-rs** is ported, in part or not, with where it shows. An ana
 dependencies in Java are its priority and its trigger (bytes, instructions, functions or data
 added); "Runs after, needs" names what must exist first.
 
-The analyzer queue ghidra-rs has today (`analysis.rs:1661-1707`) holds twelve tasks at Java's
+The analyzer queue ghidra-rs has today (`analysis.rs:1661-1707`) holds fourteen tasks at Java's
 priorities: `EntryPoints`, `StartSearch`, `Rtti`, `AddressTables`, `StartSearchAfterData`,
 `StartSearchAfterCode`, `SharedReturns`, `SlotJumps`, `Purge`, `StartDelayed`, `Constants`,
-`Reference`. Its own comment says of three of them: "Not Java's analyzers, the old discovery at
+`ConstantWalks`, `ComputedCalls`, `Reference`. Its own comment says of three of them: "Not Java's analyzers, the old discovery at
 their priorities (to port)". The rows marked "in part" below mostly point there.
 
 ### 3.1 Code and function discovery (18)
@@ -336,7 +336,7 @@ their priorities (to port)". The rows marked "in part" below mostly point there.
 | Analyzer (module) | What it does | Prio | ghidra-rs | Headless; applies to | Runs after, needs |
 |---|---|---|---|---|---|
 | `EmbeddedMediaAnalyzer` (Base) | "Embedded Media": finds png, gif, jpeg, wav and lays them down as data | 200 | not | yes, low value; all | memory blocks |
-| `ConstantPropagationAnalyzer` (Base) | "<processor> Constant Reference Analyzer": follows constants over several instructions and makes the references they form. The base of 13 processor analyzers; the generic one runs where none claims the processor | 596 | **ported** for x86, x86-64 and AArch64: `analysis/constprop.rs` (`../ports/constprop.md`), run once after the queue; in the queue still `Task::SlotJumps` and `Task::Constants`. Superseded: "in part", until 2026-12-22 | yes; all with p-code | functions; `SymbolicPropogator` (3,047 lines), `ConstantPropagationContextEvaluator` (560) |
+| `ConstantPropagationAnalyzer` (Base) | "<processor> Constant Reference Analyzer": follows constants over several instructions and makes the references they form. The base of 13 processor analyzers; the generic one runs where none claims the processor | 596 | **ported** for x86, x86-64 and AArch64: `analysis/constprop.rs` (`../ports/constprop.md`), run in the queue as `Task::ConstantWalks` (`w2-constprop-queue`). Superseded: "run once after the queue" and "in part", until 2026-12-22 | yes; all with p-code | functions; `SymbolicPropogator` (3,047 lines), `ConstantPropagationContextEvaluator` (560) |
 | `ScalarOperandAnalyzer` (Base) | "Scalar Operand References": scalar operands that are valid addresses | 598 | not (no citation) | yes; every format but ELF | instructions; the relocation table as a guide |
 | `ElfScalarOperandAnalyzer` (Base) | the same for an ELF, where offsets relative to the GOT look like addresses | 598 | not: README, "ELF64 analysis", lists it under "Not made" | yes; ELF | `ScalarOperandAnalyzer` |
 | `OperandReferenceAnalyzer` (Base) | "Reference": what instructions point at: pointers, strings, address tables, code | 600 | in part: `Task::Reference`; `checkForAscii`, `checkForUnicode` and the pointer checks are cited | yes; all but segmented spaces | instructions |
@@ -591,7 +591,7 @@ Queued first (2026-12-14, the user's decision), before item 1:
 | # | Item | Needs | Owns | Check and input | Java lines |
 |---|---|---|---|---|---|
 | 1 | Function Start Search for every family: the pre-search, After Code, After Data and the function variant, every pattern-file feature, the `patternconstraints.xml` trees | wave 1 item 2 | `analysis/startsearch.rs` | functions against Java on the samples of the 5 families in | about 1,300 |
-| 2 | `ConstantPropagationAnalyzer` with `SymbolicPropogator`, processor-neutral (first slice built on `w2-constprop`: x86, x86-64, AArch64; left: the run inside the queue at 596, with call fixups and the code found after the walks) | wave 1 item 2 | `analysis/constprop.rs` | references against Java, on the x86 PE and the x86-64 ELF first | about 4,200 |
+| 2 | `ConstantPropagationAnalyzer` with `SymbolicPropogator`, processor-neutral (x86, x86-64, AArch64: first slice merged to master as `295fcdad1c`; the run inside the queue at 596, with call fixups and the code found after the walks, built on `w2-constprop-queue`; left: the evaluators of the other processors) | wave 1 item 2 | `analysis/constprop.rs` | references against Java, on the x86 PE and the x86-64 ELF first | about 4,200 |
 | 3 | Thunks and entries: `CreateThunkAnalyzer` with all of `CreateThunkFunctionCmd`, `FunctionAnalyzer`, `ExternalEntryFunctionAnalyzer`, `EntryPointAnalyzer`'s do-later set, the generic GOT and PLT markup | wave 1 item 2 | `analysis/thunks.rs` | thunks against Java on the ELF samples | about 2,600 |
 | 4 | The reference analyzers: `OperandReferenceAnalyzer` in full, `ScalarOperandAnalyzer`, `ElfScalarOperandAnalyzer`, `DataOperandReferenceAnalyzer` | wave 1 item 2 | `analysis/refs.rs` | references against Java | about 1,800 |
 | 5 | The analyzers that run the decompiler: Decompiler Switch Analysis, Call Convention ID, Parameter ID; the Call-Fixup Installer and its change variant | the decompiler, x86 first | `analysis/decomp_driven.rs` | switch tables and conventions against Java on M500 | about 2,000 |

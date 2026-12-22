@@ -231,7 +231,8 @@ fn vtable_call_through_symbolic_store_x86_32() {
 
 // Whole-function constant propagation: a vtable stored to the stack must survive a call to a
 // `RET 4` function (the callee's purge) and a join, so `CALL [EAX+4]` gets its target. The
-// local fold of discovery, which knows no purges yet, loses ESP at the call.
+// local fold of discovery loses ESP at the call; Constant Propagation runs in the queue (596), after
+// the purges (500).
 #[test]
 fn propagation_survives_call_purge_and_join_x86_32() {
     let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
@@ -262,9 +263,7 @@ fn propagation_survives_call_purge_and_join_x86_32() {
         ],
         ..Image::default()
     };
-    let mut an = Analysis::run(&img, &sl, &[0x401000, 0x401030, 0x401040], true).unwrap();
-    assert_eq!(an.insns[&0x401019].computed, None);
-    an.disassemble(&img, &sl, &[], true);
+    let an = Analysis::run(&img, &sl, &[0x401000, 0x401030, 0x401040], true).unwrap();
     assert_eq!(an.insns[&0x401019].computed, Some(0x401040));
     assert!(an.insns[&0x401019].refs.contains(&0x402004));
 }

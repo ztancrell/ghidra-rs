@@ -1,6 +1,7 @@
 //! `Analysis::run`: the task queue (`queue.rs`) and the order the analyzers run in, as Ghidra's
 //! auto-analysis orders them.
 
+use super::constprop::Listing;
 use super::noreturn::{ELF_NORETURN, KNOWN_NORETURN};
 use super::start_search::start_patterns;
 use super::{ptr_value, repair, Analysis, Flow, Format, Image, Refs};
@@ -243,6 +244,8 @@ impl Analysis {
             Purge,
             StartDelayed,
             Constants,
+            ConstantWalks,
+            ComputedCalls,
             Reference,
         }
         let analyzer = |name, kind, priority, id| Analyzer { name, kind, priority, id };
@@ -270,9 +273,14 @@ impl Analysis {
             // CODE_ANALYSIS.before().before(): on each batch of functions added or with a changed body
             analyzer("Shared Return Calls", Kind::Function, priority::CODE_ANALYSIS - 2, Task::SharedReturns),
             analyzer("X86 Function Callee Purge", Kind::Function, priority::FUNCTION_ANALYSIS, Task::Purge),
-            // ConstantPropagationAnalyzer (REFERENCE_ANALYSIS.before() x4) on each batch: only its
-            // jumps through a pointer, with the thunks the Reference analyzer makes of them
-            analyzer("Constant Reference Analyzer", Kind::Function, priority::REFERENCE_ANALYSIS - 4, Task::SlotJumps),
+            // the thunks the Reference analyzer makes of jumps through a pointer. Where the
+            // constant analyzer is not ported, at its place, with its disassembly of their targets
+            analyzer(
+                "Reference, thunks through a pointer",
+                Kind::Function,
+                priority::REFERENCE_ANALYSIS - if an.conventions.is_some() { 0 } else { 4 },
+                Task::SlotJumps,
+            ),
             // PossibleDelayedFunctionCreator (DATA_ANALYSIS.after(), FunctionStartAnalyzer.java:
             // 986-1010), which a Function Start Search schedules once on its
             // `<possiblefuncstart/>` matches (MIPS, and x86 with x86win_patterns.xml)
@@ -287,8 +295,8 @@ impl Analysis {
         let after_code = matches!(lang.start_search, StartSearch::X86Win);
         // AArch64: AARCH64_LE_patterns.xml has `after="defined"` too; the instructions added
         // are tracked for it (`told`), the x86-32 Reference analyzer below does not run
-        let told_code = after_code || matches!(lang.start_search, StartSearch::Patterns(_));
-        if told_code {
+        let search_code = after_code || matches!(lang.start_search, StartSearch::Patterns(_));
+        if search_code {
             analyzers.push(analyzer(
                 "Function Start Search After Code",
                 Kind::Instruction,
@@ -300,10 +308,21 @@ impl Analysis {
             // OperandReferenceAnalyzer ("Reference", an INSTRUCTION_ANALYZER at
             // REFERENCE_ANALYSIS, OperandReferenceAnalyzer.java:133-138): on the instructions
             // each task added.
-            // lean: not on x86-64, where the instructions added are not tracked (`told`) and
-            // the pass after the queue (`disassemble` with constants) stands in. Upgrade: there too
+            // lean: not on x86-64, where the pass after the queue (`disassemble` with constants)
+            // stands in. Upgrade: there too
             analyzers.push(analyzer("Reference", Kind::Instruction, priority::REFERENCE_ANALYSIS, Task::Reference));
         }
+        // ConstantPropagationAnalyzer (an INSTRUCTION_ANALYZER at REFERENCE_ANALYSIS.before() x4) on
+        // the instructions each task added, and what the Reference analyzer does at the computed
+        // calls it found: Subroutine References again, which makes the functions
+        // (OperandReferenceAnalyzer.java:274-284)
+        let walks = an.conventions.is_some();
+        if walks {
+            let (at, kind) = (priority::REFERENCE_ANALYSIS, Kind::Instruction);
+            analyzers.push(analyzer("Constant Reference Analyzer", kind, at - 4, Task::ConstantWalks));
+            analyzers.push(analyzer("Reference, computed calls", kind, at, Task::ComputedCalls));
+        }
+        let told_code = search_code || walks;
         // the Reference task's: the references of the instructions it has seen, and the code
         // pointers in data it has asked about
         let (mut op_refs, mut asked) = (Refs::default(), HashSet::new());
@@ -561,9 +580,7 @@ impl Analysis {
                 // lean: Java queues the disassembly and the Data Reference analyzer at
                 // REFERENCE_ANALYSIS.after().after(); both run inside this task, since the
                 // queue has no background commands and no analyzer here lies between 600 and
-                // 602. The references are the local fold's: the constant analyzer's
-                // (`propagate`) and `address_tables` still come after the queue, in
-                // `disassemble`. Upgrade: background commands; `propagate` in the queue
+                // 602. Upgrade: background commands
                 Task::Reference => {
                     op_refs.dests.extend(an.table_slots.values());
                     let log: Vec<u64> = set.iter().copied().collect();
@@ -577,6 +594,20 @@ impl Analysis {
                     queue.extend(an.pointer_targets(img, sl, &mut p, &owner, &op_refs, &slots, &mut asked));
                     queue.extend(targets.into_iter().rev());
                     an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
+                }
+                Task::ConstantWalks => {
+                    let mut cx = Listing {
+                        p: &mut p,
+                        owner: &mut owner,
+                        refs: &mut op_refs,
+                        noreturn: &body_noreturn,
+                        log: Vec::new(),
+                    };
+                    an.constant_references(img, sl, &mut cx, &set);
+                }
+                Task::ComputedCalls => {
+                    let calls = std::mem::take(&mut an.computed_calls);
+                    an.funcs.extend(calls.into_iter().filter(|t| an.insns.contains_key(t)));
                 }
                 Task::StartDelayed => {
                     // no function where a conditional reference comes in, or inside a function
@@ -627,11 +658,22 @@ impl Analysis {
                 let known = std::mem::replace(&mut an.noreturn, std::mem::take(&mut body_noreturn));
                 let mut defined = BTreeSet::new();
                 let new: Vec<u64> = an.funcs.iter().copied().filter(|f| !an.bodies.contains_key(f)).collect();
+                // CreateFunctionCmd.resolveThunk on an entry the constant analyzer has had: its jump
+                // through a pointer has a reference by then
+                let had: BTreeSet<u64> =
+                    new.iter().copied().filter(|f| an.insns.get(f).is_some_and(|i| i.walked)).collect();
                 for f in new {
                     if an.create_function(f, allowed.as_ref(), &mut Vec::new(), &mut defined)
                         && !pattern_sets.is_empty()
                     {
                         an.pattern_thunk(img, &pattern_sets, f);
+                    }
+                }
+                if !had.is_empty() {
+                    slot_thunks.extend(an.slot_jumps(img, sl, &mut p, &mut owner, &had));
+                    let ends: Vec<u64> = slot_thunks.iter().map(|t| t.1).collect();
+                    for t in ends {
+                        an.create_function(t, allowed.as_ref(), &mut Vec::new(), &mut defined);
                     }
                 }
                 // CreateFunctionCmd again on the function, now a thunk (functionDefined)
@@ -776,6 +818,7 @@ impl Analysis {
             ));
         }
         an.body_owner = HashMap::new();
+        an.computed_calls = BTreeSet::new();
         // a thunk's purge is its thunked function's (FunctionDB.getStackPurgeSize)
         let thunked: Vec<(u64, u64)> = an.thunk_of.keys().map(|&f| (f, an.thunked_end(f))).collect();
         let long = thunked.iter().filter(|(_, t)| an.thunk_of.contains_key(t)).count();

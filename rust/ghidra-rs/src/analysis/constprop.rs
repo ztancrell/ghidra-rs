@@ -4,7 +4,8 @@
 //! `Walk` is one `SymbolicPropogator.flowConstants` with its `VarnodeContext`; `Evaluator` is
 //! what a processor's analyzer overrides (`Basic`: none of it, `X86`: X86Analyzer).
 
-use super::{Analysis, Flow, Format, Image, Ins};
+use super::propagate::threads;
+use super::{Analysis, Fixups, Flow, Format, Image, Ins, Refs};
 use crate::abi::{FxMap, FxSet};
 use crate::lang::CallRules;
 use crate::sleigh::{Parse, PcodeOp, Sleigh, Varnode};
@@ -259,6 +260,9 @@ pub struct Conventions {
     /// registers with a value at every entry: the tracked set of the `.pspec` (DF), and the
     /// FS_OFFSET of the TEB analyzer on a 32-bit PE
     initial: Vec<((u64, u32), u64)>,
+    /// the call fixups of the compiler spec: the fixup of each target name, and its p-code
+    fixup_names: HashMap<String, String>,
+    fixup_pcode: HashMap<String, Vec<PcodeOp>>,
 }
 
 impl Conventions {
@@ -315,7 +319,15 @@ impl Conventions {
         if img.format == Format::Pe && img.lang.ptr_size == 4 {
             initial.extend(reg("FS_OFFSET").map(|r| (r, crate::factsout::TEB.0)));
         }
-        Ok(Conventions { evaluator, registers, params, killed, initial })
+        let cspec = match img.lang.call_rules {
+            CallRules::X86Win => Some(super::X86_WIN_CSPEC),
+            CallRules::Cspec(text) => Some(text),
+            CallRules::Named(_) => None,
+        };
+        let fixup_names = cspec.map(crate::factsout::callfixups).unwrap_or_default();
+        let fixup_pcode = cspec.map(|c| crate::decomp::callfixup_pcode(sl, c)).transpose().map_err(|e| e.0)?;
+        let fixup_pcode = fixup_pcode.unwrap_or_default();
+        Ok(Conventions { evaluator, registers, params, killed, initial, fixup_names, fixup_pcode })
     }
 }
 
@@ -347,14 +359,46 @@ struct Decoded {
     len: u64,
 }
 
+/// What the walks of one batch go by besides the listing.
+pub(super) struct Shared<'a> {
+    conv: &'a Conventions,
+    /// the call fixups installed by now
+    fixups: Fixups,
+    /// the purge X86 Function Callee Purge has set by now, by entry
+    purges: HashMap<u64, u32>,
+    /// the functions that do not return
+    noreturn: &'a HashSet<u64>,
+}
+
+/// The listing a batch may add to: `Analysis::descend`'s state, and the references the Reference
+/// analyzer goes by.
+pub(super) struct Listing<'a> {
+    pub p: &'a mut Parse,
+    pub owner: &'a mut [u8],
+    pub refs: &'a mut Refs,
+    pub noreturn: &'a HashSet<u64>,
+    /// the instructions decoded at the computed targets
+    pub log: Vec<u64>,
+}
+
+/// What a walk that stops for the disassembly of a computed target, to start again, remembers.
+#[derive(Default)]
+struct Seen {
+    /// the addresses where it found no instruction: SymbolicPropogator's caches keep the miss, so
+    /// it does not see the code that a computed jump brings there later
+    missed: FxSet<u64>,
+    /// the targets it stopped for
+    tried: FxSet<u64>,
+    /// the one it stopped for now
+    stop: Option<u64>,
+}
+
 /// One walk: SymbolicPropogator and its VarnodeContext.
 pub struct Walk<'a> {
     an: &'a Analysis,
     img: &'a Image,
     sl: &'a Sleigh,
-    conv: &'a Conventions,
-    /// the instructions the bodies of functions hold
-    held: &'a FxSet<u64>,
+    shared: &'a Shared<'a>,
     parse: Parse,
     decoded: FxMap<u64, Option<Rc<Decoded>>>,
     /// regVals and memoryVals, a value a byte
@@ -368,22 +412,17 @@ pub struct Walk<'a> {
     stack: Vec<Saved>,
     visited: FxSet<u64>,
     refs: Vec<ConstRef>,
+    /// for a walk that may disassemble on its way
+    seen: Option<Seen>,
 }
 
 impl<'a> Walk<'a> {
-    pub(crate) fn new(
-        an: &'a Analysis,
-        img: &'a Image,
-        sl: &'a Sleigh,
-        conv: &'a Conventions,
-        held: &'a FxSet<u64>,
-    ) -> Walk<'a> {
+    fn new(an: &'a Analysis, img: &'a Image, sl: &'a Sleigh, shared: &'a Shared<'a>) -> Walk<'a> {
         Walk {
             an,
             img,
             sl,
-            conv,
-            held,
+            shared,
             parse: sl.new_parse(),
             decoded: FxMap::default(),
             values: Journal::new(),
@@ -394,14 +433,40 @@ impl<'a> Walk<'a> {
             stack: Vec::new(),
             visited: FxSet::default(),
             refs: Vec::new(),
+            seen: None,
         }
+    }
+
+    /// getInstructionAt, by the cache
+    fn instruction(&mut self, at: u64) -> Option<&'a Ins> {
+        let an = self.an;
+        let Some(seen) = &mut self.seen else { return an.insns.get(&at) };
+        let i = an.insns.get(&at).filter(|_| !seen.missed.contains(&at));
+        if i.is_none() {
+            seen.missed.insert(at);
+        }
+        i
+    }
+
+    /// Whether the walk stops: it made a flow reference to undefined bytes.
+    fn stopped(&self) -> bool {
+        self.seen.as_ref().is_some_and(|s| s.stop.is_some())
+    }
+
+    fn call_return(&self, at: u64, i: &Ins) -> bool {
+        self.an.call_return_by(at, i, self.shared.noreturn, |t| self.an.bodies.contains_key(&t))
     }
 
     /// flowConstants from `start` over the addresses `inside` accepts: the references made, and
     /// the instructions visited.
     pub(crate) fn run(mut self, start: u64, inside: impl Fn(u64) -> bool) -> (Vec<ConstRef>, FxSet<u64>) {
+        self.follow(start, inside);
+        (self.refs, self.visited)
+    }
+
+    fn follow(&mut self, start: u64, inside: impl Fn(u64) -> bool) {
         self.current = start;
-        for &((off, size), v) in &self.conv.initial {
+        for &((off, size), v) in &self.shared.conv.initial {
             self.put(Val { sp: Sp::Reg, off, size }, Some(Val::constant(v, size)));
         }
         self.settle(false);
@@ -438,11 +503,10 @@ impl<'a> Walk<'a> {
                 if !self.visited.contains(&at) {
                     extra = None;
                 }
-                let an = self.an;
                 if !inside(at) {
                     break;
                 }
-                let Some(ins) = an.insns.get(&at) else { break };
+                let Some(ins) = self.instruction(at) else { break };
                 let Some(code) = self.decode(at) else { break };
                 let img = self.img;
                 let Some(bytes) =
@@ -458,8 +522,11 @@ impl<'a> Walk<'a> {
                     break;
                 }
                 let go_on = self.apply(at, ins, &code, std::mem::take(&mut index), extra);
-                self.conv.evaluator.evaluate_context(&mut self, at, bytes);
-                let overridden = an.call_return(at, ins);
+                if self.stopped() {
+                    return;
+                }
+                self.shared.conv.evaluator.evaluate_context(self, at, bytes);
+                let overridden = self.call_return(at, ins);
                 if self.visited.contains(&at) && !popped {
                     let n = extra.map_or(0, |n| n + 1);
                     extra = Some(n);
@@ -475,7 +542,6 @@ impl<'a> Walk<'a> {
                 at += code.len;
             }
         }
-        (self.refs, self.visited)
     }
 
     /// new SavedFlowState: the state is what the settled values are now; the temporaries go with
@@ -600,7 +666,7 @@ impl<'a> Walk<'a> {
                 let key = (out.off, out.size);
                 if result.sp == Sp::Bad {
                     // shouldTrackRegister: not a flag
-                    if self.conv.registers.get(&key).is_some_and(|parent| out.size > 1 || parent.is_some()) {
+                    if self.shared.conv.registers.get(&key).is_some_and(|parent| out.size > 1 || parent.is_some()) {
                         result = Val { sp: Sp::Symbol(out.off, out.size, Some(self.current)), off: 0, size: out.size };
                     }
                 }
@@ -628,7 +694,7 @@ impl<'a> Walk<'a> {
         self.last_set.insert((out.sp, out.off, out.size), self.current);
         let mut inner = (out.off, out.size);
         while out.sp == Sp::Reg && inner.1 <= 8 {
-            match self.conv.registers.get(&inner).copied().flatten() {
+            match self.shared.conv.registers.get(&inner).copied().flatten() {
                 Some(parent) if parent.1 <= 8 => {
                     self.last_set.insert((Sp::Reg, parent.0, parent.1), self.current);
                     inner = parent;
@@ -652,7 +718,7 @@ impl<'a> Walk<'a> {
     /// getVarnode(space, offset, size): the location a LOAD or STORE goes to
     fn location(&self, offset: Val, size: u32) -> Option<Val> {
         let (sp, off) = match offset.sp {
-            Sp::Reg if !self.conv.registers.contains_key(&(offset.off, offset.size)) => return None,
+            Sp::Reg if !self.shared.conv.registers.contains_key(&(offset.off, offset.size)) => return None,
             Sp::Reg => (Sp::Symbol(offset.off, offset.size, None), 0),
             Sp::Const | Sp::Suspect => (Sp::Ram, offset.off),
             s if s.symbolic() => (s, offset.off),
@@ -665,7 +731,7 @@ impl<'a> Walk<'a> {
     /// value. `other` is the second operand.
     fn base(&self, v: Val, other: Val) -> Option<(Sp, u64)> {
         match v.sp {
-            Sp::Reg if !self.conv.registers.contains_key(&(v.off, v.size)) => None,
+            Sp::Reg if !self.shared.conv.registers.contains_key(&(v.off, v.size)) => None,
             Sp::Reg => Some((Sp::Symbol(v.off, v.size, None), 0)),
             Sp::Suspect => Some((Sp::Suspect, v.off)),
             Sp::Const => Some((other.sp, v.off)),
@@ -737,7 +803,7 @@ impl<'a> Walk<'a> {
             return Some(self.create(c, v.sp, out));
         }
         if v.sp == Sp::Reg && v.size < out {
-            self.conv.registers.get(&(v.off, v.size))?;
+            self.shared.conv.registers.get(&(v.off, v.size))?;
             return Some(self.create(0, Sp::Symbol(v.off, v.size, None), out));
         }
         Some(v)
@@ -754,7 +820,7 @@ impl<'a> Walk<'a> {
         let single = ops.len() == 1;
         let (ram, uniq) = (self.sl.code_space(), self.sl.uniq_space());
         // Shared Return Calls' CALL_RETURN override makes a CALL of the jump
-        let jump_calls = ins.flow == Flow::Jump && self.an.call_return(at, ins);
+        let jump_calls = ins.flow == Flow::Jump && self.call_return(at, ins);
         let flow_kind =
             if matches!(ins.flow, Flow::Call | Flow::CallInd) { RefKind::ComputedCall } else { RefKind::ComputedJump };
         let mut injected = None;
@@ -854,6 +920,9 @@ impl<'a> Walk<'a> {
                         let t = if v.sp == Sp::External { v } else { self.create(v.off, Sp::Ram, 0) };
                         self.reference(at, single, t, flow_kind, op.opc, v.sp != Sp::Suspect);
                     }
+                    if self.stopped() {
+                        return false;
+                    }
                     self.settle(true);
                     let cases = self.an.tables.get(&at).into_iter().flatten().copied();
                     let made = self.refs.iter().filter(|r| r.from == at && r.kind == RefKind::ComputedJump);
@@ -881,6 +950,9 @@ impl<'a> Walk<'a> {
                                 self.reference(at, single, to, flow_kind, op.opc, v.sp != Sp::Suspect);
                             }
                         }
+                        if self.stopped() {
+                            return false;
+                        }
                         // no function there: the slot the call goes through stands for the target
                         if target.is_some_and(|t| !external && !self.an.bodies.contains_key(&t)) {
                             target = ins.slot.or(target);
@@ -890,7 +962,7 @@ impl<'a> Walk<'a> {
                         self.settle(false);
                     }
                     // checkForCallFixup: the fixup's p-code in place of the call, once a target
-                    let fixup = target.and_then(|t| self.an.fixups.get(&t)).filter(|f| f.0);
+                    let fixup = target.and_then(|t| self.shared.fixups.get(&t)).filter(|f| f.0);
                     if let Some((_, fixup)) = fixup.filter(|f| !f.1.is_empty() && injected != target) {
                         injected = target;
                         ops = fixup.iter().chain(&ops[i..]).cloned().collect();
@@ -904,7 +976,7 @@ impl<'a> Walk<'a> {
                 }
                 // RETURN: addReturnReferences
                 10 => {
-                    if let Some(&reg) = self.conv.killed.first() {
+                    if let Some(&reg) = self.shared.conv.killed.first() {
                         self.held(at, reg, 0, RefKind::Data);
                     }
                 }
@@ -1000,31 +1072,31 @@ impl<'a> Walk<'a> {
     /// handleFunctionSideEffects of the call at `at` (`external`: `target` is an import slot).
     fn call_effects(&mut self, at: u64, target: Option<u64>, external: bool) {
         let Some(ins) = self.an.insns.get(&at) else { return };
-        let falls = ins.falls_through() && !self.an.call_return(at, ins);
+        let falls = ins.falls_through() && !self.call_return(at, ins);
         let next = falls.then_some(at + u64::from(ins.len));
         if next.is_none() || target != next {
             let mapped = external || target.is_some_and(|t| self.mapped(t));
-            if self.conv.evaluator.allows_flow(target, mapped) {
+            if self.shared.conv.evaluator.allows_flow(target, mapped) {
                 // addParamReferences for a callee without a signature: the registers of its first
                 // eight parameters.
                 // lean: a signature known before 596 (DWARF, a demangled name) is not used, so no
                 // parameter on the stack is looked at. Upgrade: the prototypes of the facts here
-                let conv = self.conv;
+                let conv = self.shared.conv;
                 for &reg in &conv.params {
                     self.held(at, reg, target.unwrap_or(u64::MAX), RefKind::Param);
                 }
             }
-            for &(off, size) in &self.conv.killed {
+            for &(off, size) in &self.shared.conv.killed {
                 self.put(Val { sp: Sp::Reg, off, size }, None);
             }
         }
-        if target.is_some_and(|t| self.an.noreturn.contains(&t)) {
+        if target.is_some_and(|t| self.shared.noreturn.contains(&t)) {
             self.settle(false);
         }
         // getFunctionPurge: the prototype's stack shift, and the purge of the function where the
         // prototype leaves it open
         let sp = Val { sp: Sp::Reg, off: self.an.sp, size: self.an.width };
-        let purge = target.and_then(|t| self.an.purge.get(&t)).map(|n| self.an.width + n);
+        let purge = target.and_then(|t| self.shared.purges.get(&t)).map(|n| self.an.width + n);
         match self.an.stackshift.or(purge) {
             Some(0) => {}
             Some(n) => {
@@ -1114,12 +1186,20 @@ impl<'a> Walk<'a> {
             return;
         }
         // evaluateReference
-        if kind.is_flow() && !self.conv.evaluator.allows_flow(Some(t), external || self.mapped(t)) {
+        if kind.is_flow() && !self.shared.conv.evaluator.allows_flow(Some(t), external || self.mapped(t)) {
             return;
         }
         if !external && opc != 1 && !single {
             let near = (last as i64).wrapping_sub(t as i64).unsigned_abs() < MIN_STORE_LOAD;
             if t < MIN_STORE_LOAD || near {
+                return;
+            }
+        }
+        // evaluateReference disassembles at a flow target that is undefined
+        if kind.is_flow() && !external && self.an.is_code(self.img, t) && !self.an.insns.contains_key(&t) {
+            if let Some(seen) = self.seen.as_mut().filter(|s| !s.tried.contains(&t)) {
+                seen.tried.insert(t);
+                seen.stop = Some(t);
                 return;
             }
         }
@@ -1141,74 +1221,96 @@ impl<'a> Walk<'a> {
 
     /// evaluatePureDataRef: not to the next instruction, and in code only to the start of an
     /// instruction that no function holds, or to a function's entry.
-    fn pure_data(&self, at: u64, to: u64) -> bool {
+    fn pure_data(&mut self, at: u64, to: u64) -> bool {
         let an = self.an;
         if let Some(i) = an.insns.get(&at) {
-            if (i.falls_through() || an.call_return(at, i)) && at + u64::from(i.len) == to {
+            if (i.falls_through() || self.call_return(at, i)) && at + u64::from(i.len) == to {
                 return false;
             }
         }
+        // getInstructionContaining
+        if self.seen.as_ref().is_some_and(|s| s.missed.contains(&to)) {
+            return true;
+        }
         match an.insns.range(..=to).next_back() {
             Some((&s, i)) if s + u64::from(i.len) > to => {
-                s == to && (an.bodies.contains_key(&to) || !self.held.contains(&to))
+                s == to && (an.bodies.contains_key(&to) || !self.an.body_owner.contains_key(&to))
             }
-            _ => true,
+            _ => {
+                if let Some(seen) = &mut self.seen {
+                    seen.missed.insert(to);
+                }
+                true
+            }
         }
     }
 }
 
 impl Analysis {
-    /// ConstantPropagationAnalyzer.added over the whole program: a walk from every function over
-    /// its body, then over the code none of these walks reached, from the targets of calls and the
-    /// first instruction of each range (findLocationsRemoveFunctionBodies), then from whatever
-    /// instruction is left (analyzeSet). The references the walks make are added to the ones the
-    /// operands of each instruction make by themselves, in place of the local fold's.
-    // lean: it runs once, after the queue and before `disassemble` decodes the targets of
-    // constants, pointers and tables (that code is not walked), with no call fixups installed.
-    // Java's analyzer runs in the queue on each batch of instructions; here the functions and the
-    // code its computed calls would bring are not made. Upgrade: a task of the queue at
-    // REFERENCE_ANALYSIS - 4 in place of `Task::SlotJumps`
-    pub(super) fn constant_references(&mut self, img: &Image, sl: &Sleigh, conv: &Conventions, threads: usize) {
-        let held: FxSet<u64> = self.bodies.values().flatten().copied().collect();
-        // the operands' own references
-        let starts: Vec<u64> = self.insns.keys().copied().collect();
-        for chunk in starts.chunks(1 << 18) {
-            let this = &*self;
-            let own = parallel(threads, chunk, |part| {
-                let mut p = sl.new_parse();
-                part.iter().map(|&a| this.decode(img, sl, &mut p, a, &mut Default::default())).collect()
-            });
-            for (a, d) in chunk.iter().zip(own) {
-                if let (Some(i), Some(d)) = (self.insns.get_mut(a), d) {
-                    (i.refs, i.rw, i.code_imms) = (d.refs, d.rw, d.code_imms);
-                    (i.computed, i.load) = (d.computed, 0);
-                }
-            }
+    /// ConstantPropagationAnalyzer.added on the instructions `set`: a walk over the body of every
+    /// function that has one of them, then over the ones none of these walks reached, from the
+    /// targets of calls and the first instruction of each range
+    /// (findLocationsRemoveFunctionBodies), then from whatever instruction is left (analyzeSet).
+    /// The references the walks make are added to the ones the operands of each instruction make by
+    /// themselves, in place of the local fold's. The code at a computed target is disassembled
+    /// (evaluateReference); the targets of computed calls go to `computed_calls`.
+    // lean: the code a function's walks bring is decoded after all of them, where Java's two threads
+    // decode it as they go, so a walk of a function sees no code of another's. Upgrade: none
+    // while the result must not depend on the threads
+    pub(super) fn constant_references(&mut self, img: &Image, sl: &Sleigh, cx: &mut Listing, set: &BTreeSet<u64>) {
+        let Some(conv) = self.conventions.clone() else { return };
+        let threads = threads();
+        let starts: Vec<u64> = set.iter().copied().filter(|a| self.insns.contains_key(a)).collect();
+        if starts.is_empty() {
+            return;
         }
-        let funcs: Vec<u64> = self.bodies.keys().copied().collect();
+        self.own_references(img, sl, threads, &starts);
+        let set: FxSet<u64> = starts.iter().copied().collect();
+        // getFunctionsOverlapping
+        let funcs: BTreeSet<u64> = starts.iter().filter_map(|a| self.body_owner.get(a).copied()).collect();
+        let funcs: Vec<u64> = funcs.into_iter().collect();
+        let purge = |&f: &u64| Some((f, *self.callee_purges.get(&self.thunked_end(f))?));
+        let shared = Shared {
+            conv: &conv,
+            fixups: crate::factsout::early_fixups(img, self, &conv.fixup_names, &conv.fixup_pcode),
+            purges: self.bodies.keys().filter_map(purge).collect(),
+            noreturn: cx.noreturn,
+        };
         let mut reached: FxSet<u64> = FxSet::default();
+        let mut targets = Vec::new();
         for chunk in funcs.chunks(1 << 14) {
-            let (this, held) = (&*self, &held);
+            let this = &*self;
             let found = parallel(threads, chunk, |part| {
                 let walk = |&f: &u64| {
                     let body = &this.bodies[&f];
                     // "don't override flow set if only one address"
                     let whole = this.body_size(f) > 1;
-                    Walk::new(this, img, sl, conv, held).run(f, |a| !whole || body.binary_search(&a).is_ok())
+                    Walk::new(this, img, sl, &shared).run(f, |a| !whole || body.binary_search(&a).is_ok())
                 };
                 part.iter().map(walk).collect()
             });
             for (refs, visited) in found {
-                refs.into_iter().for_each(|r| self.add_const_ref(img, r));
+                self.take_references(img, cx, &set, refs, &mut targets);
                 reached.extend(visited);
             }
         }
+        self.decode_targets(img, sl, cx, targets);
         // The code no walk reached: outside every function, or in a body past a flow the walk does
         // not follow (a jump into a thunk that comes back by a computed jump). Java walks only the
         // first, but the function has the smaller body there, so the rest is outside it.
         let mut left: BTreeSet<u64> = starts.into_iter().filter(|a| !reached.contains(a)).collect();
-        let called: BTreeSet<u64> =
-            self.insns.values().filter(|i| i.flow == Flow::Call).filter_map(|i| i.target).collect();
+        if left.is_empty() {
+            return;
+        }
+        let called: BTreeSet<u64> = self
+            .insns
+            .values()
+            .filter_map(|i| match i.flow {
+                Flow::Call => i.target,
+                Flow::CallInd => i.computed,
+                _ => None,
+            })
+            .collect();
         let mut end = None;
         let mut locations: Vec<u64> = Vec::new();
         for &a in &left {
@@ -1221,21 +1323,141 @@ impl Analysis {
         // threads and skips a location an earlier walk visited
         for a in locations {
             if left.contains(&a) {
-                let (refs, visited) = Walk::new(self, img, sl, conv, &held).run(a, |_| true);
-                refs.into_iter().for_each(|r| self.add_const_ref(img, r));
+                let visited = self.walk_loose(img, sl, cx, &shared, &set, a, |_| true);
                 visited.iter().for_each(|x| {
                     left.remove(x);
                 });
             }
         }
         while let Some(&a) = left.first() {
-            let (refs, visited) = Walk::new(self, img, sl, conv, &held).run(a, |x| left.contains(&x));
-            refs.into_iter().for_each(|r| self.add_const_ref(img, r));
+            let visited = self.walk_loose(img, sl, cx, &shared, &set, a, |x| left.contains(&x));
             left.remove(&a);
             visited.iter().for_each(|x| {
                 left.remove(x);
             });
         }
+    }
+
+    /// A walk outside the functions, whose references are kept: the code at a computed target is
+    /// disassembled as the walk makes the reference, and the walk goes on into it. It stops there
+    /// and starts again with that code, since it cannot change the listing it reads.
+    #[allow(clippy::too_many_arguments)] // `constant_references`'s, with the walk's
+    fn walk_loose(
+        &mut self,
+        img: &Image,
+        sl: &Sleigh,
+        cx: &mut Listing,
+        shared: &Shared,
+        set: &FxSet<u64>,
+        start: u64,
+        inside: impl Fn(u64) -> bool,
+    ) -> FxSet<u64> {
+        let mut seen = Seen::default();
+        loop {
+            let mut walk = Walk::new(self, img, sl, shared);
+            walk.seen = Some(std::mem::take(&mut seen));
+            walk.follow(start, &inside);
+            let (refs, visited) = (walk.refs, walk.visited);
+            seen = walk.seen.unwrap_or_default();
+            let Some(t) = seen.stop.take() else {
+                self.take_references(img, cx, set, refs, &mut Vec::new());
+                return visited;
+            };
+            self.decode_targets(img, sl, cx, vec![t]);
+        }
+    }
+
+    /// The instructions Constant Propagation has not had.
+    pub(super) fn not_walked(&self) -> Vec<u64> {
+        self.insns.iter().filter(|(_, i)| !i.walked).map(|(&a, _)| a).collect()
+    }
+
+    /// Constant Propagation after the queue: on the instructions `log[from..]`, then on what it
+    /// disassembled, which joins `log`, until it brings no more. Functions are not made here.
+    #[allow(clippy::too_many_arguments)] // `operand_targets`'s, with the log
+    pub(super) fn walk_new(
+        &mut self,
+        img: &Image,
+        sl: &Sleigh,
+        p: &mut Parse,
+        owner: &mut [u8],
+        refs: &mut Refs,
+        log: &mut Vec<u64>,
+        mut from: usize,
+    ) {
+        let noreturn = self.noreturn.clone();
+        // `run` drops it at its end
+        self.body_owner = self.bodies.iter().flat_map(|(&f, b)| b.iter().map(move |&a| (a, f))).collect();
+        while from < log.len() {
+            let set = log[from..].iter().copied().collect();
+            from = log.len();
+            let mut cx = Listing { p, owner, refs, noreturn: &noreturn, log: Vec::new() };
+            self.constant_references(img, sl, &mut cx, &set);
+            log.append(&mut cx.log);
+        }
+        self.computed_calls.clear();
+        self.body_owner = HashMap::new();
+    }
+
+    /// Give each of `starts` that no walk has had the references its own operands make.
+    fn own_references(&mut self, img: &Image, sl: &Sleigh, threads: usize, starts: &[u64]) {
+        let starts: Vec<u64> = starts.iter().copied().filter(|a| !self.insns[a].walked).collect();
+        for chunk in starts.chunks(1 << 18) {
+            let this = &*self;
+            let own = parallel(threads, chunk, |part| {
+                let mut p = sl.new_parse();
+                part.iter().map(|&a| this.decode(img, sl, &mut p, a, &mut Default::default())).collect()
+            });
+            for (a, d) in chunk.iter().zip(own) {
+                if let (Some(i), Some(d)) = (self.insns.get_mut(a), d) {
+                    (i.refs, i.rw, i.code_imms) = (d.refs, d.rw, d.code_imms);
+                    (i.computed, i.load, i.walked) = (d.computed, 0, true);
+                }
+            }
+        }
+    }
+
+    /// Keep the references of a walk; `targets` gets the computed ones with no code yet, and
+    /// `computed_calls` those of the calls in `set`, which the Reference analyzer looks at next.
+    fn take_references(
+        &mut self,
+        img: &Image,
+        cx: &mut Listing,
+        set: &FxSet<u64>,
+        refs: Vec<ConstRef>,
+        targets: &mut Vec<u64>,
+    ) {
+        for r in refs.into_iter().filter(|r| !r.external && img.block_of(r.to).is_some()) {
+            self.add_const_ref(img, r);
+            cx.refs.dests.insert(r.to);
+            if !self.is_code(img, r.to) {
+                continue;
+            }
+            match r.kind {
+                RefKind::Read | RefKind::Write => {
+                    cx.refs.reads.insert(r.to);
+                }
+                RefKind::Data | RefKind::Param => {}
+                RefKind::ComputedCall | RefKind::ComputedJump => {
+                    if cx.owner[(r.to - self.code_lo) as usize] == 0 {
+                        targets.push(r.to);
+                    }
+                    // FunctionAnalyzer.fallthroughCall: not a call of the next instruction
+                    let next = self.insns.get(&r.from).map(|i| r.from + u64::from(i.len));
+                    if r.kind == RefKind::ComputedCall && set.contains(&r.from) && next != Some(r.to) {
+                        self.computed_calls.insert(r.to);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Disassemble at `targets`, the first first.
+    fn decode_targets(&mut self, img: &Image, sl: &Sleigh, cx: &mut Listing, mut targets: Vec<u64>) {
+        let before = cx.log.len();
+        targets.reverse();
+        self.descend(img, sl, cx.p, cx.owner, &mut targets, &mut cx.log);
+        self.own_references(img, sl, 1, &cx.log[before..]);
     }
 
     /// Give the instruction the reference, where the target is in the image.
@@ -1276,6 +1498,7 @@ impl Analysis {
 
 /// `work` on slices of `items`, one a thread; the results in the order of the items.
 fn parallel<T: Sync, R: Send>(threads: usize, items: &[T], work: impl Fn(&[T]) -> Vec<R> + Sync) -> Vec<R> {
+    let threads = threads.min(items.len()).max(1);
     // small slices, taken as threads get free: a function's walk can take a thousand times another's
     let parts: Vec<&[T]> = items.chunks((items.len() / (threads * 32)).max(1)).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -1299,8 +1522,9 @@ fn parallel<T: Sync, R: Send>(threads: usize, items: &[T], work: impl Fn(&[T]) -
 
 #[cfg(test)]
 mod tests {
-    use super::{ConstRef, RefKind, Walk};
-    use crate::analysis::{Analysis, Image, Section};
+    use super::{ConstRef, RefKind, Shared, Walk};
+    use crate::abi::FxSet;
+    use crate::analysis::{Analysis, Format, Image, Section};
     use crate::sleigh::Sleigh;
 
     /// A constant built over two instructions makes a READ where it is loaded through, a DATA
@@ -1334,10 +1558,16 @@ mod tests {
             ..Image::default()
         };
         let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
-        let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
-        let held = an.bodies[&0x401000].iter().copied().collect();
-        let conv = an.conventions.as_deref().unwrap();
-        let (refs, visited) = Walk::new(&an, &img, &sl, conv, &held).run(0x401000, |a| held.contains(&a));
+        let mut an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+        an.body_owner = an.bodies[&0x401000].iter().map(|&a| (a, 0x401000)).collect();
+        let held = an.bodies[&0x401000].iter().copied().collect::<FxSet<u64>>();
+        let shared = Shared {
+            conv: an.conventions.as_deref().unwrap(),
+            fixups: Default::default(),
+            purges: Default::default(),
+            noreturn: &an.noreturn,
+        };
+        let (refs, visited) = Walk::new(&an, &img, &sl, &shared).run(0x401000, |a| held.contains(&a));
         let made = |from, kind, load| ConstRef { from, to: 0x402000, kind, external: false, load };
         assert_eq!(
             refs,
@@ -1378,8 +1608,114 @@ mod tests {
         let rest = an.bodies.remove(&0x401001).unwrap();
         an.funcs.remove(&0x401001);
         an.bodies.get_mut(&0x401000).unwrap().extend(rest);
+        // as if no walk had been
+        an.insns.values_mut().for_each(|i| i.walked = false);
         an.propagate(&img, &sl);
         assert_eq!(an.insns[&0x40100b].refs, [0x402000]);
         assert_eq!(an.insns[&0x40100d].computed, Some(0x401000));
+    }
+
+    /// An image with this code at 0x401000 and this data at 0x402000.
+    fn image(text: Vec<u8>, rdata: Vec<u8>) -> Image {
+        let section = |name: &str, exec, addr, data| Section {
+            name: name.into(),
+            exec,
+            readonly: true,
+            zero_tail: 0,
+            addr,
+            data,
+        };
+        let sections = vec![section(".text", true, 0x401000, text), section(".rdata", false, 0x402000, rdata)];
+        Image { sections, ..Image::default() }
+    }
+
+    /// The function only a computed call reaches is made, as the task queue runs the walk.
+    #[test]
+    fn function_at_a_computed_call() {
+        let mut text = vec![
+            0xb8, 0x00, 0x10, 0x40, 0x00, // 401000 MOV EAX,0x401000
+            0x83, 0xc0, 0x20, // 401005 ADD EAX,0x20
+            0xff, 0xd0, // 401008 CALL EAX
+            0xc3, // 40100a RET
+        ];
+        text.resize(0x20, 0);
+        text.extend([0x31, 0xc0, 0xc3]); // 401020 XOR EAX,EAX; RET
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let an = Analysis::run(&image(text, vec![0; 8]), &sl, &[0x401000], false).unwrap();
+        assert_eq!(an.bodies.get(&0x401020), Some(&vec![0x401020, 0x401022]));
+    }
+
+    /// The code only a pointer in data reaches, decoded after the queue, has the references of a
+    /// walk: the DATA of a LEA.
+    #[test]
+    fn code_behind_a_pointer_is_walked() {
+        let mut text = vec![
+            0x48, 0x8b, 0x04, 0x25, 0x00, 0x20, 0x40, 0x00, // 401000 MOV RAX,qword ptr [0x402000]
+            0xc3, // 401008 RET
+        ];
+        text.resize(0x20, 0);
+        text.extend([
+            0xb8, 0x10, 0x20, 0x40, 0x00, // 401020 MOV EAX,0x402010
+            0x48, 0x8d, 0x48, 0x10, // 401025 LEA RCX,[RAX + 0x10]
+            0xc3, // 401029 RET
+        ]);
+        let mut data = 0x401020u64.to_le_bytes().to_vec();
+        data.resize(0x30, 0);
+        let img = Image { lang: &crate::lang::x86::X86_64, format: Format::Elf, ..image(text, data) };
+        let sl = Sleigh::load(&Sleigh::sla_path("x86-64")).unwrap();
+        let mut an = Analysis::run(&img, &sl, &[0x401000], false).unwrap();
+        an.disassemble(&img, &sl, &[], true);
+        assert_eq!(an.insns[&0x401025].refs, [0x402020]);
+    }
+
+    /// A call of a function that has its call fixup by then (`__chkstk` in the exports) keeps ECX;
+    /// without the loader's name, as where Function ID names it later, ECX is lost.
+    #[test]
+    fn early_call_fixup_keeps_a_constant() {
+        let mut text = vec![
+            0xb9, 0x00, 0x20, 0x40, 0x00, // 401000 MOV ECX,0x402000
+            0xb8, 0x04, 0x00, 0x00, 0x00, // 401005 MOV EAX,4
+            0xe8, 0x11, 0x00, 0x00, 0x00, // 40100a CALL 0x401020
+            0x8b, 0x11, // 40100f MOV EDX,dword ptr [ECX]
+            0xc3, // 401011 RET
+        ];
+        text.resize(0x20, 0);
+        text.push(0xc3);
+        let mut img = image(text, vec![0x44; 8]);
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let mut refs = |exports: Vec<(u64, String)>| {
+            img.exports = exports;
+            let mut an = Analysis::run(&img, &sl, &[0x401000], false).unwrap();
+            an.propagate(&img, &sl);
+            an.insns[&0x40100f].refs.clone()
+        };
+        assert_eq!(refs(vec![(0x401020, "__chkstk".into())]), [0x402000]);
+        assert_eq!(refs(Vec::new()), []);
+    }
+
+    /// A walk outside the functions goes on into the code its computed jump brings, but not where it
+    /// asked for the instruction there before (SymbolicPropogator's cache keeps the miss): here as
+    /// it stored the target. The LEA there has its reference only from a walk that brings EDX.
+    #[test]
+    fn walk_enters_code_it_disassembles() {
+        for (store, want) in [([0x90, 0x90], vec![0x402010]), ([0x89, 0x06], vec![])] {
+            let mut text = vec![0xc3]; // 401000 RET
+            text.resize(0x10, 0);
+            text.extend([
+                0xba, 0x00, 0x20, 0x40, 0x00, // 401010 MOV EDX,0x402000
+                0xb8, 0x00, 0x10, 0x40, 0x00, // 401015 MOV EAX,0x401000
+                0x83, 0xc0, 0x30, // 40101a ADD EAX,0x30
+            ]);
+            text.extend(store); // 40101d NOP; NOP or MOV dword ptr [ESI],EAX
+            text.extend([0xff, 0xe0]); // 40101f JMP EAX
+            text.resize(0x30, 0);
+            text.extend([0x8d, 0x4a, 0x10, 0xc3]); // 401030 LEA ECX,[EDX + 0x10]; RET
+            let img = image(text, vec![0; 0x20]);
+            let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+            let mut an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+            an.disassemble(&img, &sl, &[0x401010], false);
+            an.propagate(&img, &sl);
+            assert_eq!(an.insns[&0x401030].refs, want);
+        }
     }
 }

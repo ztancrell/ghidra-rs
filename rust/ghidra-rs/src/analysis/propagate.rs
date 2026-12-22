@@ -1,14 +1,24 @@
 //! Constant Propagation (ConstantPropagationAnalyzer): the fold's walks of whole functions.
 
-use super::{Analysis, Flow, Fold, Image, Ins};
+use super::{Analysis, Flow, Fold, Image, Ins, Refs};
 use crate::sleigh::Sleigh;
 use std::collections::HashSet;
+
+/// The threads to walk on: `GHIDRA_RS_THREADS`, else one a core.
+pub(super) fn threads() -> usize {
+    std::env::var("GHIDRA_RS_THREADS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+        .max(1)
+}
 
 impl Analysis {
     // lean: the walk below stays for ARM, MIPS, PowerPC and RISC-V, whose Java analyzers override
     // hooks that are not ported. Upgrade: an `Evaluator` for each, then this walk goes
-    /// Constant Propagation: `constant_references` (constprop.rs) where the analyzer of the
-    /// processor is ported, else this older stand-in.
+    /// Constant Propagation where the analyzer of the processor is ported (constprop.rs): it runs in
+    /// the queue of `run`, so only the instructions no walk had are left, those of a store's edits.
+    /// Else this older stand-in, over the whole program.
     ///
     /// Ghidra's ConstantPropagationAnalyzer: `SymbolicPropogator.flowConstants` from every
     /// function entry over its body, with the registers of the entry as symbols. Each path
@@ -21,14 +31,14 @@ impl Analysis {
     /// instructions of a body are then the ones these walks find (all of them, where several
     /// walks or functions visit an instruction), in place of the local fold's.
     pub fn propagate(&mut self, img: &Image, sl: &Sleigh) {
-        let n = std::env::var("GHIDRA_RS_THREADS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
-            .max(1);
-        if let Some(conv) = self.conventions.clone() {
-            return self.constant_references(img, sl, &conv, n);
+        if self.conventions.is_some() {
+            let funcs = self.funcs.clone();
+            let (mut owner, mut log) = (self.listing(img), self.not_walked());
+            self.walk_new(img, sl, &mut sl.new_parse(), &mut owner, &mut Refs::default(), &mut log, 0);
+            self.funcs = funcs;
+            return;
         }
+        let n = threads();
         let funcs: Vec<u64> = self.funcs.iter().copied().filter(|f| self.bodies.contains_key(f)).collect();
         // merged in function order, so the result does not depend on the thread count. The
         // walks run a chunk of functions at a time and each chunk is merged before the next, so
