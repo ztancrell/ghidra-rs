@@ -162,7 +162,15 @@ of `lang/` keep `u64` addresses, and the loader loads what lies above 4 GiB.
 - **Command line**: the console, the MCP server and `--seeds` take addresses of 64 bits. `edit` and
   `export` take a 32-bit PE only and keep 32.
 - **Facts**: the accesses of an instruction and the last address of the space are 64-bit for a 64-bit
-  program, and a GOT entry has the value the relocations wrote, an EXTERNAL entry above 4 GiB too.
+  program, and a GOT entry has the value the relocations wrote, an EXTERNAL entry above 4 GiB too. A
+  pointer an instruction refers to has the size of the program's pointers (Superseded: 4 bytes).
+- **The top bit** (a kernel: x86-64 at 0xffffffff81000000, AArch64 at 0xffff800080000000): the tables of
+  a switch and the slot of a PLT entry are sums that wrap at 64 bits, and x86-64's disp32 is
+  sign-extended; an address in no block is refused as before.
+- **Init arrays** go on past a pointer that is no code, one to the EXTERNAL block among them
+  (`Image::read_word`); they end at a slot in no block.
+- **A block left out** (`Image::elf_notes`) is named by `analyze`, the console's `load file`, `elf-xml` and
+  the MCP server's `open`.
 
 **Measured** on files of clang and lld 23.1.7 linked twice, with `--image-base=0x200000000` and with
 0x400000, against Java 12.3. The import (blocks, symbols, rows of bytes), Java's count and the ones in
@@ -176,11 +184,15 @@ both:
 | x86-64 `cpp3` of `tools/dwarf` | 29 / 29 | 420 / 420 | 4,243 / 4,243 | 305 / 303 / 303 | yes |
 | AArch64, hand-made | 15 / 14 | 24 / 24 | 85 / 76 | 11 / 11 / 11 | yes |
 | MIPS n64, hand-made | 16 / 16 | 25 / 25 | 88 / 88 | 8 / 8 / 8 | yes |
+| x86-64, hand-made, `-mcmodel=kernel`, at 0xffffffff81000000 | 15 / 14 | 24 / 24 | 78 / 69 | 11 / 11 / 11 | yes |
+| AArch64, hand-made, at 0xffff800080000000 | 15 / 14 | 26 / 26 | 98 / 89 | 13 / 13 / 13 | yes |
 
 Every difference is there at 0x400000 too, with the same counts: the `.bss` of a COPY relocation (Java
 makes it an initialized block); 6 `$d` and `$x` labels ghidra-rs keeps on AArch64; the entries of
 lld's `.plt` on x86-64 (3 and 2 functions); the switch of the MIPS file, whose cases are not
-followed.
+followed. The kernel files: Java has 193 instructions of the x86-64 one and ghidra-rs 194, with the
+cases of its two `JMP [reg*8 + table]`; of the AArch64 one 344 and 254, at 0x400000 too: `aarch64_switch_table`
+takes `ldrb; adr; add; br` only, and this switch has the `adr` before the `ldrb`.
 
 - **EXTERNAL near 4 GiB**: the hand-made x86-64 file with its last block about 50 KiB below 4 GiB has the block
   at 0xffff4000, as Java has it. Superseded: at 0x1000.
@@ -207,9 +219,12 @@ followed.
   its reference list there either.
 - The EXTERNAL block is no section, so a pointer to it is out of reach above 4 GiB. The facts read the
   GOT past the rule for that reason (12 records of `t1`, 27 of `cpp3`); the `data` records equal to Java's are then
-  30 of `t1` at both bases and 418 of `cpp3`, 419 at 0x400000 (the one was not traced).
+  30 of `t1` and 419 of `cpp3` at both bases (Superseded: 418 of `cpp3`, before a pointer was read whole).
 
-The counts are of this branch, without the constant propagation of `w2-constprop`, which makes more data
-references.
+With the constant propagation of `constprop.md` merged in, a build whose `in_reach` is always true
+writes the same `--references` and `--purges` for these files, the two kernel ones among them: the rule
+drops none of them. `--references` has no direct flows, so the `CALL` and the `Jcc` are not in that
+count, and it has no reference of the MIPS file. The 5 data references of the file made to have them
+are missing in that build too.
 
-Not measured: a PowerPC 64 or RISC-V file above 4 GiB, a kernel image.
+Not measured: a PowerPC 64 or RISC-V file above 4 GiB, a real kernel.

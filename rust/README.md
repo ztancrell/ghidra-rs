@@ -6823,13 +6823,14 @@ Analysis on x86-64 (`Analysis::run` with `Image::elf64`):
   x86-64-gcc.cspec's default prototype (RAX, RDX) and moves RSP by its `stackshift` (8), as
   SymbolicPropogator.getDefaultStackDepthChange does for a model with a known extrapop;
   constants are 64-bit; offsets from a register's start value stay 32-bit (modulo 2^32); a
-  value past 32 bits, a sign-extended disp32 like 0xffffffff80401000 among them, is in no
-  block, so it makes no reference, slot, code constant or table (Java makes none outside
-  memory); a direct flow past 32 bits that leaves the image makes no target and is counted in a warning (`Image::in_reach`. Superseded, 2026-12-14: "a direct flow past 32 bits makes no target") (8-byte
+  value past 32 bits that is in no block makes no reference, slot, code constant or table
+  (Java makes none outside memory); a sign-extended disp32 like 0xffffffff80401000 is an address
+  of an image in the top 2 GiB, a kernel (Superseded, 2026-12-22: such a value is in no block); a direct flow past 32 bits that leaves the image makes no target and is counted in a warning (`Image::in_reach`. Superseded, 2026-12-14: "a direct flow past 32 bits makes no target") (8-byte
   right shifts are not folded). Superseded: "values stay 32-bit (an 8-byte constant is cut to
   its low half)", the code before this fix;
-- switch tables `JMP qword ptr [reg*8 + table]` (with REX prefixes; a negative disp32 is no
-  table); Create Address Tables, the pointer check of the Reference analyzer
+- switch tables `JMP qword ptr [reg*8 + table]` (with REX prefixes; the disp32 is
+  sign-extended, and a negative one is a table where the image has it. Superseded, 2026-12-22:
+  it is no table); Create Address Tables, the pointer check of the Reference analyzer
   (OperandReferenceAnalyzer.checkForPointer), the jumps and calls through a slot read
   8-byte pointers (getDefaultPointerSize; AddressTable.java:1074-1100), the tables start
   4-aligned and checkTable tests `top + 4 * i` as Java does (AddressTableAnalyzer.java:401-407).

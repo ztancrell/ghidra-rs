@@ -322,3 +322,69 @@ fn hostile_sizes_and_addresses() {
     let err = Analysis::run(&Image::from_elf(&far).unwrap(), &sl, &[], false).err().unwrap();
     assert!(err.starts_with("the executable sections span more than 4 GiB"), "{err}");
 }
+
+/// An init array above 4 GiB whose first pointer is an external function: the array goes on.
+#[test]
+fn init_array_with_an_external_function() {
+    let base = 0x2_0000_0000;
+    let relas = [(base + 0x11d0, elf::R_X86_64_64, 1, 0), (base + 0x11d8, elf::R_X86_64_RELATIVE, 0, base + 0x148)];
+    let tags = words(&[elf::DT_INIT_ARRAY.into(), base + 0x11d0, elf::DT_INIT_ARRAYSZ.into(), 16]);
+    let img = Image::from_elf(&patched(with_rela(executable(base), base + 0x3000, &relas), 0x160, &tags)).unwrap();
+    assert_eq!(word_at(&img, base + 0x11d0), base + 0x4000);
+    assert!(img.elf_funcs.contains(&(base + 0x148, "_INIT_1".to_string())), "{:x?}", img.elf_funcs);
+    assert!(img.elf_funcs.iter().all(|f| f.1 != "_INIT_0"));
+}
+
+/// A block the loader leaves out is named by the console's `load file`, `elf-xml` and the MCP
+/// server's `open`, as by `analyze`.
+#[test]
+fn a_block_left_out_is_named() {
+    let tmp = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let (path, xml) = (tmp.join("left-out.elf"), tmp.join("left-out.xml"));
+    std::fs::write(&path, patched(executable(0), BSS + 16, &words(&[u64::MAX]))).unwrap();
+    let note = "ELF loader: section .bss is not loaded: ";
+    let mut out = Vec::new();
+    let mut console = ghidra_rs::console::Console::default();
+    console.command(&format!("load file {}", path.display()), &mut out).unwrap();
+    assert!(String::from_utf8(out).unwrap().contains(note));
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_ghidra-rs")).arg("elf-xml").args([&path, &xml]).output();
+    // it writes no x86-64 file, but names the block first
+    assert!(String::from_utf8(run.unwrap().stderr).unwrap().contains(note));
+    let call = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"open\",\"arguments\":{{\"path\":\"{}\"}}}}}}\n",
+        path.display()
+    );
+    let mut out = Vec::new();
+    ghidra_rs::mcp::serve(call.as_bytes(), &mut out).unwrap();
+    let reply = String::from_utf8(out).unwrap();
+    assert!(reply.contains(note) && reply.contains("ELF64, Intel/AMD 64-bit x86, "), "{reply}");
+}
+
+/// `--facts`: a data word an instruction reads that holds an address above 4 GiB is a pointer of
+/// 8 bytes, and none where a reference points into its upper half.
+#[test]
+fn facts_of_a_pointer_above_4_gib() {
+    let base = 0x2_0000_0000;
+    let tmp = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let data = |name: &str, code: &[u8]| {
+        let file = patched(patched(executable(base), 0x1d8, &words(&[base + 0x120])), 0x140, code);
+        let (path, facts) = (tmp.join(format!("{name}.elf")), tmp.join(format!("{name}.facts")));
+        std::fs::write(&path, file).unwrap();
+        let run = std::process::Command::new(env!("CARGO_BIN_EXE_ghidra-rs"))
+            .arg("analyze")
+            .arg(&path)
+            .arg("--facts")
+            .arg(&facts)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+        let facts = std::fs::read_to_string(&facts).unwrap();
+        facts.lines().find(|l| l.starts_with(&format!("data\t{:x}\t", base + 0x11d8))).unwrap_or_default().to_string()
+    };
+    // MOV RAX,[RIP + .data]; RET
+    let one = data("pointer", &[0x48, 0x8b, 0x05, 0x91, 0x10, 0, 0, 0xc3]);
+    assert!(one.contains("PTR_"), "{one}");
+    // and MOV EAX,[RIP + .data + 4] after it
+    let two = data("half", &[0x48, 0x8b, 0x05, 0x91, 0x10, 0, 0, 0x8b, 0x05, 0x8f, 0x10, 0, 0, 0xc3]);
+    assert!(!two.contains("PTR_"), "{two}");
+}

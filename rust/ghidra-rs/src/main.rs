@@ -62,6 +62,7 @@ fn run() -> Result<(), String> {
     if args.len() == 3 && args[0] == "elf-xml" {
         let data = std::fs::read(&args[1]).map_err(|e| format!("{}: {e}", args[1]))?;
         let image = ghidra_rs::analysis::Image::from_elf(&data).map_err(|e| format!("{}: {e}", args[1]))?;
+        image.elf_notes.iter().for_each(|n| eprintln!("warning: ELF loader: {n}"));
         let arch = ghidra_rs::console::binaryimage_arch(image.lang)
             .ok_or(format!("{}: the console reads no <binaryimage> of {}", args[1], image.lang.id))?;
         return std::fs::write(&args[2], image_xml(&image, arch)).map_err(|e| format!("{}: {e}", args[2]));

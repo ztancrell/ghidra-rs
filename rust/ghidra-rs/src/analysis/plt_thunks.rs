@@ -18,8 +18,8 @@ impl Analysis {
                 return None;
             }
             let imm = i64::from((adrp >> 5 & 0x7_ffff) << 2 | adrp >> 29 & 3);
-            let page = ((a as i64) & !0xfff) + ((imm << 43 >> 43) << 12);
-            u64::try_from(page + i64::from(ldr >> 10 & 0xfff) * 8).ok().filter(|&s| img.in_reach(s))
+            let page = (a & !0xfff).wrapping_add(((imm << 43 >> 43) << 12) as u64);
+            Some(page.wrapping_add(u64::from(ldr >> 10 & 0xfff) * 8)).filter(|&s| img.in_reach(s))
         })
     }
 
@@ -116,12 +116,25 @@ mod tests {
         let data: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         assert!(plt[0].hit(&data, 4) && !plt[0].hit(&data, 0) && sets[8].hit(&data, 0));
         let text = Section { name: ".plt".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x10_39b0, data };
-        let img = Image {
+        let mut img = Image {
             sections: vec![text],
             lang: &crate::lang::aarch64::AARCH64,
             format: crate::analysis::Format::Elf,
             ..Image::default()
         };
         assert_eq!(Analysis::plt_slot(&img, 0x10_39b0), Some(0x13_fb50));
+        // the same in a kernel, whose addresses have the top bit set
+        let base = 0xffff_8000_8000_0000;
+        img.sections[0].addr += base;
+        let got = Section {
+            name: ".got".into(),
+            exec: false,
+            readonly: true,
+            zero_tail: 0,
+            addr: base + 0x13_fb50,
+            data: vec![0; 8],
+        };
+        img.sections.push(got);
+        assert_eq!(Analysis::plt_slot(&img, base + 0x10_39b0), Some(base + 0x13_fb50));
     }
 }

@@ -404,6 +404,9 @@ impl Console {
                     self.store = Some(crate::store::Store::new(crate::store::Basis::new(&data, &[], false)));
                 }
                 let (sleigh, cspec, desc) = language(&image)?;
+                for n in &image.elf_notes {
+                    writeln!(out, "ELF loader: {n}").map_err(io)?;
+                }
                 self.arch = Some(Arch::new(sleigh, image, &cspec).map_err(|e| e.to_string())?);
                 writeln!(out, "{path} successfully loaded: {desc}").map_err(io)?;
             }

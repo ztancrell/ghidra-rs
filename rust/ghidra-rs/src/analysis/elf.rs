@@ -825,7 +825,8 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
     ] {
         let (Some(at), Some(size)) = (dyn_val(at), dyn_val(size)) else { continue };
         for i in 0..size / word {
-            match img.read_ptr(moved(at.wrapping_add(word * i))) {
+            // as it is: a pointer to the EXTERNAL block does not end the array (`exec_at` below)
+            match img.read_word(moved(at.wrapping_add(word * i))) {
                 Some(0) => {}
                 // relocated above where the array has RELATIVE relocations
                 Some(f) => entries.push((machine.creating_function(&mut img, f), format!("{base}{i}"))),

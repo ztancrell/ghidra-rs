@@ -213,10 +213,11 @@ fn open(path: &str, store: Option<&str>) -> Result<(Program, String), String> {
     };
     let desc = loaded.trim().rsplit(": ").next().unwrap_or("").to_string();
     let summary = format!(
-        "{format}, {desc}, {} functions, {} imports, {} FID names; {kept}",
+        "{format}, {desc}, {} functions, {} imports, {} FID names; {kept}{}",
         an.funcs.len(),
         img.imports.len(),
-        fid.len()
+        fid.len(),
+        img.elf_notes.iter().map(|n| format!("; ELF loader: {n}")).collect::<String>()
     );
     for line in prelude.lines() {
         console.command(line, &mut std::io::sink())?;

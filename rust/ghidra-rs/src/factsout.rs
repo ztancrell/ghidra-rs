@@ -907,7 +907,7 @@ impl Exporter<'_> {
                     continue;
                 }
             }
-            let Some(v) = img.read_u32(t).map(u64::from).filter(|&v| v >= 4096 && img.block_of(v).is_some()) else {
+            let Some(v) = img.read_ptr(t).filter(|&v| v >= 4096 && img.block_of(v).is_some()) else {
                 continue;
             };
             // the code unit at the value starts there; an instruction something falls into
@@ -925,7 +925,7 @@ impl Exporter<'_> {
                 Some(_) => self.range_at(v).is_none_or(|(_, _, entry)| entry == v),
                 None => holding(&defs, v).is_none_or(|s| s == v),
             };
-            if lands && !within(&refs, 4) && free(&defs, 4) {
+            if lands && !within(&refs, self.ptr) && free(&defs, self.ptr) {
                 defs.insert(t, Def::Ptr(v));
                 targets.entry(v).or_default().refs += 1;
                 refs.insert(v);
@@ -1250,7 +1250,7 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u64, Applied>, prot
                 (Flow::JumpInd, _, Some(s)) if img.imports.contains_key(&s) => func.import = Some(s),
                 // through a pointer that holds a function's entry (SecuROM's slots)
                 (Flow::JumpInd, _, Some(s)) => {
-                    func.thunked = img.read_u32(s).map(u64::from).filter(|t| *t != f && an.funcs.contains(t))
+                    func.thunked = img.read_ptr(s).filter(|t| *t != f && an.funcs.contains(t))
                 }
                 _ => {}
             }
