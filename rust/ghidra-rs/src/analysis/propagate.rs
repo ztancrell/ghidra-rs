@@ -187,3 +187,50 @@ impl Analysis {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::analysis::{Analysis, Image, Section};
+    use crate::sleigh::Sleigh;
+
+    /// The Stack analyzer's walk does not read a function pointer from writable memory far away, so
+    /// it loses ESP at the call; it reads one from read-only memory, and Constant Propagation's
+    /// walk both.
+    #[test]
+    fn stack_walk_distrusts_far_writable_memory() {
+        let mut code = vec![
+            0x6a, 0x01, // 401000 PUSH 1
+            0xa1, 0x00, 0x30, 0x40, 0x00, // 401002 MOV EAX,[0x403000]
+            0xff, 0xd0, // 401007 CALL EAX
+            0x90, // 401009 NOP
+            0xc3, // 40100a RET
+        ];
+        code.resize(0x20, 0);
+        code.extend([0xc2, 0x04, 0x00]); // 401020 RET 0x4
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        for (readonly, stack_and, want) in [(false, true, None), (true, true, Some(0)), (false, false, Some(0))] {
+            let section = |name: &str, exec, readonly, addr, data| Section {
+                name: name.into(),
+                exec,
+                readonly,
+                zero_tail: 0,
+                addr,
+                data,
+            };
+            let data = 0x401020u32.to_le_bytes().to_vec();
+            let sections = vec![
+                section(".text", true, true, 0x401000, code.clone()),
+                section(".data", false, readonly, 0x403000, data),
+            ];
+            let img = Image { sections, ..Image::default() };
+            let an = Analysis::run(&img, &sl, &[0x401000, 0x401020], true).unwrap();
+            let mut esp = None;
+            an.flow_walk(&img, &sl, &mut sl.new_parse(), 0x401000, stack_and, &mut |a, fold| {
+                if a == 0x401009 {
+                    esp = fold.stack_offset(an.reg_space, an.sp, 4, an.sp);
+                }
+            });
+            assert_eq!(esp, want, "read-only {readonly}, the stack's walk {stack_and}");
+        }
+    }
+}

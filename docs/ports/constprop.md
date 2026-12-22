@@ -180,7 +180,7 @@ References on mercs2 with Java's function list (both `ls` do not change):
 
 | record | equal on master, wrong now | wrong on master, equal now |
 |---|---|---|
-| `func` | 132 (118) | 159 (138) |
+| `func` | 17 (3) | 163 (142) |
 | `body` | 5 (0) | 148 (8) |
 | `data` | 293 (289) | 1,708 (989) |
 | `label` | 288 (264) | 1,258 (938) |
@@ -209,14 +209,12 @@ What got worse on mercs2:
 - 32 more functions only ghidra-rs has, 16 of them in 0x25xxxxx. Not traced.
 - The no-return marks of 0x2ab0000 and 0x2ab0028, which Java has. 0x1b950a0 is marked before the
   thunk step (600) makes it a thunk of 0x2ab0000. Java's order was not traced.
-- `func`, 114 of the 118: other locals, mostly more of them. Traced for 0x784260: it calls
-  0x77c370 through a register, and the purge of 0x77c370 is now known (8, as in Java; unknown before),
-  so the older walk that finds
-  the stack slots keeps ESP past the call. Java has no locals after it. By its source, the
-  stack analyzer's evaluator does not read a pointer more than 4,096 bytes away
-  (`ContextEvaluatorAdapter.allowAccess` is false, `VarnodeContext` line 555), so it would not know
-  the callee; that was read, not traced. Three others (0x646940, 0x82d7f0, 0x82d870) lose
-  their purge, cause unknown, and 0x7fabd0 has a local of 4 bytes in place of 1.
+- `func`: 0x646940, 0x82d7f0 and 0x82d870 lose their purge. Superseded: 115 more functions had other
+  locals (0x784260), as the walk that finds the stack slots kept ESP past a call through a pointer in
+  writable memory. Java's Stack analyzer takes no value from there: run alone on 0x784260, with the
+  callee's purge set to 8 and with or without its COMPUTED_CALL reference, it makes Java's three locals
+  only. `decode_ops` has the rule now (`trusted`; VarnodeContext.java:543-558): 119 `func` records
+  became equal and none was lost.
 - `label`, `data` and `override`: 1,300 instructions in the lost pieces, most in the SecuROM sections
   (0x1b4602e, 0x1b19da3 to 0x1b19e3d). The labels are gone with the code; the 23 overrides are
   `JMP`s to a function in it. Of the 23 references that brought the pieces, 18 are still made

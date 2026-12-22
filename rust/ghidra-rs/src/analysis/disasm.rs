@@ -82,7 +82,8 @@ pub struct Fold {
     /// even outside every memory block)
     pub data: Vec<(u64, u32, bool, bool)>,
     /// `AND ESP,mask` keeps a stack address (the mask applies to its offset), as Ghidra's
-    /// stack analysis has it; off for the walks of `propagate`
+    /// stack analysis has it, and no value comes from writable memory far from the instruction; off for
+    /// the walks of `propagate`
     pub(super) stack_and: bool,
     /// the walk came here through a case of a jump table (`flow_walk`)
     pub via_table: bool,
@@ -186,6 +187,14 @@ impl Analysis {
         fold.stack_regs.clear();
         fold.mem_size = 0;
         fold.data.clear();
+        // "If the memory is Writeable, then maybe don't trust it" (VarnodeContext.getValue,
+        // VarnodeContext.java:543-558): the Stack analyzer's evaluator allows no access
+        // (ContextEvaluatorAdapter), so its walk has no value from writable memory before this
+        // instruction or more than 4096 bytes past it. Constant Propagation's allows them.
+        // lean: a read-only block counts as such; Java's isReadOnly also looks for a WRITE reference
+        // to the address. Upgrade: a set of the written addresses in the fold
+        let stack_and = fold.stack_and;
+        let trusted = |x: u64| !stack_and || (a..=a + 4096).contains(&x) || img.block_of(x).is_some_and(|s| s.readonly);
         let val = |v: &crate::sleigh::Varnode, fold: &Fold| -> Option<(Val, Mark)> {
             // an address past 32 bits is in no block: memory there is unknown
             let mem = |x: u64| match fold.mem.iter().find(|m| m.0 == Val::C(x)) {
@@ -193,7 +202,7 @@ impl Analysis {
                 // "Don't trust zero values loaded out of memory, even if it is read-only memory"
                 // (VarnodeContext.getValue, VarnodeContext.java:581-584): a zero read from the
                 // image is no value
-                None => img.loaded_value(x).map(|v| (Val::C(v), COMPUTED)),
+                None => img.loaded_value(x).filter(|_| trusted(x)).map(|v| (Val::C(v), COMPUTED)),
             };
             match v.space {
                 0 => Some((Val::C(mask(v.offset, v.size)), Mark::default())),
