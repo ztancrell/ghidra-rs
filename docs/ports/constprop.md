@@ -20,9 +20,14 @@ claims. A processor without one keeps the older walk of `analysis/propagate.rs`.
 
 ## Not ported
 
-- The run inside the task queue at priority 596. The walks run once, on the finished program, so
-  the functions behind their computed calls are not made, and what Java finds while a program is
-  still half disassembled is not found.
+- The run inside the task queue at priority 596. The walks run once, after the queue and before the
+  targets of code constants, pointers and address tables are decoded (`Analysis::disassemble`), so:
+  - the functions behind their computed calls are not made, and what Java finds while a program is
+    still half disassembled is not found;
+  - code those targets bring is not walked: it has only the references its single instructions make.
+- Call fixups. `Walk::run` has the code for them, but `Analysis::fixups` is filled only around the
+  export of the facts, after the walks, so a call to a function with a fixup has the effects of a
+  plain call. The older walk did not run them there either.
 - The evaluators of the other processors (ARM, MIPS, PowerPC, RISC-V and the rest).
 - Signatures of callees (parameters on the stack), operand indexes, the creation of data at a
   reference, a target outside memory that something refers to already (`hasReferencesTo`).

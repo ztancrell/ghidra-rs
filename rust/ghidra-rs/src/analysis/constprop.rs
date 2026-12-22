@@ -1163,7 +1163,8 @@ impl Analysis {
     /// first instruction of each range (findLocationsRemoveFunctionBodies), then from whatever
     /// instruction is left (analyzeSet). The references the walks make are added to the ones the
     /// operands of each instruction make by themselves, in place of the local fold's.
-    // lean: it runs once, on the finished program, where Java's analyzer runs in the queue on
+    // lean: it runs once, after the queue and before `disassemble` decodes the targets of constants,
+    // pointers and tables (that code is not walked), and with no call fixups installed, where Java's analyzer runs in the queue on
     // each batch of instructions, so the functions and the code its computed calls would bring
     // are not made. Upgrade: a task of the queue at REFERENCE_ANALYSIS - 4 in place of
     // `Task::SlotJumps`

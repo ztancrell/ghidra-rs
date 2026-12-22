@@ -809,7 +809,7 @@ ghidra-rs instead of a Ghidra project:
   Superseded on x86, x86-64 and AArch64 (2026-12-22, branch `w2-constprop`): `propagate` runs
   `constant_references` of `analysis/constprop.rs` there, a port of `SymbolicPropogator`,
   `VarnodeContext` and the evaluator with its bounds, which also walks the code outside every
-  function, follows conditions and call fixups and makes the references of parameters, returned
+  function, follows conditions (call fixups do not run yet) and makes the references of parameters, returned
   values and `LEA`. The walk above still serves ARM, MIPS, PowerPC and RISC-V, and the stack
   slots and access sizes of the facts on every processor. See [`docs/ports/constprop.md`](../docs/ports/constprop.md).
 - `analyze --references <txt>` writes one `<from> <to> <RW|DATA|CALL|JUMP>` line for each reference
