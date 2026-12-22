@@ -33,6 +33,23 @@ impl Analysis {
         self.noreturn = known;
     }
 
+    /// X86 Function Callee Purge on the functions a store made or changed; the ones with another purge
+    /// now.
+    pub(crate) fn purges_after_edit(&mut self, img: &Image, set: &BTreeSet<u64>) -> Vec<u64> {
+        // canAnalyze: 32-bit only
+        if !img.lang.callee_purge {
+            return Vec::new();
+        }
+        let before: Vec<Option<u32>> = set.iter().map(|f| self.callee_purges.get(f).copied()).collect();
+        self.callee_purge(img, set, &self.noreturn.clone());
+        for &f in set.iter().filter(|f| self.bodies.contains_key(f)) {
+            if let Some(&n) = self.callee_purges.get(&self.thunked_end(f)) {
+                self.callee_purges.insert(f, n); // a thunk's is its thunked function's, as after `run`
+            }
+        }
+        set.iter().zip(before).filter(|(f, was)| self.callee_purges.get(f) != was.as_ref()).map(|(&f, _)| f).collect()
+    }
+
     /// findPurgeInstruction: the first RET or RETF of `body` by address, among its first 2048
     /// instructions, with its operand; else the last CALL_RETURN flow (CALL_TERMINATOR or
     /// COMPUTED_CALL_TERMINATOR), without a value.

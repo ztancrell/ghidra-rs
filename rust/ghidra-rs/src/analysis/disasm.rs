@@ -585,6 +585,7 @@ impl Analysis {
             nop: ops.is_empty(),
             inner,
             load: loaded,
+            own_refs: false,
             walked: false,
         })
     }

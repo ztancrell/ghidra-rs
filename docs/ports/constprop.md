@@ -39,12 +39,20 @@ Java's analyzer is an INSTRUCTION_ANALYZER at `REFERENCE_ANALYSIS.before()` x4 =
 - **What it adds back to the queue.** The decoded code: new instructions, so the no-return analyzer
   (302), this one (596) and the Reference analyzer (600) run on it. The computed calls: at 600
   `Task::ComputedCalls` makes the functions behind them (`OperandReferenceAnalyzer` schedules
-  "Subroutine References" there), and new functions start the function analyzers.
+  "Subroutine References" there), and new functions start the function analyzers. It reads the
+  references its instructions have at that moment (`Analysis::call_refs`, every target of a call), so
+  a call of an earlier batch that a later walk resolved counts, and one that Repair Flow Damage
+  cleared does not.
 - **What the walks know.** The purges (500) and the non-returning functions (302) found so far, and
   the call fixups the Call-Fixup Installer (301) has set by then: `factsout::early_fixups`, from
   names of the loader and of thunks. A name from Function ID (799) comes too late.
-- **What it feeds.** An indirect call has no computed destination for the no-return analyzer until a
-  walk had it (`Ins::walked`); before, the local fold's was used at 302.
+- **What it feeds.** An indirect call or jump has no computed destination for the other analyzers (the
+  no-return analyzer, Repair Flow Damage, Function Start Search) until a walk had it:
+  `Analysis::computed_target`, by `Ins::walked`. Code a walk brings has the references of its own
+  operands (`Ins::own_refs`), but was not walked. Superseded: one flag for both.
+- **After a store.** `Store::apply` computes the purge of the functions it made or changed, and clears
+  `walked` on what it edited and on the instructions that flow to a function it made, removed or marked
+  (`walk_again`). The next pass walks them; references already made stay, as in Java.
 
 `Task::SlotJumps` keeps only the thunk step, now at 600 (Java's Reference analyzer); the
 decode of the slots' targets is the walk's. On the other processors it stays whole, at 596.
@@ -148,8 +156,8 @@ ghidra-rs's own discovery (no function list), entries of functions and starts of
 
 | sample | Java | both, before | both, after | only Java, before | after | only ghidra-rs, before | after |
 |---|---|---|---|---|---|---|---|
-| mercs2, functions | 30,411 | 30,107 | 30,243 | 304 | 168 | 397 | 429 |
-| mercs2, instructions | 2,408,959 | 2,382,231 | 2,397,024 | 26,728 | 11,935 | 111,647 | 111,935 |
+| mercs2, functions | 30,411 | 30,107 | 30,242 | 304 | 169 | 397 | 429 |
+| mercs2, instructions | 2,408,959 | 2,382,231 | 2,397,022 | 26,728 | 11,937 | 111,647 | 111,963 |
 | `ls` x86-64, functions | 176 | 169 | 173 | 7 | 3 | 6 | 6 |
 | `ls` x86-64, instructions | 23,282 | 22,834 | 22,834 | 448 | 448 | 18 | 18 |
 | `ls` AArch64, functions | 439 | 438 | 439 | 1 | 0 | 0 | 0 |
@@ -172,14 +180,14 @@ References on mercs2 with Java's function list (both `ls` do not change):
 
 | record | equal on master, wrong now | wrong on master, equal now |
 |---|---|---|
-| `func` | 132 (118) | 161 (138) |
-| `body` | 5 (0) | 149 (5) |
-| `data` | 293 (289) | 1,708 (988) |
-| `label` | 288 (264) | 1,260 (936) |
+| `func` | 132 (118) | 159 (138) |
+| `body` | 5 (0) | 148 (8) |
+| `data` | 293 (289) | 1,708 (989) |
+| `label` | 288 (264) | 1,258 (938) |
 | `string` | 3 (5) | 3 (3) |
 | `undef` | 36 (6) | 20 (11) |
-| `tracked` | 6 (0) | 145 (5) |
-| `override` | 24 (23) | 29 (21) |
+| `tracked` | 6 (0) | 145 (7) |
+| `override` | 24 (23) | 28 (21) |
 
 `--abi-callers` of mercs2: verdicts `ok` 18,565 and `violation` 640 do not change. Against Java's
 list: same 56,130 before and 56,132 after, differ 121 both, only Java 124 and 122, only ghidra-rs
@@ -197,6 +205,7 @@ What got worse on mercs2:
   instruction there (0x5f9da5). That reference comes from code at 0x20fcc0b, which is decoded here
   through the DATA reference 0x20fca71 and not in Java, which has the same reference. Why Java
   does not decode it is not known.
+- 0x255f930, which the first version of the queue had. Not traced.
 - 32 more functions only ghidra-rs has, 16 of them in 0x25xxxxx. Not traced.
 - The no-return marks of 0x2ab0000 and 0x2ab0028, which Java has. 0x1b950a0 is marked before the
   thunk step (600) makes it a thunk of 0x2ab0000. Java's order was not traced.
@@ -224,8 +233,8 @@ x86-64 facts: 12 of the 14 programs of `tools/elf64-facts.sh` are master's. `cpp
 `CALL RAX` at 0x11b60e, is a function now, as in Java). ARM (278, 5 and 8), PowerPC (414, 19 and 10) and
 the 57 result lines of `CORPORA=m8 tools/bars.sh` do not change.
 
-Time of the plain analysis of mercs2: 85.5 s before, 125.1 s after with trace code in the build; 102.9 s for the final build
-with Java's function list. The desktop was shared, so these are rough.
+Time of the plain analysis of mercs2: 85.3 s before, 132.2 s after, builds without trace code, on a
+shared desktop.
 
 ## The facts
 

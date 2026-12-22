@@ -62,7 +62,8 @@ pub struct Ins {
     pub nop: bool,             // no p-code (ENDBR64), which getThunkedAddr steps over
     pub inner: bool,           // a p-code branch inside the instruction (MINSS, CMOVcc): it splits a basic block
     pub load: u8,              // bytes of a LOAD, not a pointer's size, through a folded address: READ in `rw` only
-    pub walked: bool, // constprop.rs has it: `refs`, `rw` and `code_imms` are its operands' and the walks', not the local fold's
+    pub own_refs: bool, // constprop.rs: `refs`, `rw`, `code_imms` and `computed` are its operands' and the walks', not the local fold's
+    pub walked: bool,   // Constant Propagation has had it (a walk, or its turn in the analyzer's set)
 }
 
 /// The references `Analysis::disassemble` goes by: every destination, and the destinations in
@@ -110,6 +111,9 @@ pub struct Analysis {
     /// has one `computed`; Java makes a COMPUTED_CALL reference for each value a flow brings
     /// (cases of a switch that set a register and share one `jalr`).
     computed_calls: BTreeSet<u64>,
+    /// the COMPUTED_CALL references the walks of constprop.rs made, by the call: all of them, where
+    /// `Ins::computed` holds the first. An instruction taken away loses its own
+    pub(crate) call_refs: HashMap<u64, BTreeSet<u64>>,
     /// The `<possiblefuncstart/>` matches of the last Function Start Search, for its delayed
     /// task (MIPS, and x86 with x86win_patterns.xml).
     possible_starts: BTreeSet<u64>,
@@ -287,6 +291,7 @@ mod tests {
                 nop: false,
                 inner: false,
                 load: 0,
+                own_refs: false,
                 walked: false,
             };
             (a, i)
@@ -307,6 +312,7 @@ mod tests {
             aarch64_switch_misses: BTreeSet::new(),
             arm_switch_misses: BTreeSet::new(),
             computed_calls: BTreeSet::new(),
+            call_refs: HashMap::new(),
             possible_starts: BTreeSet::new(),
             conventions: None,
             decomp_switch: Default::default(),

@@ -468,7 +468,7 @@ impl Analysis {
         let mut flows: HashSet<u64> = self.tables.values().flatten().copied().collect();
         for i in self.insns.values() {
             flows.extend(i.target);
-            flows.extend(i.computed);
+            flows.extend(self.computed_target(i));
             flows.extend(&i.rw);
         }
         let mut hits = StartHits::default();
@@ -550,7 +550,7 @@ impl Analysis {
             flows.extend(self.tables.values().flatten());
             for i in self.insns.values() {
                 flows.extend(i.target);
-                flows.extend(i.computed);
+                flows.extend(self.computed_target(i));
                 flows.extend(&i.rw);
             }
             flows.extend(self.frame_refs.iter().filter(|r| r.2).map(|r| r.1));
@@ -677,7 +677,7 @@ impl Analysis {
         let mut flows: HashSet<u64> = self.tables.values().flatten().copied().collect();
         for i in self.insns.values() {
             flows.extend(i.target);
-            flows.extend(i.computed);
+            flows.extend(self.computed_target(i));
             flows.extend(&i.rw);
         }
         let mut hits = StartHits::default();

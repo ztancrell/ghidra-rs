@@ -17,7 +17,7 @@ const OP_SEGMENTOP: u8 = 67;
 
 /// The part of a reference's RefType the command asks about.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Ref {
+pub(super) enum Ref {
     /// a flow: a call (isCall) or a jump (isJump: direct, conditional or computed)
     Flow { call: bool },
     /// a data reference; `rw`: READ or WRITE (a memory operand), else DATA (an immediate, a pointer)
@@ -157,14 +157,14 @@ impl Analysis {
     }
 
     /// The references from the instruction at `a` (Instruction.getReferencesFrom).
-    fn refs_from(&self, a: u64) -> Vec<(u64, Ref)> {
+    pub(super) fn refs_from(&self, a: u64) -> Vec<(u64, Ref)> {
         let Some(i) = self.insns.get(&a) else { return Vec::new() };
         let mut out = Vec::new();
         match i.flow {
             Flow::Jump | Flow::CondJump => out.extend(i.target.map(|t| (t, Ref::Flow { call: false }))),
             Flow::Call => out.extend(i.target.map(|t| (t, Ref::Flow { call: true }))),
-            Flow::CallInd => out.extend(i.computed.map(|t| (t, Ref::Flow { call: true }))),
-            Flow::JumpInd => out.extend(i.computed.map(|t| (t, Ref::Flow { call: false }))),
+            Flow::CallInd => out.extend(self.computed_target(i).map(|t| (t, Ref::Flow { call: true }))),
+            Flow::JumpInd => out.extend(self.computed_target(i).map(|t| (t, Ref::Flow { call: false }))),
             Flow::Fall | Flow::Return => {}
         }
         out.extend(self.tables.get(&a).into_iter().flatten().map(|&t| (t, Ref::Flow { call: false })));
@@ -409,6 +409,7 @@ impl Analysis {
             self.remove_function(f, cx);
         }
         for &a in clear {
+            self.call_refs.remove(&a);
             if let Some(i) = self.insns.remove(&a) {
                 let o = (a - self.code_lo) as usize;
                 cx.owner[o..o + i.len as usize].fill(0);

@@ -1253,7 +1253,7 @@ impl Analysis {
     /// (findLocationsRemoveFunctionBodies), then from whatever instruction is left (analyzeSet).
     /// The references the walks make are added to the ones the operands of each instruction make by
     /// themselves, in place of the local fold's. The code at a computed target is disassembled
-    /// (evaluateReference); the targets of computed calls go to `computed_calls`.
+    /// (evaluateReference).
     // lean: the code a function's walks bring is decoded after all of them, where Java's two threads
     // decode it as they go, so a walk of a function sees no code of another's. Upgrade: none
     // while the result must not depend on the threads
@@ -1265,7 +1265,6 @@ impl Analysis {
             return;
         }
         self.own_references(img, sl, threads, &starts);
-        let set: FxSet<u64> = starts.iter().copied().collect();
         // getFunctionsOverlapping
         let funcs: BTreeSet<u64> = starts.iter().filter_map(|a| self.body_owner.get(a).copied()).collect();
         let funcs: Vec<u64> = funcs.into_iter().collect();
@@ -1290,10 +1289,11 @@ impl Analysis {
                 part.iter().map(walk).collect()
             });
             for (refs, visited) in found {
-                self.take_references(img, cx, &set, refs, &mut targets);
+                self.take_references(img, cx, refs, &mut targets);
                 reached.extend(visited);
             }
         }
+        self.had(starts.iter().chain(&reached));
         self.decode_targets(img, sl, cx, targets);
         // The code no walk reached: outside every function, or in a body past a flow the walk does
         // not follow (a jump into a thunk that comes back by a computed jump). Java walks only the
@@ -1323,14 +1323,14 @@ impl Analysis {
         // threads and skips a location an earlier walk visited
         for a in locations {
             if left.contains(&a) {
-                let visited = self.walk_loose(img, sl, cx, &shared, &set, a, |_| true);
+                let visited = self.walk_loose(img, sl, cx, &shared, a, |_| true);
                 visited.iter().for_each(|x| {
                     left.remove(x);
                 });
             }
         }
         while let Some(&a) = left.first() {
-            let visited = self.walk_loose(img, sl, cx, &shared, &set, a, |x| left.contains(&x));
+            let visited = self.walk_loose(img, sl, cx, &shared, a, |x| left.contains(&x));
             left.remove(&a);
             visited.iter().for_each(|x| {
                 left.remove(x);
@@ -1341,14 +1341,12 @@ impl Analysis {
     /// A walk outside the functions, whose references are kept: the code at a computed target is
     /// disassembled as the walk makes the reference, and the walk goes on into it. It stops there
     /// and starts again with that code, since it cannot change the listing it reads.
-    #[allow(clippy::too_many_arguments)] // `constant_references`'s, with the walk's
     fn walk_loose(
         &mut self,
         img: &Image,
         sl: &Sleigh,
         cx: &mut Listing,
         shared: &Shared,
-        set: &FxSet<u64>,
         start: u64,
         inside: impl Fn(u64) -> bool,
     ) -> FxSet<u64> {
@@ -1360,10 +1358,33 @@ impl Analysis {
             let (refs, visited) = (walk.refs, walk.visited);
             seen = walk.seen.unwrap_or_default();
             let Some(t) = seen.stop.take() else {
-                self.take_references(img, cx, set, refs, &mut Vec::new());
+                self.take_references(img, cx, refs, &mut Vec::new());
+                self.had(&visited);
                 return visited;
             };
             self.decode_targets(img, sl, cx, vec![t]);
+        }
+    }
+
+    /// Constant Propagation has had these instructions.
+    fn had<'a>(&mut self, insns: impl IntoIterator<Item = &'a u64>) {
+        for a in insns {
+            if let Some(i) = self.insns.get_mut(a) {
+                i.walked = true;
+            }
+        }
+    }
+
+    /// Constant Propagation has yet to have the instructions `edited`, and the ones that flow to a
+    /// function of `moved` or to a thunk of one: a store changed what a walk makes of them.
+    pub(crate) fn walk_again(&mut self, edited: &BTreeSet<u64>, moved: &BTreeSet<u64>) {
+        let ends: BTreeSet<u64> = moved.iter().map(|&f| self.thunked_end(f)).collect();
+        let hit = |t: u64| moved.contains(&t) || ends.contains(&self.thunked_end(t));
+        let flows = |i: &Ins| [i.target, i.computed, i.slot].into_iter().flatten().any(hit);
+        let again: Vec<u64> =
+            self.insns.iter().filter(|(a, i)| edited.contains(a) || flows(i)).map(|(&a, _)| a).collect();
+        for a in again {
+            self.insns.entry(a).and_modify(|i| i.walked = false);
         }
     }
 
@@ -1395,13 +1416,13 @@ impl Analysis {
             self.constant_references(img, sl, &mut cx, &set);
             log.append(&mut cx.log);
         }
-        self.computed_calls.clear();
+        self.call_refs = HashMap::new(); // no Reference analyzer after the queue
         self.body_owner = HashMap::new();
     }
 
-    /// Give each of `starts` that no walk has had the references its own operands make.
+    /// Give each of `starts` the references its own operands make, once, in place of the local fold's.
     fn own_references(&mut self, img: &Image, sl: &Sleigh, threads: usize, starts: &[u64]) {
-        let starts: Vec<u64> = starts.iter().copied().filter(|a| !self.insns[a].walked).collect();
+        let starts: Vec<u64> = starts.iter().copied().filter(|a| !self.insns[a].own_refs).collect();
         for chunk in starts.chunks(1 << 18) {
             let this = &*self;
             let own = parallel(threads, chunk, |part| {
@@ -1411,22 +1432,14 @@ impl Analysis {
             for (a, d) in chunk.iter().zip(own) {
                 if let (Some(i), Some(d)) = (self.insns.get_mut(a), d) {
                     (i.refs, i.rw, i.code_imms) = (d.refs, d.rw, d.code_imms);
-                    (i.computed, i.load, i.walked) = (d.computed, 0, true);
+                    (i.computed, i.load, i.own_refs) = (d.computed, 0, true);
                 }
             }
         }
     }
 
-    /// Keep the references of a walk; `targets` gets the computed ones with no code yet, and
-    /// `computed_calls` those of the calls in `set`, which the Reference analyzer looks at next.
-    fn take_references(
-        &mut self,
-        img: &Image,
-        cx: &mut Listing,
-        set: &FxSet<u64>,
-        refs: Vec<ConstRef>,
-        targets: &mut Vec<u64>,
-    ) {
+    /// Keep the references of a walk; `targets` gets the computed ones with no code yet.
+    fn take_references(&mut self, img: &Image, cx: &mut Listing, refs: Vec<ConstRef>, targets: &mut Vec<u64>) {
         for r in refs.into_iter().filter(|r| !r.external && img.block_of(r.to).is_some()) {
             self.add_const_ref(img, r);
             cx.refs.dests.insert(r.to);
@@ -1442,14 +1455,27 @@ impl Analysis {
                     if cx.owner[(r.to - self.code_lo) as usize] == 0 {
                         targets.push(r.to);
                     }
-                    // FunctionAnalyzer.fallthroughCall: not a call of the next instruction
-                    let next = self.insns.get(&r.from).map(|i| r.from + u64::from(i.len));
-                    if r.kind == RefKind::ComputedCall && set.contains(&r.from) && next != Some(r.to) {
-                        self.computed_calls.insert(r.to);
+                    if r.kind == RefKind::ComputedCall {
+                        self.call_refs.entry(r.from).or_default().insert(r.to);
                     }
                 }
             }
         }
+    }
+
+    /// The functions the Reference analyzer (600) has Subroutine References make at the computed calls
+    /// of the instructions `set`, by the references they have at that moment
+    /// (OperandReferenceAnalyzer.java:274-284). Its set holds the instructions added since its last
+    /// turn, so a call an earlier batch brought and a later walk resolved is among them; one that
+    /// is no longer there makes none. A call of the next instruction makes none either
+    /// (FunctionAnalyzer.fallthroughCall).
+    pub(super) fn called_by_reference(&self, set: &BTreeSet<u64>) -> Vec<u64> {
+        let targets = |a: &u64| {
+            let next = self.insns.get(a).map(|i| a + u64::from(i.len));
+            let refs = self.call_refs.get(a).filter(|_| next.is_some());
+            refs.into_iter().flatten().copied().filter(move |&t| next != Some(t) && self.insns.contains_key(&t))
+        };
+        set.iter().flat_map(targets).collect()
     }
 
     /// Disassemble at `targets`, the first first.
@@ -1522,10 +1548,12 @@ fn parallel<T: Sync, R: Send>(threads: usize, items: &[T], work: impl Fn(&[T]) -
 
 #[cfg(test)]
 mod tests {
-    use super::{ConstRef, RefKind, Shared, Walk};
+    use super::{ConstRef, Listing, RefKind, Shared, Walk};
     use crate::abi::FxSet;
     use crate::analysis::{Analysis, Format, Image, Section};
     use crate::sleigh::Sleigh;
+    use crate::store::{Basis, Store};
+    use std::collections::BTreeSet;
 
     /// A constant built over two instructions makes a READ where it is loaded through, a DATA
     /// where it is stored, and one more on the instruction that set it, as the function returns
@@ -1717,5 +1745,136 @@ mod tests {
             an.propagate(&img, &sl);
             assert_eq!(an.insns[&0x401030].refs, want);
         }
+    }
+
+    /// `store` over the analysis `an`, from its records.
+    fn edit(an: &mut Analysis, img: &Image, sl: &Sleigh, records: &str) {
+        let empty = Store::new(Basis { binary: 0, seeds: 0 });
+        Store::parse(&format!("{empty}{records}")).unwrap().apply(an, img, sl).unwrap();
+    }
+
+    /// A call the walk of its own function does not resolve gets its target from the walk of code a
+    /// later batch brought: the Reference analyzer comes after both, and makes the function.
+    #[test]
+    fn function_at_a_call_a_later_walk_resolves() {
+        let mut text = vec![
+            0x85, 0xc9, // 401000 TEST ECX,ECX
+            0x74, 0x0a, // 401002 JZ 0x40100e
+            0xb8, 0x00, 0x10, 0x40, 0x00, // 401004 MOV EAX,0x401000
+            0x83, 0xc0, 0x20, // 401009 ADD EAX,0x20
+            0xff, 0xe0, // 40100c JMP EAX
+            0xff, 0xd2, // 40100e CALL EDX
+            0xc3, // 401010 RET
+        ];
+        text.resize(0x20, 0);
+        text.extend([
+            0xba, 0x00, 0x10, 0x40, 0x00, // 401020 MOV EDX,0x401000
+            0x83, 0xc2, 0x40, // 401025 ADD EDX,0x40
+            0xeb, 0xe4, // 401028 JMP 0x40100e
+        ]);
+        text.resize(0x40, 0);
+        text.extend([0x31, 0xc0, 0xc3]); // 401040 XOR EAX,EAX; RET
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let mut an = Analysis::run(&image(text, vec![0; 8]), &sl, &[0x401000], false).unwrap();
+        assert_eq!(an.insns[&0x40100e].computed, Some(0x401040));
+        assert!(an.bodies.contains_key(&0x401040));
+        // and only an instruction still there makes one (Repair Flow Damage may have cleared it)
+        let set = BTreeSet::from([0x40100e]);
+        an.call_refs.insert(0x40100e, BTreeSet::from([0x401010, 0x401040])); // 0x401010: the next instruction
+        assert_eq!(an.called_by_reference(&set), [0x401040]);
+        an.insns.remove(&0x40100e);
+        assert_eq!(an.called_by_reference(&set), []);
+    }
+
+    /// Each value the flows bring to a call through a register makes a function.
+    #[test]
+    fn functions_at_every_target_of_a_call() {
+        let mut text = vec![
+            0xb8, 0x00, 0x10, 0x40, 0x00, // 401000 MOV EAX,0x401000
+            0x85, 0xc9, // 401005 TEST ECX,ECX
+            0x74, 0x05, // 401007 JZ 0x40100e
+            0x83, 0xc0, 0x20, // 401009 ADD EAX,0x20
+            0xeb, 0x03, // 40100c JMP 0x401011
+            0x83, 0xc0, 0x30, // 40100e ADD EAX,0x30
+            0xff, 0xd0, // 401011 CALL EAX
+            0xc3, // 401013 RET
+        ];
+        text.resize(0x20, 0);
+        text.push(0xc3); // 401020 RET
+        text.resize(0x30, 0);
+        text.push(0xc3); // 401030 RET
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let an = Analysis::run(&image(text, vec![0; 8]), &sl, &[0x401000], false).unwrap();
+        assert!(an.bodies.contains_key(&0x401020) && an.bodies.contains_key(&0x401030));
+    }
+
+    /// Code a walk brings has the references of its operands, but no walk had it yet.
+    #[test]
+    fn code_a_walk_brings_is_not_walked_yet() {
+        let mut text = vec![0xb8, 0x20, 0x10, 0x40, 0x00, 0xff, 0xd0, 0xc3]; // 401000 MOV EAX,0x401020; CALL EAX; RET
+        text.resize(0x20, 0);
+        text.extend([0xb9, 0x00, 0x20, 0x40, 0x00, 0xc3]); // 401020 MOV ECX,0x402000; RET
+        let img = image(text, vec![0; 8]);
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let mut an = Analysis::run(&img, &sl, &[0x401000], false).unwrap();
+        for a in [0x401020, 0x401025] {
+            an.insns.remove(&a);
+        }
+        let (mut p, mut owner, mut refs, noreturn) =
+            (sl.new_parse(), an.listing(&img), Default::default(), an.noreturn.clone());
+        let mut cx = Listing { p: &mut p, owner: &mut owner, refs: &mut refs, noreturn: &noreturn, log: Vec::new() };
+        an.constant_references(&img, &sl, &mut cx, &BTreeSet::from([0x401000]));
+        assert!(an.insns[&0x401000].walked);
+        assert_eq!((an.insns[&0x401020].own_refs, an.insns[&0x401020].walked), (true, false));
+        assert_eq!(an.not_walked(), [0x401020, 0x401025]);
+    }
+
+    /// The walks run again on what a store changed: a switch, and the callers of a function that
+    /// returns after all.
+    #[test]
+    fn a_store_brings_new_walks() {
+        // 401000 MOV EAX,0x402000; JMP EDX
+        let mut switch = vec![0xb8, 0x00, 0x20, 0x40, 0x00, 0xff, 0xe2];
+        switch.resize(0x10, 0);
+        switch.extend([0x8d, 0x48, 0x10, 0xc3]); // 401010 LEA ECX,[EAX + 0x10]; RET
+        let mut call = vec![
+            0xbe, 0x00, 0x20, 0x40, 0x00, // 401000 MOV ESI,0x402000
+            0xe8, 0x16, 0x00, 0x00, 0x00, // 401005 CALL 0x401020
+            0xeb, 0x04, // 40100a JMP 0x401010
+        ];
+        call.resize(0x10, 0);
+        call.extend([0x8d, 0x4e, 0x10, 0xc3]); // 401010 LEA ECX,[ESI + 0x10]; RET
+        call.resize(0x20, 0);
+        call.push(0xc3); // 401020 RET
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        for (text, before, records) in [
+            (switch, "", "switch 0x00401005 0x00401010\n"),
+            (call, "noreturn 0x00401020 on\n", "noreturn 0x00401020 off\n"),
+        ] {
+            let img = image(text, vec![0; 0x20]);
+            let mut an = Analysis::run(&img, &sl, &[0x401000], false).unwrap();
+            an.disassemble(&img, &sl, &[0x401010], false);
+            edit(&mut an, &img, &sl, before);
+            // the references of the walks with the first state only
+            an.insns.values_mut().for_each(|i| (i.own_refs, i.walked) = (false, false));
+            an.propagate(&img, &sl);
+            assert_eq!(an.insns[&0x401010].refs, []);
+            edit(&mut an, &img, &sl, records);
+            an.propagate(&img, &sl);
+            assert_eq!(an.insns[&0x401010].refs, [0x402010], "{records}");
+        }
+    }
+
+    /// A function a store makes has its purge, so a walk keeps the stack past a call of it.
+    #[test]
+    fn a_function_of_a_store_has_its_purge() {
+        let mut text = vec![0xc3];
+        text.resize(0x20, 0);
+        text.extend([0xc2, 0x04, 0x00]); // 401020 RET 0x4
+        let img = image(text, vec![0; 8]);
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let mut an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+        edit(&mut an, &img, &sl, "code 0x00401020\nfunction 0x00401020 create\n");
+        assert_eq!(an.callee_purges.get(&0x401020), Some(&4));
     }
 }

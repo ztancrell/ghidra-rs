@@ -36,6 +36,7 @@ impl Analysis {
             aarch64_switch_misses: BTreeSet::new(),
             arm_switch_misses: BTreeSet::new(),
             computed_calls: BTreeSet::new(),
+            call_refs: HashMap::new(),
             possible_starts: BTreeSet::new(),
             conventions: None,
             decomp_switch: Default::default(),
@@ -606,8 +607,8 @@ impl Analysis {
                     an.constant_references(img, sl, &mut cx, &set);
                 }
                 Task::ComputedCalls => {
-                    let calls = std::mem::take(&mut an.computed_calls);
-                    an.funcs.extend(calls.into_iter().filter(|t| an.insns.contains_key(t)));
+                    let called = an.called_by_reference(&set);
+                    an.funcs.extend(called);
                 }
                 Task::StartDelayed => {
                     // no function where a conditional reference comes in, or inside a function
@@ -818,7 +819,7 @@ impl Analysis {
             ));
         }
         an.body_owner = HashMap::new();
-        an.computed_calls = BTreeSet::new();
+        an.call_refs = HashMap::new();
         // a thunk's purge is its thunked function's (FunctionDB.getStackPurgeSize)
         let thunked: Vec<(u64, u64)> = an.thunk_of.keys().map(|&f| (f, an.thunked_end(f))).collect();
         let long = thunked.iter().filter(|(_, t)| an.thunk_of.contains_key(t)).count();

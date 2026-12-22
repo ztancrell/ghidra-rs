@@ -93,15 +93,20 @@ impl Analysis {
     }
 
     /// The call targets of an instruction (Instruction.getFlows, getAllFlows): the direct one,
-    /// or the computed one of an indirect call. Where Constant Propagation runs in the queue, its
-    /// walks make that reference, not the local fold: this analyzer (302) looks at a new
-    /// instruction before they (596) have had it.
+    /// or the computed one of an indirect call.
     fn call_flows(&self, i: &Ins) -> Option<u64> {
         match i.flow {
             Flow::Call => i.target,
-            Flow::CallInd => i.computed.filter(|_| i.walked || self.conventions.is_none()),
+            Flow::CallInd => self.computed_target(i),
             _ => None,
         }
+    }
+
+    /// The computed target an indirect call or jump has a reference to. Where Constant Propagation
+    /// runs in the queue, its walks (596) make that reference, not the local fold: an analyzer that
+    /// looks at a new instruction before them (Non-Returning Functions, Repair Flow Damage) sees none.
+    pub(super) fn computed_target(&self, i: &Ins) -> Option<u64> {
+        i.computed.filter(|_| i.walked || self.conventions.is_none())
     }
 
     /// A function that does not return: marked, or a thunk of one (Function.hasNoReturn).
@@ -261,13 +266,14 @@ impl Analysis {
                     todo.push(fall);
                 }
                 Flow::CallInd | Flow::JumpInd => {
+                    let computed = self.computed_target(i);
                     let slot = i.slot.is_some_and(|s| self.noreturn.contains(&s));
                     let cases = self.tables.get(&a).map_or(&[][..], Vec::as_slice);
-                    let dests = slot || i.computed.is_some() || !cases.is_empty();
+                    let dests = slot || computed.is_some() || !cases.is_empty();
                     if !dests && (ret || i.flow == Flow::JumpInd) {
                         return false;
                     }
-                    if slot || i.computed.is_some_and(nr) {
+                    if slot || computed.is_some_and(nr) {
                         hit = true;
                     } else if ret {
                         return false;
@@ -279,7 +285,7 @@ impl Analysis {
                     } else {
                         // COMPUTED_JUMP destinations (switch cases, a computed target) are
                         // followed: only an INDIRECTION one (isIndirect) is not
-                        for &d in cases.iter().chain(i.computed.iter().filter(|&&d| !nr(d))) {
+                        for &d in cases.iter().chain(computed.iter().filter(|&&d| !nr(d))) {
                             if nr(d) {
                                 hit = true;
                             } else {
@@ -349,5 +355,29 @@ mod tests {
         assert!(an.only_calls_noreturn(0x60, &BTreeSet::new()));
         an.tables.insert(0x60, vec![0x62, 0x63]);
         assert!(!an.only_calls_noreturn(0x60, &BTreeSet::new()));
+    }
+
+    /// The local fold's target of an indirect jump is no reference before a walk had the jump, for
+    /// targetOnlyCallsNoReturn and for Repair Flow Damage as for the calls.
+    #[test]
+    fn computed_target_waits_for_the_walk() {
+        use crate::analysis::{Analysis, Image, Section};
+        use crate::sleigh::Sleigh;
+        let mut data = vec![0xb8, 0x10, 0x10, 0x40, 0x00, 0xff, 0xe0]; // 401000 MOV EAX,0x401010; JMP EAX
+        data.resize(0x10, 0);
+        data.extend([0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]); // 401010 CALL 0x401020; RET
+        data.resize(0x20, 0);
+        data.push(0xc3); // 401020 RET
+        let text = Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data };
+        let img = Image { sections: vec![text], ..Image::default() };
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let mut an = Analysis::run(&img, &sl, &[0x401000], false).unwrap();
+        an.noreturn.insert(0x401020);
+        assert_eq!(an.insns[&0x401005].computed, Some(0x401010));
+        for walked in [true, false] {
+            an.insns.get_mut(&0x401005).unwrap().walked = walked;
+            assert_eq!(an.only_calls_noreturn(0x401000, &BTreeSet::new()), walked);
+            assert_eq!(an.refs_from(0x401005).is_empty(), !walked);
+        }
     }
 }

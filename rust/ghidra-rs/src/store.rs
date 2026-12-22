@@ -272,11 +272,21 @@ impl Store {
         };
         let mut touched: BTreeSet<u64> = BTreeSet::new();
         let mut reflowed: BTreeSet<u64> = BTreeSet::new();
+        // the functions made, removed, marked or given another purge
+        let mut moved: BTreeSet<u64> = self.functions.keys().chain(self.thunks.keys()).copied().collect();
         for step in &self.steps {
             match *step {
                 Step::Clear(lo, hi) => touched.extend(clear_insns(an, lo, hi)),
-                Step::NoReturn(a, true) => drop(an.noreturn.insert(a)),
-                Step::NoReturn(a, false) => drop(an.noreturn.remove(&a)),
+                Step::NoReturn(a, true) => {
+                    if an.noreturn.insert(a) {
+                        moved.insert(a);
+                    }
+                }
+                Step::NoReturn(a, false) => {
+                    if an.noreturn.remove(&a) {
+                        moved.insert(a);
+                    }
+                }
                 Step::Code(a) => {
                     an.disassemble(img, sl, &[a], false);
                     need_insn(an, "code", a)?;
@@ -323,14 +333,20 @@ impl Store {
         redo.extend(
             an.bodies.iter().filter(|(_, b)| touched.iter().any(|a| b.binary_search(a).is_ok())).map(|(&f, _)| f),
         );
-        for f in redo {
+        for &f in &redo {
             if an.funcs.contains(&f) && an.insns.contains_key(&f) {
                 let body = an.body_of(f);
                 an.bodies.insert(f, body);
             } else {
                 an.bodies.remove(&f);
+                an.callee_purges.remove(&f);
             }
         }
+        // Java's analyzers on what the edits changed: X86 Function Callee Purge, and Constant
+        // Propagation, at the next `disassemble`
+        moved.extend(an.purges_after_edit(img, &redo));
+        touched.extend(redo);
+        an.walk_again(&touched, &moved);
         an.stack_purges(img);
         Ok(())
     }
@@ -350,6 +366,7 @@ fn clear_insns(an: &mut Analysis, lo: u64, hi: u64) -> Vec<u64> {
     let gone: Vec<u64> = an.insns.range(from..=hi).map(|(&a, _)| a).collect();
     for a in &gone {
         an.insns.remove(a);
+        an.call_refs.remove(a);
         an.tables.remove(a);
         an.overrides.remove(a);
     }
