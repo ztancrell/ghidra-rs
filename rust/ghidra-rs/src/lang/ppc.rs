@@ -53,6 +53,11 @@ impl ElfMachine for Ppc32Elf {
         Tables { rela: Table::Applied, rel: Table::Skipped, relr: Table::Skipped }
     }
 
+    /// PowerPC_ElfExtension.java:44
+    fn address_tags(&self) -> &[(u64, &str)] {
+        &[(DT_PPC_GOT, "DT_PPC_GOT")]
+    }
+
     fn relocate(&self, cx: &mut RelocCx, r: &Reloc) -> Result<bool, String> {
         let addend = r.addend.unwrap_or(0) as u64;
         Ok(match r.kind {
@@ -287,6 +292,11 @@ pub struct Ppc64Elf;
 impl ElfMachine for Ppc64Elf {
     fn tables(&self) -> Tables {
         Tables { rela: Table::Applied, rel: Table::Skipped, relr: Table::Applied }
+    }
+
+    /// PowerPC64_ElfExtension.java:44-49 (DT_PPC64_OPDSZ, a size, is an address there too)
+    fn address_tags(&self) -> &[(u64, &str)] {
+        &[(0x7000_0000, "DT_PPC64_GLINK"), (0x7000_0001, "DT_PPC64_OPD"), (0x7000_0002, "DT_PPC64_OPDSZ")]
     }
 
     fn relocate(&self, cx: &mut RelocCx, r: &Reloc) -> Result<bool, String> {

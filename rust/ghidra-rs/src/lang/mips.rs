@@ -137,6 +137,25 @@ impl ElfMachine for MipsElf {
         Tables { rela: Table::Applied, rel: Table::Applied, relr: Table::Counted }
     }
 
+    /// MIPS_ElfExtension.java:182-289
+    fn address_tags(&self) -> &[(u64, &str)] {
+        &[
+            (0x7000_0006, "DT_MIPS_BASE_ADDRESS"),
+            (0x7000_0008, "DT_MIPS_CONFLICT"),
+            (0x7000_0009, "DT_MIPS_LIBLIST"),
+            (0x7000_0016, "DT_MIPS_RLD_MAP"),
+            (0x7000_001b, "DT_MIPS_DELTA_RELOC"),
+            (0x7000_001d, "DT_MIPS_DELTA_SYM"),
+            (0x7000_0029, "DT_MIPS_OPTIONS"),
+            (0x7000_002a, "DT_MIPS_INTERFACE"),
+            (0x7000_002d, "DT_MIPS_RLD_TEXT_RESOLVE_ADDR"),
+            (0x7000_0030, "DT_MIPS_GP_VALUE"),
+            (0x7000_0031, "DT_MIPS_AUX_DYNAMIC"),
+            (0x7000_0032, "DT_MIPS_PLTGOT"),
+            (0x7000_0034, "DT_MIPS_RWPLT"),
+        ]
+    }
+
     fn relocate(&self, cx: &mut RelocCx, r: &Reloc) -> Result<bool, String> {
         if !wide(cx.img) {
             return Ok(r.kind == elf::R_MIPS_NONE || step(cx, r, None, false)?.is_some());

@@ -32,7 +32,7 @@ fn run(elf: &str, out: &str) -> Result<(), String> {
     let mut s = String::new();
     for b in &img.sections {
         let init = b.zero_tail == 0;
-        let (w, x) = (if b.readonly { '-' } else { 'w' }, if b.exec { 'x' } else { '-' });
+        let (w, x) = (if b.readonly { '-' } else { 'w' }, if img.block_exec(b) { 'x' } else { '-' });
         let state = if init { "init" } else { "uninit" };
         let _ = writeln!(s, "B {:08x} {:x} r{w}{x} {state} {}", b.addr, b.data.len(), b.name);
         for (i, row) in b.data.chunks(32).enumerate().filter(|_| init) {

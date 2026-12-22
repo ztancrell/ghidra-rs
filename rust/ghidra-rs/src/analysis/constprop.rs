@@ -1163,11 +1163,11 @@ impl Analysis {
     /// first instruction of each range (findLocationsRemoveFunctionBodies), then from whatever
     /// instruction is left (analyzeSet). The references the walks make are added to the ones the
     /// operands of each instruction make by themselves, in place of the local fold's.
-    // lean: it runs once, after the queue and before `disassemble` decodes the targets of constants,
-    // pointers and tables (that code is not walked), and with no call fixups installed, where Java's analyzer runs in the queue on
-    // each batch of instructions, so the functions and the code its computed calls would bring
-    // are not made. Upgrade: a task of the queue at REFERENCE_ANALYSIS - 4 in place of
-    // `Task::SlotJumps`
+    // lean: it runs once, after the queue and before `disassemble` decodes the targets of
+    // constants, pointers and tables (that code is not walked), with no call fixups installed.
+    // Java's analyzer runs in the queue on each batch of instructions; here the functions and the
+    // code its computed calls would bring are not made. Upgrade: a task of the queue at
+    // REFERENCE_ANALYSIS - 4 in place of `Task::SlotJumps`
     pub(super) fn constant_references(&mut self, img: &Image, sl: &Sleigh, conv: &Conventions, threads: usize) {
         let held: FxSet<u64> = self.bodies.values().flatten().copied().collect();
         // the operands' own references

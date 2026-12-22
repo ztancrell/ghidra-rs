@@ -16,17 +16,17 @@ ports, for `ppc64` ("The samples").
 | `.text` against `sleigh_ref`, text and p-code | 48,964 words, 226,184 lines, 0 differing | 36,183 words, 166,682 lines, 0 differing |
 | import: entries of the EXTERNAL block (of Java 12.3's) | 130 of 130 | 129 of 129 |
 | import: functions the loader makes | 9 of 9 | 322 of 322 |
-| import: symbols | 15 of 29 | 328 of 342 |
-| import: bytes of the initialized blocks, in rows of 16 | 16,475 of 16,514 | 14,330 of 14,366 |
-| import: memory blocks with their permissions | 7 of 27 | 8 of 27 |
+| import: symbols | 29 of 29 | 342 of 342 |
+| import: bytes of the initialized blocks, in rows of 16 | 16,514 of 16,514 | 14,366 of 14,366 |
+| import: memory blocks with their permissions | 27 of 27 | 27 of 27 |
 | Java 12.3's functions found by `analyze` | 274 of 285 | 433 of 436 |
 | only ghidra-rs | 1 | 0 |
 | identical lines (entry, thunk, body, no-return) | 260 | 410 |
 | instructions (Java) | 38,161 (38,914) | 26,663 (29,615) |
 
-What the import lacks of Java's is the shared ELF loader's, not this machine's: the permissions
-of the blocks, the block of the file header and the labels of the dynamic table ("Import against
-Java 12.3").
+Superseded (2026-12-22, [elf-loader.md](elf-loader.md)): symbols 15 of 29 and 328 of 342, bytes
+16,475 and 14,330 rows, blocks 7 and 8 of 27, before the shared loader took the permissions of
+the segments, the block of the file header and the labels of the dynamic table.
 
 ## The languages
 
@@ -205,45 +205,31 @@ GHIDRA=<12.3> PROJ=<the same> OUT=$PWD/target/ppc64-import/be \
 ```
 
 ```
-ls block: in both 7, only java 20, only ghidra-rs 19          (ppc64el)
+ls block: in both 27, only java 0, only ghidra-rs 0          (ppc64el)
 ls ext: in both 130, only java 0, only ghidra-rs 0
 ls func: in both 9, only java 0, only ghidra-rs 0
-ls sym: in both 15, only java 14, only ghidra-rs 0
-ls bytes: in both 16475, only java 39, only ghidra-rs 0
-ls block: in both 8, only java 19, only ghidra-rs 18          (ppc64)
+ls sym: in both 29, only java 0, only ghidra-rs 0
+ls bytes: in both 16514, only java 0, only ghidra-rs 0
+ls block: in both 27, only java 0, only ghidra-rs 0          (ppc64)
 ls ext: in both 129, only java 0, only ghidra-rs 0
 ls func: in both 322, only java 0, only ghidra-rs 0
-ls sym: in both 328, only java 14, only ghidra-rs 0
-ls bytes: in both 14330, only java 36, only ghidra-rs 0
+ls sym: in both 342, only java 0, only ghidra-rs 0
+ls bytes: in both 14366, only java 0, only ghidra-rs 0
 ```
 
 - **Bytes.** Every byte of every initialized block the image has is Java's, the relocated
-  words included (`.got`, `.plt`, `.iplt`, `.opd`, `.data.rel.ro`, the arrays). The rows only
-  Java has are those of its block `segment_2.1`, below.
+  words included (`.got`, `.plt`, `.iplt`, `.opd`, `.data.rel.ro`, the arrays).
 - **Functions and EXTERNAL entries.** The same on both sides, by address and name: on ppc64el
   the entry point, `DT_INIT`, `DT_FINI`, the two array entries and the global and local entries
   of the two function symbols; on ppc64 the code of the 322 descriptors (320 named
   `.opd.FUN_<address>`, and `error` and `error_at_line`, whose symbols are in `.opd`).
-- **Symbols.** The 14 only Java has are `_DYNAMIC` and the 13 `__DT_*` labels it gives the
-  addresses of the dynamic table. The shared loader makes none of them.
-- **Blocks.** The names and ranges agree for every block but one; what differs is permissions,
-  by two rules of ElfProgramBuilder the shared loader (`Image::from_elf`) does not have:
-  - a section's block takes read, write and execute from the `PT_LOAD` segment that holds it
-    (3555-3562). The first segment of both samples is read and execute, so its 13 blocks that
-    are no code (`.dynsym`, `.rodata`, `.eh_frame` and the others, from `.note.gnu.build-id` to
-    `.note.ABI-tag`) are executable in Java and not here, where a block has its section's flags;
-  - the blocks under `PT_GNU_RELRO` are read-only after the relocations
-    (`adjustReadOnlyMemoryRegions`, 566-590): `.init_array`, `.fini_array`, `.data.rel.ro`,
-    `.dynamic`, `.plt` and on ppc64el `.iplt`, writable here.
-  - `segment_2.1`, only Java's: the file header and the program headers at the start of the
-    first segment (0x270 and 0x238 bytes), which no section covers.
+- **Symbols and blocks.** The same, `_DYNAMIC`, the `__DT_*` labels, the permissions and
+  `segment_2.1` (the file header and the program headers) included. Superseded (2026-12-22,
+  [elf-loader.md](elf-loader.md)): "14 symbols only Java has", and the blocks that had the flags
+  of their sections and no PT_GNU_RELRO.
   Java also keeps the file's bytes under `.plt` to `.got` as an overlay block, `segment_3.6`
   (the `SHT_NOBITS` sections `.plt` and `.iplt` lie in the file part of a segment); it is no
   part of the image and is not compared.
-
-These rules hold for every ELF machine. They show on PowerPC because its text segment holds the
-read-only data too, and they were not seen before because no port compared the blocks. This
-item does not edit the shared loader; they are open.
 
 ### Analysis against Java 12.3
 

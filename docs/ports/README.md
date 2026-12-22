@@ -26,3 +26,4 @@ PowerPC) are still in `rust/README.md`.
 - [`ppc64.md`](ppc64.md): PowerPC 64, little and big endian ELF: decode and load (wave 1 item 7)
 - [`riscv.md`](riscv.md): RISC-V ELF: relocations, load adapter and decode (wave 1 item 8)
 - [`constprop.md`](constprop.md): `ConstantPropagationAnalyzer` with `SymbolicPropogator` and `X86Analyzer`: x86, x86-64, AArch64 (wave 2 item 2)
+- [`elf-loader.md`](elf-loader.md): the shared ELF loader: permissions of the segments, `segment_<n>` blocks, PT_GNU_RELRO, dynamic table labels (wave 2, queued first, item 1)

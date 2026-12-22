@@ -9,7 +9,7 @@ fn main() -> Result<(), String> {
     let path = std::env::args().nth(1).ok_or("usage: elf_image <elf>")?;
     let img = Image::from_elf(&std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?)?;
     for s in &img.sections {
-        let (w, x) = (if s.readonly { '-' } else { 'w' }, if s.exec { 'x' } else { '-' });
+        let (w, x) = (if s.readonly { '-' } else { 'w' }, if img.block_exec(s) { 'x' } else { '-' });
         let init = if s.zero_tail == 0 { "init" } else { "uninit" };
         println!("block {} {:x} {:x} r{w}{x} {init}", s.name, s.addr, s.addr + s.data.len() as u64 - 1);
     }

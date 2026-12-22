@@ -113,7 +113,7 @@ impl Clone for DecompSwitch {
     }
 }
 
-/// The image as the decompiler takes it: the sections, with the language.
+/// The image as the decompiler takes it: the sections and the EXTERNAL block, with the language.
 fn decomp_arch(img: &Image) -> Result<crate::decomp::Arch, String> {
     let lang = img.lang;
     let CallRules::Cspec(cspec) = lang.call_rules else {
@@ -129,7 +129,7 @@ fn decomp_arch(img: &Image) -> Result<crate::decomp::Arch, String> {
         data: s.data.clone(),
     };
     let sections = img.sections.iter().map(section).collect();
-    let image = Image { sections, lang, format: img.format, ..Image::default() };
+    let image = Image { sections, lang, format: img.format, external_block: img.external_block, ..Image::default() };
     crate::decomp::Arch::new(sleigh, image, cspec).map_err(|e| e.to_string())
 }
 

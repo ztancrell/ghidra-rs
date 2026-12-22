@@ -88,7 +88,7 @@ can give a wrong result without an error.
 ### The console and the image
 
 - `ghidra-rs elf-xml <elf> <out.xml>` writes an ELF as `analyze` loads it (a PIE linked at 0
-  moved to 0x10000, relocations applied) as a `<binaryimage>` of arch `<language id>:default`.
+  moved to 0x10000, relocations applied, Java's EXTERNAL block as zeros) as a `<binaryimage>` of arch `<language id>:default`.
   The system's libbfd reads no PowerPC ELF, so this is the image both engines load, as
   `prx-xml` is for the PSP.
 - `load file` takes a `<binaryimage>` of arch `PowerPC:BE:32:default:default`
@@ -136,6 +136,10 @@ OUT=$PWD/target/ppc-ref PROCESSOR=PowerPC:BE:32:default tools/aarch64-ref.sh tar
 
 `ls: java 433, ghidra-rs 424, entries in both 414, only java 19, only ghidra-rs 10, identical
 lines 159; instructions: java 31630, ghidra-rs 31613`.
+
+Since 2026-12-22 `.plt` is read-only, as in Java, and the decompiler has Java's EXTERNAL block, where a
+PLT call stub's pointer leads ([elf-loader.md](elf-loader.md)): the numbers are these again, and so
+are those of `print C`. (Superseded: 421 functions and 31,172 instructions without the block.)
 
 The 19 only Java has:
 
