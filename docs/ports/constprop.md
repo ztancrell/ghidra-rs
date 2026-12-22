@@ -156,8 +156,8 @@ ghidra-rs's own discovery (no function list), entries of functions and starts of
 
 | sample | Java | both, before | both, after | only Java, before | after | only ghidra-rs, before | after |
 |---|---|---|---|---|---|---|---|
-| mercs2, functions | 30,411 | 30,107 | 30,242 | 304 | 169 | 397 | 429 |
-| mercs2, instructions | 2,408,959 | 2,382,231 | 2,397,022 | 26,728 | 11,937 | 111,647 | 111,963 |
+| mercs2, functions | 30,411 | 30,107 | 30,251 | 304 | 160 | 397 | 373 |
+| mercs2, instructions | 2,408,959 | 2,382,231 | 2,398,424 | 26,728 | 10,535 | 111,647 | 91,451 |
 | `ls` x86-64, functions | 176 | 169 | 173 | 7 | 3 | 6 | 6 |
 | `ls` x86-64, instructions | 23,282 | 22,834 | 22,834 | 448 | 448 | 18 | 18 |
 | `ls` AArch64, functions | 439 | 438 | 439 | 1 | 0 | 0 | 0 |
@@ -170,28 +170,28 @@ References on mercs2 with Java's function list (both `ls` do not change):
 
 | class | both, before | both, after | only ghidra-rs, before | after |
 |---|---|---|---|---|
-| all | 210,309 | 213,689 | 18,953 | 18,995 |
-| RW | 93,445 | 93,486 | 3,001 | 3,045 |
-| DATA | 104,194 | 107,370 | 9,230 | 9,161 |
-| CALL | 7,404 | 7,443 | 149 | 160 |
-| JUMP | 5,266 | 5,390 | 6,573 | 6,629 |
+| all | 210,309 | 213,970 | 18,953 | 16,845 |
+| RW | 93,445 | 93,483 | 3,001 | 2,888 |
+| DATA | 104,194 | 107,639 | 9,230 | 7,231 |
+| CALL | 7,404 | 7,448 | 149 | 135 |
+| JUMP | 5,266 | 5,400 | 6,573 | 6,591 |
 
 `--facts` of mercs2, records with ghidra-rs's functions (with Java's):
 
 | record | equal on master, wrong now | wrong on master, equal now |
 |---|---|---|
-| `func` | 17 (3) | 163 (142) |
-| `body` | 5 (0) | 148 (8) |
-| `data` | 293 (289) | 1,708 (989) |
-| `label` | 288 (264) | 1,258 (938) |
-| `string` | 3 (5) | 3 (3) |
-| `undef` | 36 (6) | 20 (11) |
-| `tracked` | 6 (0) | 145 (7) |
-| `override` | 24 (23) | 28 (21) |
+| `func` | 13 (1) | 165 (140) |
+| `body` | 1 (0) | 151 (8) |
+| `data` | 182 (209) | 2,145 (1,374) |
+| `label` | 196 (194) | 1,377 (1,007) |
+| `string` | 3 (2) | 14 (12) |
+| `undef` | 10 (4) | 41 (23) |
+| `tracked` | 0 (0) | 146 (7) |
+| `override` | 16 (16) | 32 (23) |
 
 `--abi-callers` of mercs2: verdicts `ok` 18,565 and `violation` 640 do not change. Against Java's
 list: same 56,130 before and 56,132 after, differ 121 both, only Java 124 and 122, only ghidra-rs
-758 and 745. Five functions lose rows; Java's list has none of them: 0x59f770 (call at 0x5b2405, in
+758 and 743. Five functions lose rows; Java's list has none of them: 0x59f770 (call at 0x5b2405, in
 code no longer decoded), 0x73cdc0, 0x73db50, 0x741300 and 0x7413b0 (calls at 0xbd304c to 0xbd3114, not
 traced) and two outputs of 0x84af20 (0x620968, 0x6209cb, not traced). 0x741300 and 0x7413b0 get
 a row without a call instead, which Java has too. The output row of 0x412ce0 (`ok`) no longer
@@ -199,28 +199,23 @@ names `X87#0`, not traced.
 
 What got worse on mercs2:
 
-- 8 functions that Java and the first slice have: 0x444b10, 0x506940, 0x5f91b0, 0x5f92a0, 0x605d40,
-  0x82d7f0, 0x82d870, 0x2566940. Traced for the group around 0x5f9c80, which only the pointer at
-  0xbbb738 brings: `valid_subroutine` refuses it, as a DATA reference from 0x20fcc3d points into an
-  instruction there (0x5f9da5). That reference comes from code at 0x20fcc0b, which is decoded here
-  through the DATA reference 0x20fca71 and not in Java, which has the same reference. Why Java
-  does not decode it is not known.
-- 0x255f930, which the first version of the queue had. Not traced.
-- 32 more functions only ghidra-rs has, 16 of them in 0x25xxxxx. Not traced.
+- No function that Java and the first slice have is missing. Superseded: 8 were (0x5f91b0, 0x82d7f0 and
+  others around 0x5f9c80). Code at 0x20fcc0b that Java refuses was decoded here, and a constant in it
+  pointed into 0x5f9c80's body. `valid_subroutine` takes the targets in Java's order now
+  (PseudoDisassembler.getNextTarget): one inside an instruction of the body is not walked and makes
+  the subroutine invalid. Before, the bytes there were decoded over the instruction (`JMP 0x20fcd01`
+  into the one at 0x20fccfd).
 - The no-return marks of 0x2ab0000 and 0x2ab0028, which Java has. 0x1b950a0 is marked before the
   thunk step (600) makes it a thunk of 0x2ab0000. Java's order was not traced.
-- `func`: 0x646940, 0x82d7f0 and 0x82d870 lose their purge. Superseded: 115 more functions had other
+- `func`: superseded: 115 functions had other
   locals (0x784260), as the walk that finds the stack slots kept ESP past a call through a pointer in
   writable memory. Java's Stack analyzer takes no value from there: run alone on 0x784260, with the
   callee's purge set to 8 and with or without its COMPUTED_CALL reference, it makes Java's three locals
   only. `decode_ops` has the rule now (`trusted`; VarnodeContext.java:543-558): 119 `func` records
   became equal and none was lost.
-- `label`, `data` and `override`: 1,300 instructions in the lost pieces, most in the SecuROM sections
-  (0x1b4602e, 0x1b19da3 to 0x1b19e3d). The labels are gone with the code; the 23 overrides are
-  `JMP`s to a function in it. Of the 23 references that brought the pieces, 18 are still made
-  (0x1b34e90 to 0x1b77f7d) and their target is not decoded; the check that refuses them was not traced.
-- `undef` (6) and `string` (5), such as 0xbdf893 and 0xbdf884: strings one or more bytes longer
-  than Java's. Not traced.
+- `label`, `data` and `override`: 721 instructions of Java's and the first slice's, in 87 pieces, most in the SecuROM
+  sections. The labels are gone with the code; the overrides are `JMP`s to a function in it.
+- `undef` (4) and `string` (2). Not traced.
 
 The first slice's losses: its 19 facts records are all still wrong. Of its 29 references one is back;
 the 14 RW from 0x4d1276 on, the 2 RW at 0x1ce84d6 and 12 DATA are still missing. The run in the queue is
@@ -231,7 +226,7 @@ x86-64 facts: 12 of the 14 programs of `tools/elf64-facts.sh` are master's. `cpp
 `CALL RAX` at 0x11b60e, is a function now, as in Java). ARM (278, 5 and 8), PowerPC (414, 19 and 10) and
 the 57 result lines of `CORPORA=m8 tools/bars.sh` do not change.
 
-Time of the plain analysis of mercs2: 85.3 s before, 132.2 s after, builds without trace code, on a
+Time of the plain analysis of mercs2: 85.3 s before, 118.8 s after, builds without trace code, on a
 shared desktop.
 
 ## The facts

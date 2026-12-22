@@ -143,13 +143,26 @@ impl Analysis {
         }
         let (mut body, mut targets) = (BTreeMap::new(), Vec::new());
         let (mut terminated, mut called) = (false, false);
-        let mut work = vec![entry];
+        // untriedTargetList, and getNextTarget: the first of it no instruction of the body covers. One
+        // inside an instruction of the body is not walked, and is refused at the end
+        let mut untried: Vec<u64> = Vec::new();
+        let covered = |body: &BTreeMap<u64, u8>, t: u64| {
+            body.range(..=t).next_back().is_some_and(|(&s, &l)| t < s + u64::from(l))
+        };
+        let next_target = |body: &BTreeMap<u64, u8>, untried: &mut Vec<u64>| {
+            untried.iter().position(|&t| !covered(body, t)).map(|k| untried.remove(k))
+        };
         let mut fold = Fold::default();
-        while let Some(mut a) = work.pop() {
+        let mut block = Some(entry);
+        while let Some(mut a) = block.take() {
             // the repeated byte of the last instructions of this block and how many they are
             // (RepeatInstructionByteTracker)
             let mut run = (0u8, 0u32);
-            while body.len() < 4000 && !body.contains_key(&a) {
+            while body.len() < 4000 {
+                if body.contains_key(&a) {
+                    block = next_target(&body, &mut untried);
+                    break;
+                }
                 if !self.is_code(img, a) {
                     return false;
                 }
@@ -180,24 +193,44 @@ impl Analysis {
                 }
                 body.insert(a, i.len);
                 let next = a + i.len as u64;
+                // where no instruction follows by itself: right behind it when something jumped there,
+                // else where it jumps, else the next target
+                let go_on = |to: Option<u64>, body: &BTreeMap<u64, u8>, untried: &mut Vec<u64>| {
+                    Some(next)
+                        .filter(|n| targets.contains(n))
+                        .or(to.filter(|&t| !covered(body, t)))
+                        .or_else(|| next_target(body, untried))
+                };
                 match (i.flow, i.target) {
-                    (Flow::Return, _) | (Flow::JumpInd, _) => terminated = true,
-                    (Flow::Call, Some(t)) => {
-                        called |= self.funcs.contains(&t);
-                        if self.noreturn.contains(&t) {
-                            break;
-                        }
+                    (Flow::Return | Flow::JumpInd, _) => {
+                        terminated = true;
+                        block = go_on(None, &body, &mut untried);
+                        break;
                     }
+                    // checkNonReturning, before the call is looked at
+                    (Flow::Call, Some(t)) if self.noreturn.contains(&t) => {
+                        block = next_target(&body, &mut untried);
+                        break;
+                    }
+                    (Flow::Call, Some(t)) => called |= self.funcs.contains(&t),
                     (Flow::CondJump, Some(t)) if t == next => return false,
-                    (Flow::Jump | Flow::CondJump, Some(t)) if self.funcs.contains(&t) => called = true,
-                    (Flow::Jump | Flow::CondJump, Some(t)) => {
+                    // a jump to a function: the next target, even where the instruction falls through
+                    (Flow::Jump | Flow::CondJump, Some(t)) if self.funcs.contains(&t) => {
+                        called = true;
+                        block = next_target(&body, &mut untried);
+                        break;
+                    }
+                    (Flow::Jump, t) => {
+                        block = go_on(t, &body, &mut untried);
+                        targets.extend(t);
+                        untried.extend(t);
+                        break;
+                    }
+                    (Flow::CondJump, Some(t)) => {
                         targets.push(t);
-                        work.push(t);
+                        untried.push(t);
                     }
                     _ => {}
-                }
-                if !i.falls_through() {
-                    break;
                 }
                 a = next;
             }
@@ -226,5 +259,36 @@ impl Analysis {
         let bytes = s.data.get(o..o + len as usize)?;
         let first = *bytes.first()?;
         bytes.iter().all(|&b| b == first).then_some(first)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::analysis::{Analysis, Image, Section};
+    use crate::sleigh::Sleigh;
+    use std::collections::BTreeSet;
+
+    /// A jump into the middle of an instruction already in the body is not walked, also where the
+    /// bytes there decode (getNextTarget), and makes the subroutine invalid.
+    #[test]
+    fn a_jump_into_the_body_is_no_code() {
+        let mut data = vec![0xc3]; // 401000 RET
+        data.resize(0x10, 0);
+        data.extend([
+            0x90, // 401010 NOP
+            0xb8, 0x90, 0x90, 0x90, 0xc3, // 401011 MOV EAX,0xc3909090
+            0xeb, 0xfc, // 401016 JMP 0x401014 (NOP; RET)
+        ]);
+        let text = Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data };
+        let mut img = Image { sections: vec![text], ..Image::default() };
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        for (last, want) in [([0xeb, 0xfc], false), ([0xc3, 0x00], true)] {
+            img.sections[0].data[0x16..].copy_from_slice(&last);
+            let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+            let owner = an.listing(&img);
+            let valid =
+                an.valid_subroutine(&img, &sl, &mut sl.new_parse(), &owner, &BTreeSet::new(), 0x401010, false, true);
+            assert_eq!(valid, want, "{last:x?}");
+        }
     }
 }
