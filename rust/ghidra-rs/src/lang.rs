@@ -210,6 +210,10 @@ pub struct Language {
     /// a register set to a constant plus an immediate is a reference, a call through a register
     /// the fold knows makes a function, and the Reference analyzer runs on each batch of functions
     pub const_analyzer: bool,
+    /// what the processor's Java analyzer overrides of ConstantPropagationAnalyzer, where that is
+    /// ported (`analysis/constprop.rs`); none: Constant Propagation is the older walk of
+    /// `analysis/propagate.rs`
+    pub constant_evaluator: Option<&'static dyn crate::analysis::constprop::Evaluator>,
     /// a p-code branch to the instruction's own address is a jump (`b .`), not a loop inside the
     /// instruction (x86's REP)
     pub self_branch_jumps: bool,
@@ -276,6 +280,7 @@ impl Language {
         pairs_in_code: false,
         shared_returns_noreturn: false,
         const_analyzer: false,
+        constant_evaluator: None,
         self_branch_jumps: false,
         skip_jumps: false,
         skip_returns: false,

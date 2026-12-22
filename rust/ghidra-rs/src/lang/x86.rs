@@ -23,6 +23,7 @@ pub static X86: Language = Language {
     trap_byte: Some(0xcc),
     callee_purge: true,
     switch_table: Some(hooks::x86_switch),
+    constant_evaluator: Some(&crate::analysis::constprop::X86),
     ..Language::BASE
 };
 
@@ -46,6 +47,7 @@ pub static X86_64: Language = Language {
     plt_code: Some(16),
     trap_byte: Some(0xcc),
     switch_table: Some(hooks::x86_64_switch),
+    constant_evaluator: Some(&crate::analysis::constprop::X86),
     switch_history: true,
     ..Language::BASE
 };
