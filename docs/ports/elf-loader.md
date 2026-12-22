@@ -25,12 +25,23 @@ All in `rust/ghidra-rs/src/analysis/elf.rs`:
   (`ElfMachine::address_tags`: MIPS, PowerPC 32 and 64). Java makes them before it reads the
   symbol tables, so they stand beside a symbol of the same address (`_init` and `__DT_INIT`);
   only a label of the dynamic table made before keeps one out.
+  The table (ElfHeader.parseDynamicTable) is that of the one `PT_DYNAMIC`, none where its
+  `p_vaddr` or `p_filesz` is 0, else that of the one `SHT_DYNAMIC` section. It is read where the
+  `PT_LOAD` that holds its address has it in the file; the `p_offset` of a `PT_DYNAMIC` counts only
+  where there is no such `PT_LOAD`, and a section without one gives no table. `_DYNAMIC` stands where
+  that file offset is loaded.
+- **The place of the EXTERNAL block** (`linkage_block`; allocateLinkageBlock, 1401-1498): the last
+  free range with 0x20000 bytes from a multiple of 0x1000 on, else the largest one. Only the first
+  4 GiB are looked at: of a 64-bit file whose last block ends near 4 GiB, Java has the block past it
+  all the same and ghidra-rs has it below. (Superseded: always past the highest block, which stopped
+  the load of a file with no room there. No sample moves.)
 - **The headers** (`Image::elf_headers`, `Image::pointer_data`; markupElfHeader,
   markupProgramHeaders, markupSectionHeaders, 1156-1340): Java defines structures where the file
   header, the program headers and the section headers are loaded, so the searches for pointers in
   data (`driver.rs`, `repair.rs`, `abi.rs`) leave these bytes out, as they leave out the "Headers"
   block of a PE. The other bytes of the same block and the other `segment_<n>.<k>` blocks are
-  undefined in Java too, and are searched.
+  undefined in Java too, and are searched. A search starts at multiples of 4 from address 0,
+  wherever the block starts and for 8-byte pointers too (AddressTableAnalyzer, "Table Alignment").
 - **A segment past 32 bits** that no section lies in is left out, with a warning
   (`Image::elf_notes`); a section there is still an error. Java loads both.
 - **The EXTERNAL block in the decompiler** (`decomp/flow.rs`, `emit`; `decomp_arch` hands it over):
@@ -90,8 +101,9 @@ What is left of the import, none of it new:
 `hello-go`, `t64.so`, `t32.so`, the six MIPS files and the six x86-64 files are the ones before.
 PowerPC 32 too: 424 functions, 414 of Java's 433, 10 extra, and 31,613 instructions (Java 31,630).
 Superseded: 421 functions, 7 extra and 31,174 instructions, before the decompiler had the EXTERNAL
-block (31,172 once the program headers were no longer searched: `p_vaddr` and `p_paddr` of
-PT_GNU_EH_FRAME, 0x2a674 twice, had counted as a table). With `.plt` read-only, as in Java, the
+block (31,172 once the program headers were no longer searched: `p_filesz` and `p_memsz` of
+the first PT_LOAD, 0x2f7d8 twice, had counted as a table: with another `p_memsz` in a copy the two
+instructions are gone). With `.plt` read-only, as in Java, the
 pointer a PLT call stub loads is a constant, and its `bctr` is followed to the entry of the
 import. The function at 0x13f20 ends in a call that does not return (0x34e60); the flow runs on
 into the entry code behind it (0x15c00) and through the stub 0x340d0 to 0x52028
@@ -128,5 +140,7 @@ ghidra-rs sees pointers and undefined bytes.
   import log of Java's says "block split was required".
 - Of a file without section headers, the zeros past `p_filesz` (expandProgramHeaderBlocks).
 - The structures of the file header, the program headers and the dynamic table.
+- The relocations and the `DT_INIT`, `DT_FINI` and array entries still read the dynamic table of the
+  first `SHT_DYNAMIC` section at its `sh_offset`, not the one the labels come from.
 - The overlay block Java makes of the file bytes under a `SHT_NOBITS` section (`ppc64.md`).
 - Addresses past 32 bits: the next item. `load` checks them in one place, `place`.

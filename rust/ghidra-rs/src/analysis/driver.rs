@@ -194,27 +194,31 @@ impl Analysis {
         // referenced tables matched Ghidra worse: more extra functions than found ones.)
         let w = img.ptr_size() as usize;
         for (_, data) in img.pointer_data() {
-            let mut run = Vec::new();
-            for o in (0..data.len().saturating_sub(w - 1) + w).step_by(w) {
-                let word = data.get(o..o + w);
-                // in the byte order of the language (a PowerPC image's words are big endian)
-                let t = word.and_then(|b| ptr_value(b, lang.big_endian)).filter(|&t| img.in_reach(t));
-                let t = t.unwrap_or(0);
-                // a code address with the low bit set is the other instruction set's (ARM:
-                // Thumb), at the address without it
-                let low = lang.mode_bit.is_some() && t & 1 == 1;
-                let t = if low { t & !1 } else { t };
-                if an.is_code(img, t) {
-                    if low {
-                        tables_modes.insert(t);
-                    }
-                    run.push(t);
-                    continue;
-                }
+            // a table may start at any multiple of 4, for 8-byte pointers too (`tableAlignment`)
+            let mut o = 0;
+            while o + w <= data.len() {
+                let run: Vec<u64> = data[o..]
+                    .chunks_exact(w)
+                    .map_while(|b| {
+                        // in the byte order of the language (a PowerPC image's words are big endian)
+                        let t = ptr_value(b, lang.big_endian).filter(|&t| img.in_reach(t))?;
+                        // a code address with the low bit set is the other instruction set's (ARM:
+                        // Thumb), at the address without it
+                        let low = lang.mode_bit.is_some() && t & 1 == 1;
+                        let t = if low { t & !1 } else { t };
+                        let code = an.is_code(img, t);
+                        if code && low {
+                            tables_modes.insert(t);
+                        }
+                        code.then_some(t)
+                    })
+                    .collect();
                 if run.len() >= 2 {
                     tables_queue.extend(&run);
+                    o += run.len() * w;
+                } else {
+                    o += 4;
                 }
-                run.clear();
             }
         }
         // Discovery's analyzers, run by Ghidra's task queue at Ghidra's priorities. Disassembly

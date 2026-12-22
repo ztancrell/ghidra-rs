@@ -183,3 +183,56 @@ fn stub_to_an_external_entry() {
     assert_eq!(tables(Some((0x5_2000, 0x5_2203))), Ok(vec![(0x1010, vec![0x5_2028])]));
     assert_eq!(tables(None), Err("Unable to load 512 bytes at r0x00052028".to_string()));
 }
+
+/// Pointers in data are looked for at multiples of 4 (Java's "Table Alignment", for 8-byte
+/// pointers too), wherever their block starts: here at 0x125, behind a `.rodata` of 5 bytes.
+#[test]
+fn pointers_in_an_unaligned_block() {
+    // an ET_EXEC stays where it is linked
+    let file = patched(shared_object(), 16, &[elf::ET_EXEC as u8]);
+    let file = patched(file, 0x270 + 64 + 32, &words(&[5]));
+    for table in [0x128, 0x12c] {
+        let img = Image::from_elf(&patched(file.clone(), table, &words(&[0x148, 0x148]))).unwrap();
+        assert!(img.sections.iter().any(|s| (s.addr, s.data.len()) == (0x125, 0x1b)));
+        assert!(img.pointer_data().iter().all(|p| p.0 % 4 == 0));
+        let sl = img.lang.load_sleigh(&img.lang.sla_path()).unwrap();
+        let an = Analysis::run(&img, &sl, &[], false).unwrap();
+        assert!(an.insns.contains_key(&0x148), "the table at {table:#x}");
+    }
+}
+
+/// The EXTERNAL block lies in the last free range with room for it, not always past the highest
+/// block: here `.bss` ends 0xff0 bytes below 4 GiB.
+#[test]
+fn external_block_below_a_high_block() {
+    let file = patched(shared_object(), 16, &[elf::ET_EXEC as u8]);
+    let file = patched(file, 0x1f8 + 6, &[0, 0]); // `_init` is undefined
+    let place = |file: &[u8]| Image::from_elf(file).unwrap().external_block;
+    assert_eq!(place(&file), Some((0x2000, 0x2007)));
+    // the address of `.bss`, the sixth section
+    assert_eq!(place(&patched(file, 0x270 + 6 * 64 + 16, &words(&[0xffff_f000]))), Some((0x2000, 0x2007)));
+}
+
+/// The dynamic table lies in the PT_LOAD that holds the address of PT_DYNAMIC, whatever its own
+/// p_offset says (ElfHeader.parseDynamicTable).
+#[test]
+fn dynamic_table_by_its_address() {
+    let labels = |file: &[u8]| {
+        let mut l = Image::from_elf(file).unwrap().elf_symbols;
+        l.retain(|s| s.1.starts_with("__DT_") || s.1 == "_DYNAMIC");
+        l
+    };
+    let (file, third) = (shared_object(), 64 + 2 * 56);
+    let want = labels(&file);
+    assert_eq!(want.len(), 4);
+    assert_eq!(labels(&patched(file.clone(), third + 8, &words(&[0x10]))), want);
+    // no address or no size: stripped, and the section does not stand in
+    assert!(labels(&patched(file.clone(), third + 16, &words(&[0]))).is_empty());
+    assert!(labels(&patched(file.clone(), third + 32, &words(&[0]))).is_empty());
+    // no PT_DYNAMIC: the section, by its address too
+    let file = patched(file, third, &[elf::PT_NOTE as u8]);
+    assert_eq!(labels(&file), want);
+    // a table the file ends in
+    let section = 0x270 + 3 * 64 + 16;
+    assert!(labels(&patched(file, section, &words(&[0x1160 + 0x7f]))).len() < 4);
+}

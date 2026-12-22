@@ -82,8 +82,9 @@ pub struct Image {
     /// ELF: `e_flags` of the file header, for the rules of its machine (PowerPC64: the ABI version)
     pub elf_flags: u32,
     /// ELF: Java's EXTERNAL block, first and last address (ElfProgramBuilder.createExternalBlock,
-    /// ElfProgramBuilder.java:1546-1568: uninitialized, writable). Not a section here: only the
-    /// facts writer reads it, the analysis and the decompiler see no block there
+    /// ElfProgramBuilder.java:1546-1568: uninitialized, writable). Not a section here: the
+    /// analyzers see no block there. The facts writer reads it, and the decompiler, which finds no
+    /// instruction there (decomp/flow.rs)
     pub external_block: Option<(u64, u64)>,
     /// ELF: where the file header, the program headers and the section headers are loaded, as
     /// (start, end); Java defines their structures there (`pointer_data`)
@@ -198,20 +199,21 @@ impl Image {
     /// The bytes of the image that may hold pointers no analyzer has defined yet, as (address,
     /// bytes): the sections without code, less the file's headers, where Java has structures (the
     /// "Headers" block of a PE; `elf_headers`, not the rest of their block, in an ELF).
-    /// A piece starts at a whole number of words from its section's start.
+    /// A piece starts at a multiple of 4, whatever the size of a pointer: AddressTableAnalyzer's
+    /// "Table Alignment" (`tableAlignment`, 4), which counts from address 0, not from the block.
     pub fn pointer_data(&self) -> Vec<(u64, &[u8])> {
-        let word = u64::from(self.ptr_size());
         let mut headers = self.elf_headers.clone();
         headers.sort_unstable();
         let mut out = Vec::new();
         for s in self.sections.iter().filter(|s| !s.exec && s.name != "Headers") {
-            let (mut at, end) = (0, s.data.len() as u64);
+            let aligned = |a: u64| a.next_multiple_of(4) - s.addr;
+            let (mut at, end) = (aligned(s.addr), s.data.len() as u64);
             for &(lo, hi) in headers.iter().filter(|h| h.0 < s.addr + end && h.1 > s.addr) {
                 let lo = lo.saturating_sub(s.addr);
                 if lo > at {
                     out.push((s.addr + at, &s.data[at as usize..lo as usize]));
                 }
-                at = at.max((hi - s.addr).next_multiple_of(word));
+                at = at.max(aligned(hi));
             }
             if at < end {
                 out.push((s.addr + at, &s.data[at as usize..]));

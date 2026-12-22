@@ -192,7 +192,7 @@ fn load_elf_ppc64be_elfv1() {
     assert_eq!(img.exports, [(0x10_1000, "g".to_string())]);
     // the dynamic table's labels last: the symbols of `.opd` have moved by then, these do not
     let labels: Vec<_> = img.elf_symbols.iter().map(|s| (s.0, s.1.as_str())).collect();
-    let want = [(0x10_1000, "g"), (0x10_c000, "TOC_BASE"), (0x10_0500, "_DYNAMIC"), (0x10_3000, "__DT_PLTGOT")];
+    let want = [(0x10_1000, "g"), (0x10_c000, "TOC_BASE")];
     assert_eq!(labels, want);
     assert!(img.section(".opd").unwrap().readonly);
     // JMP_SLOT of `ext`: its EXTERNAL entry in the first word; of `g`: the words of its descriptor
