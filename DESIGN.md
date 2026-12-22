@@ -186,6 +186,7 @@ Ghidra 1:1", the idea until 2026-12-05.
   System V prototypes, decompiler language x86:LE:64:default:gcc), checked against Java 12.3.
   User's decision. Addresses stay 32-bit for now (Hatred's highest is about 0x5300000; past
   4 GiB fails loudly); widening to 64-bit waits for a binary that needs it.
+  Superseded: 64-bit addresses in the analysis (2026-12-14) and in the ELF loader (2026-12-22).
 - 2026-11-23: The prelude path (ELF) follows Java in the three things that made Hatred's
   `GMalloc` print as `iRam0000000000000000`: non-loaded sections are no part of the image,
   nothing marks them read-only (`Image::bfd_readonly` dropped), and the prelude carries the

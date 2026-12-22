@@ -16,8 +16,13 @@ fn words(v: &[u64]) -> Vec<u8> {
 /// - segment 1, rw-, 0x1160 to 0x11f0: `.dynamic`, `.data.rel.ro` at 0x11d0, `.data` at 0x11d8
 ///   and `.bss` at 0x11e0; PT_GNU_RELRO is its first two sections.
 fn shared_object() -> Vec<u8> {
+    object_at(0)
+}
+
+/// The same file with `base` added to its addresses.
+fn object_at(base: u64) -> Vec<u8> {
     let phdr = |kind: u32, flags: u32, off: u64, addr: u64, filesz: u64, memsz: u64| {
-        words(&[u64::from(flags) << 32 | u64::from(kind), off, addr, addr, filesz, memsz, 8])
+        words(&[u64::from(flags) << 32 | u64::from(kind), off, base + addr, base + addr, filesz, memsz, 8])
     };
     let phdrs = [
         phdr(elf::PT_LOAD, elf::PF_R | elf::PF_X, 0, 0, 0x160, 0x160),
@@ -28,17 +33,17 @@ fn shared_object() -> Vec<u8> {
     .concat();
     let dynamic = words(&[
         elf::DT_STRTAB.into(),
-        0x120,
+        base + 0x120,
         elf::DT_SYMTAB.into(), // the address has a label: none
-        0x120,
+        base + 0x120,
         elf::DT_INIT.into(),
-        0x140,
+        base + 0x140,
         elf::DT_FINI.into(), // no address: none
         0,
         elf::DT_STRSZ.into(), // not an address: none
         0x150,
         elf::DT_GNU_HASH.into(), // in no block: a label all the same
-        0x9000,
+        base + 0x9000,
         elf::DT_NULL.into(),
         0,
     ]);
@@ -56,14 +61,15 @@ fn shared_object() -> Vec<u8> {
     ];
     let (mut names, mut shdrs) = (b"\0_init\0".to_vec(), vec![0; 64]);
     for (name, kind, flags, addr, off, size, link, entsize) in sections {
+        let addr = if flags == 0 { 0 } else { base + addr };
         shdrs.extend(words(&[u64::from(kind) << 32 | names.len() as u64, flags, addr, off, size, link, 8, entsize]));
         names.extend(name.bytes().chain([0]));
     }
     names.resize(0x60, 0);
     // `_init`, a global function of section 2 at 0x140
-    let symtab = [vec![0; 0x18], words(&[2 << 48 | 0x12 << 32 | 1, 0x140, 0])].concat();
+    let symtab = [vec![0; 0x18], words(&[2 << 48 | 0x12 << 32 | 1, base + 0x140, 0])].concat();
     let mut f = vec![0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    f.extend(words(&[1 << 32 | u64::from(elf::EM_X86_64) << 16 | u64::from(elf::ET_DYN), 0x140, 64, 0x270]));
+    f.extend(words(&[1 << 32 | u64::from(elf::EM_X86_64) << 16 | u64::from(elf::ET_DYN), base + 0x140, 64, 0x270]));
     f.extend([0, 0, 0, 0, 64, 0, 56, 0, 4, 0, 64, 0, 9, 0, 8, 0]);
     f.extend([phdrs, vec![0x11; 0x10], vec![0; 0x10], vec![0xc3; 0x10], vec![0xcc; 0x10], dynamic].concat());
     f.extend([vec![0x22; 0x10], symtab, names, shdrs].concat());
@@ -143,20 +149,6 @@ fn elf_headers_are_no_pointers() {
     assert_eq!(scan(&patched(file, 56, &[3])), (Some((fourth as u64, 56)), true));
 }
 
-/// A PT_LOAD past 32 bits that no section lies in is left out with a note, a section there is an
-/// error.
-#[test]
-fn elf_segment_past_32_bits() {
-    let high = words(&[u64::from(elf::PF_R) << 32 | u64::from(elf::PT_LOAD), 0, 2 << 32, 2 << 32, 0x10, 0x10]);
-    let img = Image::from_elf(&patched(shared_object(), 64 + 3 * 56, &high)).unwrap();
-    assert_eq!(img.sections.len(), 8);
-    assert_eq!(img.elf_notes.len(), 1);
-    assert!(img.elf_notes[0].starts_with("segment 3 is not loaded: "), "{}", img.elf_notes[0]);
-    assert!(Image::from_elf(&shared_object()).unwrap().elf_notes.is_empty());
-    // the address of `.data`, the fifth section
-    assert!(Image::from_elf(&patched(shared_object(), 0x270 + 5 * 64 + 16, &words(&[2 << 32]))).is_err());
-}
-
 /// A PLT stub whose pointer is read-only jumps to an entry of Java's EXTERNAL block, which has no
 /// bytes: flow is truncated there and the function keeps its jump tables. An address in no block
 /// at all still ends the decompile.
@@ -201,18 +193,6 @@ fn pointers_in_an_unaligned_block() {
     }
 }
 
-/// The EXTERNAL block lies in the last free range with room for it, not always past the highest
-/// block: here `.bss` ends 0xff0 bytes below 4 GiB.
-#[test]
-fn external_block_below_a_high_block() {
-    let file = patched(shared_object(), 16, &[elf::ET_EXEC as u8]);
-    let file = patched(file, 0x1f8 + 6, &[0, 0]); // `_init` is undefined
-    let place = |file: &[u8]| Image::from_elf(file).unwrap().external_block;
-    assert_eq!(place(&file), Some((0x2000, 0x2007)));
-    // the address of `.bss`, the sixth section
-    assert_eq!(place(&patched(file, 0x270 + 6 * 64 + 16, &words(&[0xffff_f000]))), Some((0x2000, 0x2007)));
-}
-
 /// The dynamic table lies in the PT_LOAD that holds the address of PT_DYNAMIC, whatever its own
 /// p_offset says (ElfHeader.parseDynamicTable).
 #[test]
@@ -235,4 +215,110 @@ fn dynamic_table_by_its_address() {
     // a table the file ends in
     let section = 0x270 + 3 * 64 + 16;
     assert!(labels(&patched(file, section, &words(&[0x1160 + 0x7f]))).len() < 4);
+}
+
+/// The file offsets of the section headers of `.data` and `.bss`, the fifth and the sixth.
+const DATA: usize = 0x270 + 5 * 64;
+const BSS: usize = 0x270 + 6 * 64;
+
+/// `shared_object` at `base` as an ET_EXEC, which stays where it is linked, with `_init` undefined.
+fn executable(base: u64) -> Vec<u8> {
+    patched(patched(object_at(base), 16, &[elf::ET_EXEC as u8]), 0x1f8 + 6, &[0, 0])
+}
+
+/// `file` with an allocated SHT_RELA section at `at` of the relocations `relas` against `.symtab`:
+/// (place, type, symbol, addend). The section headers move to the end.
+fn with_rela(mut file: Vec<u8>, at: u64, relas: &[(u64, u32, u64, u64)]) -> Vec<u8> {
+    let mut shdrs = file[0x270..].to_vec();
+    let (off, size) = (file.len() as u64, 24 * relas.len() as u64);
+    file.extend(relas.iter().flat_map(|r| words(&[r.0, r.2 << 32 | u64::from(r.1), r.3])));
+    shdrs.extend(words(&[u64::from(elf::SHT_RELA) << 32, 2, at, off, size, 7, 8, 24]));
+    let shoff = words(&[file.len() as u64]);
+    file.extend(shdrs);
+    patched(patched(file, 40, &shoff), 60, &[10])
+}
+
+/// The 8 bytes at `a`, as the image has them.
+fn word_at(img: &Image, a: u64) -> u64 {
+    let s = img.block_of(a).unwrap();
+    let o = (a - s.addr) as usize;
+    u64::from_le_bytes(s.data[o..o + 8].try_into().unwrap())
+}
+
+/// A file linked above 4 GiB: its blocks, labels, functions and relocations have their whole
+/// addresses, the EXTERNAL block lies past its last block, and its code is analyzed.
+#[test]
+fn elf_above_4_gib() {
+    let base = 0x2_0000_0000;
+    let relas = [(base + 0x11d0, elf::R_X86_64_GLOB_DAT, 1, 0), (base + 0x11d8, elf::R_X86_64_64, 1, 4)];
+    let img = Image::from_elf(&with_rela(executable(base), base + 0x3000, &relas)).unwrap();
+    assert!(img.elf_notes.is_empty(), "{:?}", img.elf_notes);
+    assert_eq!(img.unapplied_relocs, 0);
+    let mut blocks: Vec<_> = img.sections.iter().map(|s| s.addr - base).collect();
+    blocks.sort_unstable();
+    assert_eq!(blocks, [0, 0x120, 0x140, 0x150, 0x1160, 0x11d0, 0x11d8, 0x11e0, 0x3000]);
+    let external = base + 0x4000;
+    assert_eq!(img.external_block, Some((external, external + 7)));
+    assert_eq!((word_at(&img, base + 0x11d0), word_at(&img, base + 0x11d8)), (external, external + 4));
+    assert_eq!(img.got_external.get(&(base + 0x11d0)), Some(&external));
+    assert_eq!(img.entry, Some(base + 0x140));
+    assert!(img.elf_symbols.contains(&(base + 0x140, "__DT_INIT".to_string())));
+    let sl = img.lang.load_sleigh(&img.lang.sla_path()).unwrap();
+    let an = Analysis::run(&img, &sl, &[], false).unwrap();
+    assert!(an.insns.contains_key(&(base + 0x140)) && an.funcs.contains(&(base + 0x140)));
+}
+
+/// A PT_LOAD past 32 bits that no section lies in is a block, and so is a section there
+/// (Superseded: the one was left out with a note, the other an error).
+#[test]
+fn elf_segment_past_32_bits() {
+    let high = words(&[u64::from(elf::PF_R) << 32 | u64::from(elf::PT_LOAD), 0, 2 << 32, 2 << 32, 0x10, 0x10]);
+    let img = Image::from_elf(&patched(shared_object(), 64 + 3 * 56, &high)).unwrap();
+    assert!(img.elf_notes.is_empty());
+    let block = img.block_of((2 << 32) + 0x10_0000).unwrap();
+    assert_eq!((block.name.as_str(), block.data.len()), ("segment_3", 0x10));
+    let img = Image::from_elf(&patched(shared_object(), DATA + 16, &words(&[2 << 32]))).unwrap();
+    assert_eq!(img.section(".data").map(|s| s.addr), Some((2 << 32) + 0x10_0000));
+}
+
+/// The EXTERNAL block lies in the last free range with room for it. The space of a 64-bit file
+/// goes on past 4 GiB, so it is past a `.bss` that ends 0xff0 bytes below (Superseded: below that
+/// one); it is not past one that near the end of the space.
+#[test]
+fn external_block_and_a_high_block() {
+    let place = |bss: u64| Image::from_elf(&patched(executable(0), BSS + 16, &words(&[bss]))).unwrap().external_block;
+    assert_eq!(place(0x11e0), Some((0x2000, 0x2007)));
+    assert_eq!(place(0xffff_f000), Some((1 << 32, (1 << 32) + 7)));
+    assert_eq!(place(0xffff_ffff_ffff_e000), Some((0x2000, 0x2007)));
+}
+
+/// Sizes and addresses a crafted file may have: refused or left out, with no panic and no
+/// allocation of their size.
+#[test]
+fn hostile_sizes_and_addresses() {
+    // a `.bss` of 1 TiB, and two that have more than 4 GiB together
+    let bss = |file: Vec<u8>, at: u64, size: u64| patched(file, BSS + 16, &words(&[at, 0x1e0, size]));
+    assert!(Image::from_elf(&bss(executable(0), 0x11e0, 1 << 40)).is_err());
+    let two = patched(executable(0), DATA + 4, &[elf::SHT_NOBITS as u8]);
+    let two = patched(two, DATA + 16, &words(&[1 << 40, 0x1d8, 0xc000_0000]));
+    assert!(Image::from_elf(&bss(two, 1 << 33, 0xc000_0000)).is_err());
+    // blocks that leave the space, or reach its last page
+    for (at, size) in [(u64::MAX - 3, 8), (0x1000, u64::MAX), (u64::MAX, 1), (u64::MAX - 0xfff, 0x10)] {
+        let img = Image::from_elf(&bss(executable(0), at, size)).unwrap();
+        assert!(img.section(".bss").is_none() && img.elf_notes.len() == 1, "{at:#x}: {:?}", img.elf_notes);
+        assert!(img.elf_notes[0].starts_with("section .bss is not loaded: "));
+    }
+    // relocations, a symbol, the entry point and the arrays at the end of the space
+    let relas = [u64::MAX, u64::MAX - 6, 0x11d8].map(|a| (a, elf::R_X86_64_64, 1, u64::MAX));
+    let file = patched(with_rela(executable(0), 0x3000, &relas), 24, &words(&[u64::MAX]));
+    let file = patched(file, 0x1f8 + 6, &[2, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+    let arrays = [elf::DT_INIT_ARRAY, elf::DT_INIT_ARRAYSZ].map(|tag| [u64::from(tag), u64::MAX]);
+    let img = Image::from_elf(&patched(file, 0x160, &words(&arrays.concat()))).unwrap();
+    assert_eq!(img.unapplied_relocs, 2);
+    let sl = img.lang.load_sleigh(&img.lang.sla_path()).unwrap();
+    assert!(Analysis::run(&img, &sl, &[], false).is_ok());
+    // code in two places too far apart for the analysis, which keeps a byte per address between
+    let far = patched(executable(0), DATA + 8, &words(&[6, 1 << 46]));
+    let err = Analysis::run(&Image::from_elf(&far).unwrap(), &sl, &[], false).err().unwrap();
+    assert!(err.starts_with("the executable sections span more than 4 GiB"), "{err}");
 }

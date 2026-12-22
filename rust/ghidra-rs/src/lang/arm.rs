@@ -56,7 +56,7 @@ impl ElfMachine for ArmElf {
     }
 
     fn relocate(&self, cx: &mut RelocCx, r: &Reloc) -> Result<bool, String> {
-        let old = cx.img.read_u32(r.at.into()).unwrap_or(0);
+        let old = cx.img.read_u32(r.at).unwrap_or(0);
         let slot = r.kind == elf::R_ARM_JUMP_SLOT;
         let addend = if slot { 0 } else { old };
         Ok(match r.kind {
@@ -72,15 +72,10 @@ impl ElfMachine for ArmElf {
     /// ARM_ElfExtension.evaluateElfSymbol: `$t` and `$a` store TMode and are no symbols, as
     /// `$d` and `$b`; a function symbol with the low bit set is Thumb code at the address
     /// without it.
-    fn evaluate_symbol(
-        &self,
-        img: &mut Image,
-        s: &ElfSym,
-        moved: &dyn Fn(u64) -> Result<u32, String>,
-    ) -> Result<Option<u64>, String> {
+    fn evaluate_symbol(&self, img: &mut Image, s: &ElfSym, moved: &dyn Fn(u64) -> u64) -> Result<Option<u64>, String> {
         let mapping = |c: &str| s.name == c || s.name.starts_with(&format!("{c}."));
         if mapping("$t") || mapping("$a") {
-            img.context_marks.push((moved(s.value)?.into(), "TMode", mapping("$t").into()));
+            img.context_marks.push((moved(s.value), "TMode", mapping("$t").into()));
         }
         if ["$t", "$a", "$d", "$b"].iter().any(|c| mapping(c)) {
             return Ok(None);
@@ -88,17 +83,17 @@ impl ElfMachine for ArmElf {
         let thumb = s.kind == elf::STT_FUNC && s.value & 1 != 0;
         let value = s.value & !u64::from(thumb);
         if thumb {
-            img.context_marks.push((moved(value)?.into(), "TMode", 1));
+            img.context_marks.push((moved(value), "TMode", 1));
         }
         Ok(Some(value))
     }
 
     /// ARM_ElfExtension.creatingFunction: an entry with the low bit set is Thumb code at the
     /// address without it, and so is one at 2 past a multiple of 4.
-    fn creating_function(&self, img: &mut Image, v: u32) -> u32 {
+    fn creating_function(&self, img: &mut Image, v: u64) -> u64 {
         let a = v & !1;
         if v & 1 != 0 || a % 4 == 2 {
-            img.context_marks.push((a.into(), "TMode", 1));
+            img.context_marks.push((a, "TMode", 1));
         }
         a
     }
@@ -111,16 +106,15 @@ impl ElfMachine for ArmElf {
     // lean: as `Ppc32Elf::process_got_plt` has it, per machine. Upgrade: in the loader
     fn process_got_plt(&self, cx: &mut RelocCx) -> Result<(), String> {
         let img = &mut *cx.img;
-        let in_image = |img: &Image, v: u32| {
-            img.sections.iter().any(|s| u64::from(v) >= s.addr && ((u64::from(v) - s.addr) as usize) < s.data.len())
-                || img.external_block.is_some_and(|(lo, hi)| (lo..=hi).contains(&u64::from(v)))
+        let in_image = |img: &Image, v: u64| {
+            img.block_of(v).is_some() || img.external_block.is_some_and(|(lo, hi)| (lo..=hi).contains(&v))
         };
         let mut pointers = Vec::new();
         for s in img.sections.iter().filter(|s| s.name.starts_with(".got") && s.zero_tail == 0) {
             for (i, w) in s.data.as_chunks::<4>().0.iter().enumerate() {
-                let v = u32::from_le_bytes(*w);
+                let v = u64::from(u32::from_le_bytes(*w));
                 if in_image(img, v) {
-                    pointers.push((s.addr + 4 * i as u64, v.into()));
+                    pointers.push((s.addr + 4 * i as u64, v));
                 }
             }
         }

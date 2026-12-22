@@ -94,15 +94,15 @@ impl ElfMachine for Aarch64Elf {
     // first entry without relocation. Upgrade: both, with a sample that has them
     fn process_got_plt(&self, cx: &mut RelocCx) -> Result<(), String> {
         let img = &mut *cx.img;
-        let in_image = |img: &Image, v: u32| {
-            img.sections.iter().any(|s| u64::from(v) >= s.addr && ((u64::from(v) - s.addr) as usize) < s.data.len())
-                || img.external_block.is_some_and(|(lo, hi)| (lo..=hi).contains(&u64::from(v)))
+        let in_image = |img: &Image, v: u64| {
+            img.block_of(v).is_some() || img.external_block.is_some_and(|(lo, hi)| (lo..=hi).contains(&v))
         };
         let mut pointers = Vec::new();
         for s in img.sections.iter().filter(|s| s.name.starts_with(".got") && s.zero_tail == 0) {
             for (i, w) in s.data.as_chunks::<8>().0.iter().enumerate() {
-                if let Some(v) = u32::try_from(u64::from_le_bytes(*w)).ok().filter(|&v| in_image(img, v)) {
-                    pointers.push((s.addr + 8 * i as u64, v.into()));
+                let v = u64::from_le_bytes(*w);
+                if in_image(img, v) {
+                    pointers.push((s.addr + 8 * i as u64, v));
                 }
             }
         }

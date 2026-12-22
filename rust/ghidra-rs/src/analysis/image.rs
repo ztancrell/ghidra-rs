@@ -213,7 +213,7 @@ impl Image {
                 if lo > at {
                     out.push((s.addr + at, &s.data[at as usize..lo as usize]));
                 }
-                at = at.max(aligned(hi));
+                at = at.max(aligned(hi.min(s.addr + end)));
             }
             if at < end {
                 out.push((s.addr + at, &s.data[at as usize..]));
@@ -226,6 +226,13 @@ impl Image {
         self.sections.iter().find(|s| a >= s.addr && ((a - s.addr) as usize) < s.data.len())
     }
 
+    /// Where the `n` bytes at `a` lie: the section that holds them all, and their offset in it.
+    pub(crate) fn span(&self, a: u64, n: usize) -> Option<(usize, usize)> {
+        self.sections.iter().enumerate().find_map(|(i, s)| {
+            let o = usize::try_from(a.checked_sub(s.addr)?).ok()?;
+            (n <= s.data.len().checked_sub(o)?).then_some((i, o))
+        })
+    }
     pub fn read_u32(&self, a: u64) -> Option<u32> {
         let s = self.block_of(a)?;
         let o = (a - s.addr) as usize;

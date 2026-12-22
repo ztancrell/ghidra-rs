@@ -77,8 +77,8 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
     with TMode, the constants, the `tbb`/`tbh` switch).
 
   Addresses are `u64` throughout (2026-12-14): `Image`, `Ins`, `Analysis`, the queue, and what
-  the console, the MCP server, the scripts and the facts take from them. No loader makes an
-  image above 4 GiB yet (the ELF, raw and hex loaders refuse one, `from_macho` moves it down);
+  the console, the MCP server, the scripts and the facts take from them. The ELF loader makes an
+  image above 4 GiB (2026-12-22); the raw and hex loaders refuse one, `from_macho` moves it down;
   what the analysis used to refuse as "past 32 bits" it refuses only where the address leaves
   the image (`Image::in_reach`).
 
@@ -6769,8 +6769,8 @@ The loader, `Image::from_elf` (ElfProgramBuilder.load, the parts analysis reads)
   zero-filled and unmapped for the decompiler, `.tbss` left out (it overlaps the next section),
   the `.got` blocks read-only (processGOTSections); image base 0x100000 for a shared object or
   PIE whose lowest PT_LOAD of the first 20 program headers is at 0 (ElfHeader.findImageBase,
-  ElfLoaderOptionsFactory.IMAGE64_BASE_DEFAULT); every section must end below 4 GiB
-  (the ELF loader and its handlers keep 32-bit addresses. Superseded: "`Analysis` keeps `u32` addresses": 64-bit ones since 2026-12-14), checked before a `.bss` is allocated, else the load
+  ElfLoaderOptionsFactory.IMAGE64_BASE_DEFAULT); a block that leaves the space of the file's class is left out with a warning, as Java skips it, and
+  the blocks have less than 4 GiB together, checked before a `.bss` is allocated, else the load
   fails; a relocatable object (ET_REL, `.o`) fails as not ported (Java packs its sections,
   ElfProgramBuilder.java:3490-3500);
 - the dynamic relocations of X86_64_ElfRelocationHandler: RELATIVE, RELATIVE64, IRELATIVE and
@@ -11238,8 +11238,8 @@ with output sent to `/dev/null`:
 
 ## Limits
 
-- Addresses (2026-12-14): the analysis keeps 64-bit addresses, and no loader makes an image
-  above 4 GiB yet: `Image::from_elf`, the raw and the hex loaders refuse one, `Image::from_macho`
+- Addresses: the analysis keeps 64-bit addresses (2026-12-14), and `Image::from_elf` makes an image
+  above 4 GiB (2026-12-22; its executable sections may span 4 GiB at most). The raw and the hex loaders refuse one, `Image::from_macho`
   moves it below 4 GiB, a PE32 and a PRX are 32-bit formats. A test makes such an image by hand
   (`code_above_4_gib_is_analyzed`, `ghidra-rs/tests/aarch64.rs`).
 - Two processor families: x86 (`x86-64.sla` and the 32-bit `x86.sla`) and, in `disasm` only,

@@ -561,7 +561,7 @@ fn read_seeds(path: &str) -> Result<Vec<u64>, String> {
     let lines = text.lines().filter(|l| l.starts_with("0x"));
     let entry = |l: &str| {
         let a = l.split(',').next().unwrap_or("");
-        u32::from_str_radix(&a[2..], 16).map(u64::from).map_err(|e| format!("{path}: {a}: {e}"))
+        u64::from_str_radix(&a[2..], 16).map_err(|e| format!("{path}: {a}: {e}"))
     };
     lines.map(entry).collect()
 }
@@ -845,7 +845,7 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
             .into_iter()
             .filter_map(|f| {
                 // the import adds the image base adjustment itself (programBaseAddressFixup)
-                let a = u64::from(u32::try_from(f.addr).ok()?);
+                let a = f.addr;
                 let facts = protos.remove(&f.addr)?;
                 Some((
                     a,

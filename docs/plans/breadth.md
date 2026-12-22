@@ -106,7 +106,7 @@ when the wave before reports.
 | Word-addressed space (`wordsize` other than 1) | not handled as far as `grep` shows: `sla.rs` and `sleigh.rs` never mention a word size. Superseded (2026-12-14, `w1-engine`): ported, `Space::word_size` and `Sleigh::wrap`, measured on Toy `wordSize2` and avr8 | Atmel avr8 (`code`), CP1600, PIC (`CODE`, `rom`, `HWSTACK`), Toy `wordSize2`; NDS32 and RISCV for the `csreg` space only |
 | More than one ram space | decode: not checked. Analysis: `Image` is one flat space (`analysis.rs:27-57`) | 8048, 8051, 8085, Atmel, BPF, eBPF, JVM, Loongarch, M8C, NDS32, PIC, RISCV, V850, Z80 |
 | Segmented addresses (`<segmented_address>`, the `segment()` op) | the decompiler has `<segmentop>` (`decomp/userop.rs`, `decomp/rules/segment.rs`); the analysis has no segment model | x86 Real Mode and Protected Mode; HCS12 (21 lines); Z80 (13 lines) |
-| Addresses wider than 32 bits in the analysis | **Done in the analysis** (wave 1 item 2): `Image` and `Analysis` keep `u64` addresses. Superseded: "`Image` keeps addresses as `u32` (`entry`, `exports`, `elf_funcs`)". Open: no loader makes an image above 4 GiB yet (4.1) | any 64-bit image mapped above 4 GiB |
+| Addresses wider than 32 bits in the analysis | **Done in the analysis** (wave 1 item 2): `Image` and `Analysis` keep `u64` addresses. Superseded: "`Image` keeps addresses as `u32` (`entry`, `exports`, `elf_funcs`)". The ELF loader makes an image above 4 GiB (2026-12-22, `../ports/elf-loader.md`); the Mach-O, raw and hex loaders do not (4.1). Superseded: "Open: no loader makes an image above 4 GiB yet" | any 64-bit image mapped above 4 GiB |
 | Big endian | decode yes; analysis through the flag `Image::ppc`; the decompiler stops loudly (README, "PowerPC, step 1") | 68000, 8051, CP1600, HCS08, HCS12, JVM, M8C, MC6800, PA-RISC, Sparc, SuperH, and every BE id |
 | Stack that grows up (`growth="positive"`) | the decompiler refuses it: `decomp/cspec.rs:155` | 8048, 8051, CP1600, M8C, PA-RISC, PIC, Toy `posStack` |
 | `cpool`, `newobject` and Java-side p-code injection (`dynamic="true"`) | `sleigh.rs:99` names the `CPOOLREF` op; no port of `ConstantPoolJava`, `ConstantPoolDex` or `PcodeInjectLibrary*` (no hit in `src`) | Dalvik, JVM |
@@ -564,14 +564,16 @@ Ground rules proposed for every wave:
     (`code_above_4_gib_is_analyzed`, `rust/ghidra-rs/tests/aarch64.rs`).
   - Left as it was, each a follow-up, because lifting it changes measured output or needs a
     handler widened first:
-    - `Image::from_elf` refuses a file with an address past 32 bits (a MIPS n64 executable that
-      is not a PIE among them): `RelocCx`, `Reloc` and the handlers of `lang/` keep `u32`;
+    - (done 2026-12-22, section 4.2, "Queued first") `Image::from_elf` loads a file with addresses past
+      32 bits, and so do `RelocCx`, `Reloc` and the handlers of `lang/`. Superseded: "refuses" one;
     - `Image::from_macho` moves an image linked past 4 GiB down to 0x10000000;
     - the raw and the hex loaders refuse a block past 32 bits;
     - a flow, a pointer or a folded address past 32 bits that leaves the image is refused as
       before (`Image::in_reach`), where Java keeps a reference outside memory;
-    - the console, the MCP server and the scripts parse an address of at most 32 bits;
-    - `--abi-callers` and the data accesses of the facts cut a constant to 32 bits, as before.
+    - `edit`, `export` and the scripts behind them parse an address of at most 32 bits: they take a
+      32-bit PE only. The console, the MCP server and `--seeds` take 64 (2026-12-22);
+    - `--abi-callers` cuts a constant to 32 bits, as before (a 32-bit PE only). The data accesses of the
+      facts keep 64 for a 64-bit program (2026-12-22).
 
 ### 4.2 Wave 2
 
@@ -579,13 +581,14 @@ Queued first (2026-12-14, the user's decision), before item 1:
 
 1. Shared ELF loader: block permissions from `PT_LOAD` segments, `PT_GNU_RELRO` read-only, the
    `segment_N` header block, `_DYNAMIC`/`__DT_*` labels (Java's `ElfProgramBuilder`); re-measure
-   every ELF processor after. Built (2026-12-22, on the branch `w2-elf-loader`, not merged;
+   every ELF processor after. **Done** (2026-12-22, merged to master as `eda95cd7b8`;
    [ports/elf-loader.md](../ports/elf-loader.md)): blocks and permissions are Java's on every
    sample but for a `.bss` with a COPY relocation. Execute from the segment is kept apart
    (`Image::block_exec`): the analyzers move to it in items 1 and 4.
    Then, as its own commit (2026-12-22, the user's decision): load an ELF file with addresses past
    32 bits (`Image::from_elf`, `RelocCx`, `Reloc` and the handlers of `lang/`; section 4.1, "Left
-   as it was"). It can move measured numbers, so it is measured apart from the change before it.
+   as it was"). Built (2026-12-22, on the branch `w2-elf-64bit`, not merged; the same note, "Addresses
+   past 32 bits"): files linked above 4 GiB import as in Java, and no sample below moves.
 2. Mach-O chained fixups (`LC_DYLD_CHAINED_FIXUPS`), measured on an lld-linked executable.
 
 | # | Item | Needs | Owns | Check and input | Java lines |

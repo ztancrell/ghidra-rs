@@ -55,7 +55,7 @@ pub struct Defined {
 /// One relocation of a table.
 pub struct Reloc {
     /// where it applies, in the image
-    pub at: u32,
+    pub at: u64,
     /// its type
     pub kind: u32,
     /// its addend; None in an `SHT_REL` table, where the word in place is the addend
@@ -101,13 +101,13 @@ pub trait ElfMachine: Sync {
         &self,
         _img: &mut Image,
         s: &ElfSym,
-        _moved: &dyn Fn(u64) -> Result<u32, String>,
+        _moved: &dyn Fn(u64) -> u64,
     ) -> Result<Option<u64>, String> {
         Ok(Some(s.value))
     }
 
     /// ElfExtension.creatingFunction: the address of the code an entry point names.
-    fn creating_function(&self, _img: &mut Image, a: u32) -> u32 {
+    fn creating_function(&self, _img: &mut Image, a: u64) -> u64 {
         a
     }
 
@@ -141,17 +141,14 @@ pub struct RelocCx<'a> {
 }
 
 impl RelocCx<'_> {
-    fn slot(&self, at: u32) -> Option<usize> {
-        self.img
-            .sections
-            .iter()
-            .position(|s| u64::from(at) >= s.addr && (u64::from(at) - s.addr) as usize + self.word <= s.data.len())
+    fn slot(&self, at: u64) -> Option<(usize, usize)> {
+        self.img.span(at, self.word)
     }
 
     /// The word at `at`, of the file's class and byte order; None where no section holds it whole.
-    pub fn word(&self, at: u32) -> Option<u64> {
-        let sec = &self.img.sections[self.slot(at)?];
-        let (o, mut b) = ((u64::from(at) - sec.addr) as usize, [0u8; 8]);
+    pub fn word(&self, at: u64) -> Option<u64> {
+        let (i, o) = self.slot(at)?;
+        let (sec, mut b) = (&self.img.sections[i], [0u8; 8]);
         Some(if self.img.lang.big_endian {
             b[8 - self.word..].copy_from_slice(&sec.data[o..o + self.word]);
             u64::from_be_bytes(b)
@@ -162,11 +159,10 @@ impl RelocCx<'_> {
     }
 
     /// Write the word at `at` (the low bytes of `v`); false where no section holds it whole.
-    pub fn put(&mut self, at: u32, v: u64) -> bool {
-        let Some(i) = self.slot(at) else { return false };
+    pub fn put(&mut self, at: u64, v: u64) -> bool {
+        let Some((i, o)) = self.slot(at) else { return false };
         let (w, big) = (self.word, self.img.lang.big_endian);
         let sec = &mut self.img.sections[i];
-        let o = (u64::from(at) - sec.addr) as usize;
         match big {
             true => sec.data[o..o + w].copy_from_slice(&v.to_be_bytes()[8 - w..]),
             false => sec.data[o..o + w].copy_from_slice(&v.to_le_bytes()[..w]),
@@ -175,13 +171,13 @@ impl RelocCx<'_> {
     }
 
     /// Add `delta` to the word at `at`; false where no section holds it whole.
-    pub fn add_in_place(&mut self, at: u32, delta: u64) -> bool {
+    pub fn add_in_place(&mut self, at: u64, delta: u64) -> bool {
         self.word(at).is_some_and(|v| self.put(at, v.wrapping_add(delta)))
     }
 
     /// The address in the image of an address of the file: moved with the image base.
-    pub fn moved(&self, a: u64) -> Result<u32, String> {
-        moved_by(self.adjust, a)
+    pub fn moved(&self, a: u64) -> u64 {
+        moved_by(self.adjust, a, self.word as u64)
     }
 
     /// The value of the first entry of the dynamic table with this tag.
@@ -227,19 +223,20 @@ impl RelocCx<'_> {
         let entry = self.ext_of.get(&r.key).map(|x| self.img.externals[*x].addr);
         let v = entry.map(|a| fit(a.wrapping_add(addend), self.word as u64));
         if import {
-            self.img.imports.insert(r.at.into(), ("<EXTERNAL>".to_string(), name.clone()));
+            self.img.imports.insert(r.at, ("<EXTERNAL>".to_string(), name.clone()));
             if let Some(v) = v {
-                let v32 = u32::try_from(v).map_err(|_| format!("GOT slot {:#x}: {v:#x} is past 32 bits", r.at))?;
-                self.img.got_external.insert(r.at.into(), v32.into());
+                self.img.got_external.insert(r.at, v);
             }
         }
         Ok(v.is_some_and(|v| self.put(r.at, v)))
     }
 }
 
-/// `a` moved by `adj`, where the image base was moved; an address past 32 bits is an error.
-fn moved_by(adj: u64, a: u64) -> Result<u32, String> {
-    a.checked_add(adj).and_then(|a| u32::try_from(a).ok()).ok_or(format!("address {a:#x} + {adj:#x} is past 32 bits"))
+/// `a` moved by `adj`, where the image base was moved, in the address space of a file with words of
+/// `word` bytes: it wraps there, as AddressSpace.getTruncatedAddress does (getDefaultAddress,
+/// ElfProgramBuilder.java:2901-2904).
+fn moved_by(adj: u64, a: u64, word: u64) -> u64 {
+    fit(a.wrapping_add(adj), word)
 }
 
 /// `v` as a word of `word` bytes holds it.
@@ -276,7 +273,7 @@ impl Image {
     ///   `externals`, `got_external`); the slots hold the entry's address as in Java, an
     ///   address in no section here.
     ///
-    /// Addresses must fit in 32 bits.
+    /// Addresses are those of the file's class: 32 bits, where they wrap, or 64.
     pub fn from_elf(bytes: &[u8]) -> Result<Image, String> {
         let lang = lang::for_elf(bytes)?;
         let machine = lang.elf_machine.ok_or(format!("{}: no ELF loader is ported (decoded only)", lang.id))?;
@@ -424,17 +421,30 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
         (true, 8) => 0x10_0000,
         (true, _) => 0x1_0000,
     };
-    let moved = |a: u64| moved_by(adj, a);
+    let moved = |a: u64| moved_by(adj, a, word);
     let mut img = Image { lang, format: Format::Elf, elf_adjust: adj, elf_flags: hdr.e_flags(e), ..Image::default() };
     let sections = hdr.sections(e, bytes).map_err(|e| e.to_string())?;
-    // a block must lie below 4 GiB as a whole (the loader and its handlers keep 32-bit
-    // addresses: `moved_by`): its address in the image. The one place that checks it
+    // the last address of the file's space
+    let top = if word == 8 { u64::MAX } else { u32::MAX.into() };
+    // the address of a block in the image. One that does not lie in the space as a whole is left
+    // out, with a note, as Java skips it (isValidRange, 3301 and 3533)
+    // lean: one that reaches the last 0x1000 bytes of a 64-bit space is left out too, where Java
+    // has it: the analyzers add an instruction's length or a pointer's size to an address of a
+    // block unchecked. Upgrade: checked sums there, with a file that has such a block
+    let last = if word == 8 { top - 0x1000 } else { top };
     let place = |name: &str, at: u64, size: u64| -> Result<u64, String> {
-        let addr = u64::from(moved(at)?);
-        if size > (1 << 32) - addr {
-            return Err(format!("section {name} at {addr:#x}, {size:#x} bytes, ends past 32 bits"));
-        }
-        Ok(addr)
+        let addr = moved(at);
+        let fits = addr.checked_add(size - 1).is_some_and(|end| end <= last);
+        fits.then_some(addr)
+            .ok_or(format!("{name} is not loaded: {size:#x} bytes at {addr:#x} leave the address space"))
+    };
+    // lean: the blocks of a file have less than 4 GiB together, so that a size in a crafted one
+    // allocates no more; Java takes 16 GiB (checkBlockLimit, 3668-3692). Upgrade: a block without
+    // bytes for a `.bss`
+    let mut room = u64::from(u32::MAX);
+    let mut take = |name: &str, size: u64| -> Result<(), String> {
+        room = room.checked_sub(size).ok_or(format!("{name}, {size:#x} bytes: the blocks have more than 4 GiB"))?;
+        Ok(())
     };
     for s in sections.iter() {
         let (flags, size) = (u(s.sh_flags(e)), u(s.sh_size(e)));
@@ -446,9 +456,16 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
             continue;
         }
         let nobits = s.sh_type(e) == elf::SHT_NOBITS;
-        // checked before a `.bss` is allocated
         let at = u(s.sh_addr(e));
-        let addr = place(&name, at, size)?;
+        let addr = match place(&format!("section {name}"), at, size) {
+            Ok(addr) => addr,
+            Err(why) => {
+                img.elf_notes.push(why);
+                continue;
+            }
+        };
+        // checked before a `.bss` is allocated
+        take(&name, size)?;
         let size = size as usize;
         let data = if nobits { vec![0; size] } else { s.data(e, bytes).map_err(|e| e.to_string())?.to_vec() };
         // ElfProgramBuilder.processSectionHeader (3508, 3551-3562): the permissions are those of
@@ -482,12 +499,10 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
         if file.is_empty() || u(p.p_memsz(e)) == 0 {
             continue;
         }
-        // lean: a segment past 32 bits is left out, with a note, where Java loads it (a section there
-        // is refused above). Upgrade: load it, with the ELF addresses past 32 bits (`place`)
-        let start = match place(&format!("segment_{n}"), u(p.p_vaddr(e)), file.len() as u64) {
+        let start = match place(&format!("segment {n}"), u(p.p_vaddr(e)), file.len() as u64) {
             Ok(start) => start,
             Err(why) => {
-                img.elf_notes.push(format!("segment {n} is not loaded: {why}"));
+                img.elf_notes.push(why);
                 continue;
             }
         };
@@ -497,6 +512,7 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
             if !sections.is_empty() && data.len() <= MAX_FILLER && data.iter().all(|&b| b == 0) {
                 continue;
             }
+            take("a segment", data.len() as u64)?;
             img.segment_exec.insert(lo, p.p_flags(e) & elf::PF_X != 0);
             img.sections.push(Section {
                 exec: false,
@@ -522,7 +538,7 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
             let o = within(u(p.p_offset(e)), u(p.p_filesz(e)))?;
             u(p.p_vaddr(e)).checked_add(o)
         });
-        section.or_else(|| segment.next()).and_then(|a| moved(a).ok()).map(u64::from)
+        section.or_else(|| segment.next()).map(moved)
     };
     let tables = [
         (0, size_of::<Elf>()),
@@ -530,9 +546,9 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
         (u(hdr.e_shoff(e)), sections.len() * size_of::<Elf::SectionHeader>()),
     ];
     for (off, size) in tables.map(|(off, size)| (off, size as u64)).into_iter().filter(|t| t.1 != 0) {
-        img.elf_headers.extend(loaded_at(off, size).map(|a| (a, a + size)));
+        img.elf_headers.extend(loaded_at(off, size).map(|a| (a, a.saturating_add(size))));
     }
-    let exec_at = |img: &Image, a: u32| img.block_of(a.into()).is_some_and(|s| s.exec);
+    let exec_at = |img: &Image, a: u64| img.block_of(a).is_some_and(|s| s.exec);
     // the symbol tables, .symtab first as the section order has it
     let mut undefined = HashMap::new(); // (table, index) -> name, for the relocations
     let mut defined = HashMap::new(); // (table, index) -> the symbol, for the relocations
@@ -540,11 +556,11 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
 
     // Java's EXTERNAL block (ElfProgramBuilder.getNextExternalBlockEntryAddress,
     // ElfProgramBuilder.java:1511-1540), in the free range `linkage_block` picks
-    // lean: of the first 4 GiB, all of the address space of a 32-bit file. The space of a
-    // 64-bit one goes on, so Java has the block past the last one there however near 4 GiB it ends.
-    // Upgrade: the last address of the file's own space, with the ELF addresses past 32 bits
     let held = img.sections.iter().map(|s| (s.addr, s.addr + (s.data.len() as u64 - 1))).collect();
-    let (mut next_ext, ext_top) = linkage_block(held, u32::MAX.into()).unwrap_or((1, 0));
+    let (ext_start, ext_top) = linkage_block(held, top).unwrap_or((1, 0));
+    // no more than 4 GiB of entries, whatever the sizes of the symbols (as `take` has it)
+    let ext_top = ext_top.min(ext_start.saturating_add(u32::MAX.into()));
+    let (mut next_ext, mut ext_last) = (Some(ext_start), ext_start);
     let mut ext_of = HashMap::new(); // (table, index) -> EXTERNAL entry, for the relocations
     let mut ext_by_name: HashMap<String, usize> = HashMap::new();
     for (ti, table) in sections.iter().enumerate() {
@@ -586,13 +602,11 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
                         } else {
                             word
                         };
-                        let addr = next_ext;
-                        if addr.checked_add(size - 1).is_none_or(|last| last > ext_top) {
-                            return Err(format!(
-                                "EXTERNAL block entry {name} at {addr:#x}: no room below {ext_top:#x}"
-                            ));
-                        }
-                        next_ext += size;
+                        let last = next_ext.and_then(|a| a.checked_add(size - 1)).filter(|&last| last <= ext_top);
+                        let (Some(addr), Some(last)) = (next_ext, last) else {
+                            return Err(format!("EXTERNAL block entry {name}: no room below {ext_top:#x}"));
+                        };
+                        (next_ext, ext_last) = (last.checked_add(1), last);
                         ext_by_name.insert(name.clone(), img.externals.len());
                         ext_of.insert((ti, i), img.externals.len());
                         img.externals.push(External {
@@ -609,29 +623,27 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
             let sym = ElfSym { name: &name, value, kind: s.st_type(), other: s.st_other() };
             let Some(at) = machine.evaluate_symbol(&mut img, &sym, &moved)? else { continue };
             if s.st_shndx(e) < elf::SHN_LORESERVE {
-                defined.insert((ti, i), Defined { addr: fit(at.wrapping_add(adj), word), value, kind: s.st_type() });
+                defined.insert((ti, i), Defined { addr: moved(at), value, kind: s.st_type() });
                 if !name.is_empty() && !matches!(s.st_type(), elf::STT_SECTION | elf::STT_FILE) {
-                    if let Ok(a) = moved(at) {
-                        img.elf_named.insert(a.into());
-                        img.elf_symbols.push((a.into(), name.clone()));
-                    }
+                    img.elf_named.insert(moved(at));
+                    img.elf_symbols.push((moved(at), name.clone()));
                 }
             }
             if s.st_type() != elf::STT_FUNC || name.is_empty() || is_cold(&name) || s.st_shndx(e) >= elf::SHN_LORESERVE
             {
                 continue;
             }
-            let a = moved(at)?;
+            let a = moved(at);
             if made.insert(a) {
-                img.elf_funcs.push((a.into(), name.clone()));
+                img.elf_funcs.push((a, name.clone()));
             }
             if matches!(s.st_bind(), elf::STB_GLOBAL | elf::STB_WEAK) {
-                img.exports.push((a.into(), name));
+                img.exports.push((a, name));
             }
         }
     }
     if let Some(first) = img.externals.first() {
-        img.external_block = Some((first.addr, next_ext - 1));
+        img.external_block = Some((first.addr, ext_last));
     }
     // the dynamic table (the first one), for the relocations and the entry points
     let dynamic: Vec<(u64, u64)> = match sections.iter().find(|s| s.sh_type(e) == elf::SHT_DYNAMIC) {
@@ -702,7 +714,7 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
                         (1..bits).filter(|b| w >> b & 1 != 0).map(|b| next.wrapping_add(word * (b - 1))).collect()
                     };
                     for &a in &at {
-                        if !cx.add_in_place(moved(a)?, adj) {
+                        if !cx.add_in_place(moved(a), adj) {
                             other += 1;
                         }
                     }
@@ -714,7 +726,7 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
                 let mut table = Vec::with_capacity(relas.len());
                 for r in relas {
                     table.push(Reloc {
-                        at: moved(u(r.r_offset(e)))?,
+                        at: moved(u(r.r_offset(e))),
                         kind: r.r_type(e, false),
                         addend: Some(r.r_addend(e).into()),
                         key: (link, r.r_sym(e, false) as usize),
@@ -730,7 +742,7 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
             _ => {
                 for r in s.data_as_array::<Elf::Rel, _>(e, bytes).map_err(|e| e.to_string())? {
                     let r = Reloc {
-                        at: moved(u(r.r_offset(e)))?,
+                        at: moved(u(r.r_offset(e))),
                         kind: r.r_type(e),
                         addend: None,
                         key: (link, r.r_sym(e) as usize),
@@ -745,7 +757,7 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
     machine.process_got_plt(&mut cx)?;
     // adjustReadOnlyMemoryRegions (570-590)
     for p in segs.iter().filter(|p| p.p_type(e) == elf::PT_GNU_RELRO) {
-        let lo = u(p.p_vaddr(e)).wrapping_add(adj);
+        let lo = moved(u(p.p_vaddr(e)));
         protect_relro(&mut img, lo, lo.saturating_add(u(p.p_memsz(e))));
     }
     // markupDynamicTable (2713-2812): `_DYNAMIC` where the file has the dynamic table loaded, and
@@ -772,8 +784,7 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
     if let Some((at, entries)) = table {
         let tag_name = |tag: u64| ADDRESS_TAGS.iter().chain(machine.address_tags()).find(|t| t.0 == tag);
         let tagged = entries.iter().filter(|x| x.1 != 0);
-        let tagged = tagged.filter_map(|&(tag, v)| Some((v, format!("__{}", tag_name(tag)?.1))));
-        let tagged = tagged.filter_map(|(v, name)| Some((moved(v).ok()?.into(), name)));
+        let tagged = tagged.filter_map(|&(tag, v)| Some((moved(v), format!("__{}", tag_name(tag)?.1))));
         let mut labeled = HashSet::new();
         for (a, name) in std::iter::once((at, "_DYNAMIC".to_string())).chain(tagged) {
             if !labeled.insert(a) {
@@ -792,19 +803,19 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
     let mut entries = Vec::new();
     let entry = u(hdr.e_entry(e));
     if entry != 0 {
-        let a = machine.creating_function(&mut img, moved(entry)?);
-        img.entry = Some(a.into());
+        let a = machine.creating_function(&mut img, moved(entry));
+        img.entry = Some(a);
         if matches!(kind, elf::ET_EXEC | elf::ET_DYN) {
             entries.push((a, "entry".to_string()));
             if matches!(hdr.e_ident().os_abi, elf::ELFOSABI_NONE | elf::ELFOSABI_LINUX) {
-                img.elf_process_entry = Some(a.into());
+                img.elf_process_entry = Some(a);
             }
         }
     }
     let dyn_val = |tag: u32| dynamic.iter().find(|x| x.0 == u64::from(tag)).map(|x| x.1);
     for (tag, name) in [(elf::DT_INIT, "_DT_INIT"), (elf::DT_FINI, "_DT_FINI")] {
         if let Some(v) = dyn_val(tag) {
-            entries.push((machine.creating_function(&mut img, moved(v)?), name.to_string()));
+            entries.push((machine.creating_function(&mut img, moved(v)), name.to_string()));
         }
     }
     for (at, size, base) in [
@@ -814,7 +825,7 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
     ] {
         let (Some(at), Some(size)) = (dyn_val(at), dyn_val(size)) else { continue };
         for i in 0..size / word {
-            match img.read_ptr(moved(at.wrapping_add(word * i))?.into()).and_then(|f| u32::try_from(f).ok()) {
+            match img.read_ptr(moved(at.wrapping_add(word * i))) {
                 Some(0) => {}
                 // relocated above where the array has RELATIVE relocations
                 Some(f) => entries.push((machine.creating_function(&mut img, f), format!("{base}{i}"))),
@@ -827,10 +838,10 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
             continue;
         }
         if made.insert(a) {
-            img.elf_funcs.push((a.into(), name.clone()));
+            img.elf_funcs.push((a, name.clone()));
         }
-        if img.exports.iter().all(|x| x.0 != a.into()) {
-            img.exports.push((a.into(), name));
+        if img.exports.iter().all(|x| x.0 != a) {
+            img.exports.push((a, name));
         }
     }
     Ok(img)
@@ -865,6 +876,15 @@ mod tests {
         // a whole 64-bit space, and none left
         assert_eq!(linkage_block(vec![(0x4000, u64::from(u32::MAX))], u64::MAX), Some((1 << 32, u64::MAX)));
         assert_eq!(linkage_block(vec![(0, top)], top), None);
+    }
+
+    /// An address moved with the image base wraps in the space of the file's class
+    /// (AddressSpace.getTruncatedAddress).
+    #[test]
+    fn moved_addresses_wrap() {
+        assert_eq!(moved_by(0x1_0000, 0xffff_8000, 4), 0x8000);
+        assert_eq!(moved_by(0x10_0000, 0xffff_8000, 8), 0x1_000f_8000);
+        assert_eq!(moved_by(0x10_0000, u64::MAX, 8), 0xf_ffff);
     }
 
     /// PT_GNU_RELRO from the middle of the first block to the middle of the fourth: a block is

@@ -149,11 +149,9 @@ fn addr_arg(args: &Value, tool: &str) -> Result<u64, String> {
     match args.get("addr").ok_or_else(bad)? {
         Value::Str(s) => {
             let s = s.trim();
-            u32::from_str_radix(s.strip_prefix("0x").or(s.strip_prefix("0X")).unwrap_or(s), 16)
-                .map(u64::from)
-                .map_err(|_| bad())
+            u64::from_str_radix(s.strip_prefix("0x").or(s.strip_prefix("0X")).unwrap_or(s), 16).map_err(|_| bad())
         }
-        v => v.as_u64().and_then(|a| u32::try_from(a).ok()).map(u64::from).ok_or_else(bad),
+        v => v.as_u64().ok_or_else(bad),
     }
 }
 

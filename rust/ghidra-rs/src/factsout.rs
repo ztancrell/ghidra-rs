@@ -793,6 +793,9 @@ impl Exporter<'_> {
         let Ok(ops) = self.sl.pcode(p) else { return out };
         let (code, uniq) = (self.sl.code_space(), self.sl.uniq_space());
         let mut consts: HashMap<u64, u64> = HashMap::new();
+        // an address of a 32-bit program, or of a 64-bit one
+        let wide = self.img.ptr_size() == 8;
+        let cut = |v: u64| if wide { v } else { v & 0xffff_ffff };
         for op in &ops {
             let cv = |v: &crate::sleigh::Varnode, consts: &HashMap<u64, u64>| match v.space {
                 0 => Some(v.offset),
@@ -803,10 +806,10 @@ impl Exporter<'_> {
             // sizes (those cases of `SymbolicPropogator.applyPcode` make the reference with the
             // input varnode); a direct write only counts as a write
             if let Some(v) = op.ins.first().filter(|v| matches!(op.opc, 1 | 17 | 18) && v.space == code) {
-                out.push(((v.offset as u32).into(), v.size.into(), false));
+                out.push((cut(v.offset), v.size.into(), false));
             }
             if let Some(o) = op.out.as_ref().filter(|o| o.space == code) {
-                out.push(((o.offset as u32).into(), 0, true));
+                out.push((cut(o.offset), 0, true));
             }
             match (op.opc, op.out.as_ref()) {
                 (1, Some(o)) if o.space == uniq => {
@@ -816,15 +819,12 @@ impl Exporter<'_> {
                 }
                 (19, Some(o)) if o.space == uniq => {
                     if let (Some(x), Some(y)) = (cv(&op.ins[0], &consts), cv(&op.ins[1], &consts)) {
-                        consts.insert(o.offset, x.wrapping_add(y) & 0xffff_ffff);
+                        let sum = x.wrapping_add(y);
+                        consts.insert(o.offset, if o.size == 8 { cut(sum) } else { sum & 0xffff_ffff });
                     }
                 }
-                (2, Some(o)) => {
-                    out.extend(cv(&op.ins[1], &consts).map(|c| (u64::from(c as u32), o.size.into(), false)))
-                }
-                (3, None) => {
-                    out.extend(cv(&op.ins[1], &consts).map(|c| (u64::from(c as u32), op.ins[2].size.into(), true)))
-                }
+                (2, Some(o)) => out.extend(cv(&op.ins[1], &consts).map(|c| (cut(c), o.size.into(), false))),
+                (3, None) => out.extend(cv(&op.ins[1], &consts).map(|c| (cut(c), op.ins[2].size.into(), true))),
                 _ => {}
             }
         }
@@ -2166,7 +2166,9 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     if img.is_elf() {
         for s in img.sections.iter().filter(|s| s.name.starts_with(".got") && s.zero_tail == 0) {
             for a in (s.addr..s.addr + s.data.len() as u64 / 8 * 8).step_by(8) {
-                let v = img.read_ptr(a).unwrap_or(0);
+                // as it is: the EXTERNAL block of an image above 4 GiB is out of `read_ptr`'s reach
+                let o = (a - s.addr) as usize;
+                let v = crate::analysis::ptr_value(&s.data[o..o + 8], img.lang.big_endian).unwrap_or(0);
                 defs.insert(a, Def::Ptr(v));
             }
         }
@@ -2206,6 +2208,8 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
                                                    // what that one would define over a vftable is not made
     let rtti = if img.format != crate::analysis::Format::Pe { BTreeMap::new() } else { vftable_data(img, an) };
     let addrs: BTreeSet<u64> = targets.keys().chain(defs.keys()).chain(rtti.keys()).chain(&outside).copied().collect();
+    // the last address of the program's space
+    let space_end = if ex.ptr == 8 { u64::MAX } else { u32::MAX.into() };
     for &a in &addrs {
         if outside.contains(&a) {
             // no data is made outside memory (`createPointedToData`,
@@ -2248,7 +2252,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
             continue; // code: its label is written above
         }
         // room up to the next reference or defined data
-        let next = addrs.range(a + 1..).next().copied().unwrap_or(u32::MAX.into());
+        let next = addrs.range(a + 1..).next().copied().unwrap_or(space_end);
         let sized = targets.get(&a).map_or(0, |t| t.size);
         let def = defs.get(&a).filter(|d| rtti.range(a + 1..a.saturating_add(d.len(ex.ptr))).next().is_none());
         let (name, size, ty) = match def {
