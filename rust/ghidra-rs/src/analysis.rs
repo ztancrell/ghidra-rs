@@ -9,6 +9,7 @@
 
 mod address_tables;
 pub(crate) mod arm;
+pub mod constprop;
 mod disasm;
 mod driver;
 pub mod elf;
@@ -111,6 +112,9 @@ pub struct Analysis {
     /// The `<possiblefuncstart/>` matches of the last Function Start Search, for its delayed
     /// task (MIPS, and x86 with x86win_patterns.xml).
     possible_starts: BTreeSet<u64>,
+    /// what the walks of Constant Propagation share (`constprop.rs`); none where the processor's
+    /// analyzer is not ported
+    conventions: Option<std::sync::Arc<constprop::Conventions>>,
     /// what the PowerPC switch hook keeps between jumps (`hooks::decompiler_switch`)
     pub(crate) decomp_switch: hooks::DecompSwitch,
     /// Function Start Search on x86-64: undefined bytes after something defined where a
@@ -301,6 +305,7 @@ mod tests {
             arm_switch_misses: BTreeSet::new(),
             computed_calls: BTreeSet::new(),
             possible_starts: BTreeSet::new(),
+            conventions: None,
             decomp_switch: Default::default(),
             start_after_defined: BTreeSet::new(),
             bodies: BTreeMap::new(),

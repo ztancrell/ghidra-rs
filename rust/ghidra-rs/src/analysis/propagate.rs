@@ -5,6 +5,11 @@ use crate::sleigh::Sleigh;
 use std::collections::HashSet;
 
 impl Analysis {
+    // lean: the walk below stays for ARM, MIPS, PowerPC and RISC-V, whose Java analyzers override
+    // hooks that are not ported. Upgrade: an `Evaluator` for each, then this walk goes
+    /// Constant Propagation: `constant_references` (constprop.rs) where the analyzer of the
+    /// processor is ported, else this older stand-in.
+    ///
     /// Ghidra's ConstantPropagationAnalyzer: `SymbolicPropogator.flowConstants` from every
     /// function entry over its body, with the registers of the entry as symbols. Each path
     /// keeps its own state: a conditional branch goes on with the fallthrough and saves a
@@ -16,12 +21,15 @@ impl Analysis {
     /// instructions of a body are then the ones these walks find (all of them, where several
     /// walks or functions visit an instruction), in place of the local fold's.
     pub fn propagate(&mut self, img: &Image, sl: &Sleigh) {
-        let funcs: Vec<u64> = self.funcs.iter().copied().filter(|f| self.bodies.contains_key(f)).collect();
         let n = std::env::var("GHIDRA_RS_THREADS")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
             .max(1);
+        if let Some(conv) = self.conventions.clone() {
+            return self.constant_references(img, sl, &conv, n);
+        }
+        let funcs: Vec<u64> = self.funcs.iter().copied().filter(|f| self.bodies.contains_key(f)).collect();
         // merged in function order, so the result does not depend on the thread count. The
         // walks run a chunk of functions at a time and each chunk is merged before the next, so
         // the decodes of all functions are never held at once (on Hatred they were about 6 GB).
@@ -89,6 +97,8 @@ impl Analysis {
     /// The walk of `flow_constants`; `visit` sees each instruction's address and the state
     /// after it. With `stack_and` (the Stack analyzer's walk), `AND ESP,mask` keeps ESP a stack
     /// address and every call fixup runs.
+    // lean: the facts read stack slots and access sizes from this walk on every processor, x86 too.
+    // Upgrade: NewFunctionStackAnalysisCmd as an `Evaluator`, and the sizes on `ConstRef`
     pub fn flow_walk(
         &self,
         img: &Image,

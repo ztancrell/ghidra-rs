@@ -30,7 +30,7 @@ const UNDEFINED: (&str, &str) =
 
 /// Where Ghidra's "Windows x86 Thread Environment Block" analyzer puts the TEB of a 32-bit
 /// program (a block of its own) and the value it gives `FS_OFFSET` everywhere.
-const TEB: (u64, u64) = (0xffdf_f000, 0x1000);
+pub(crate) const TEB: (u64, u64) = (0xffdf_f000, 0x1000);
 
 /// A TEB field's data-type, or the element of its array (`ThreadEnvironmentBlock.setupDataTypes`,
 /// java:193-218).

@@ -43,6 +43,7 @@ impl Analysis {
             arm_switch_misses: BTreeSet::new(),
             computed_calls: BTreeSet::new(),
             possible_starts: BTreeSet::new(),
+            conventions: None,
             decomp_switch: Default::default(),
             start_after_defined: BTreeSet::new(),
             bodies: BTreeMap::new(),
@@ -72,6 +73,10 @@ impl Analysis {
         an.reg_space = rs;
         // what depends on the processor is the language's: its entry in the processor registry
         let lang = img.lang;
+        an.conventions = match lang.constant_evaluator {
+            Some(e) => Some(std::sync::Arc::new(super::constprop::Conventions::new(img, sl, e)?)),
+            None => None,
+        };
         let reg = |n: &str| list.iter().find(|r| r.0 == n).map(|r| r.1).ok_or(format!("no register {n}"));
         match lang.call_rules {
             // x86win.cspec's ESP, with EAX, ECX and EDX killed by a call: what `an` starts with

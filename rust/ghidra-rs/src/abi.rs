@@ -171,7 +171,7 @@ impl<'k> IntoIterator for &'k Live {
 /// FxHash (rustc's hasher): the walks hash a live set per step, and SipHash dominated them.
 /// Only for maps that are looked up, never iterated, so output order cannot depend on it.
 #[derive(Default)]
-struct Fx(u64);
+pub(crate) struct Fx(u64);
 
 impl std::hash::Hasher for Fx {
     fn write(&mut self, bytes: &[u8]) {
@@ -206,8 +206,8 @@ impl Fx {
     }
 }
 
-type FxMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<Fx>>;
-type FxSet<K> = HashSet<K, std::hash::BuildHasherDefault<Fx>>;
+pub(crate) type FxMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<Fx>>;
+pub(crate) type FxSet<K> = HashSet<K, std::hash::BuildHasherDefault<Fx>>;
 
 // Instructions per walk; call depth into callees; levels up through callers of a caller that
 // returns with a clobbered value still live.
