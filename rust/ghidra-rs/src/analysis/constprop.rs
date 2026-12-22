@@ -1,0 +1,1325 @@
+//! ConstantPropagationAnalyzer with SymbolicPropogator and VarnodeContext: the constants of a
+//! function followed over its flows, and the references they make (docs/ports/constprop.md).
+//!
+//! `Walk` is one `SymbolicPropogator.flowConstants` with its `VarnodeContext`; `Evaluator` is
+//! what a processor's analyzer overrides (`Basic`: none of it, `X86`: X86Analyzer).
+
+use super::{Analysis, Flow, Format, Image, Ins};
+use crate::abi::{FxMap, FxSet};
+use crate::lang::CallRules;
+use crate::sleigh::{Parse, PcodeOp, Sleigh, Varnode};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::Hash;
+use std::rc::Rc;
+
+/// SymbolicPropogator.MAX_EXTRA_INSTRUCTION_FLOW and MAX_EXACT_INSTRUCTIONS
+const MAX_EXTRA_INSTRUCTION_FLOW: u32 = 16;
+const MAX_EXACT_INSTRUCTIONS: u32 = 100;
+/// the analyzer's minStoreLoadRefAddress
+const MIN_STORE_LOAD: u64 = 4;
+
+/// The type of a reference the walk makes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RefKind {
+    Read,
+    Write,
+    Data,
+    Param,
+    ComputedCall,
+    ComputedJump,
+}
+
+impl RefKind {
+    fn is_flow(self) -> bool {
+        matches!(self, RefKind::ComputedCall | RefKind::ComputedJump)
+    }
+}
+
+/// A reference of the walk: the instruction, its target and its type.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ConstRef {
+    pub from: u64,
+    pub to: u64,
+    pub kind: RefKind,
+    /// `to` is an import slot, and the target the external function bound to it
+    pub external: bool,
+}
+
+/// The address space of a value (VarnodeContext's `OffsetAddressFactory`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Sp {
+    Const,
+    /// "SuspectConst": a constant that makes no known reference
+    Suspect,
+    Ram,
+    Reg,
+    Uniq,
+    /// BAD_ADDRESS: no value
+    Bad,
+    /// "(Bad Address Offset)": no value, plus an offset
+    BadOffset,
+    /// the external address of an import slot
+    External,
+    /// a register's unknown value plus an offset: the register's (offset, size), and the
+    /// instruction that left it unknown; none for its value at the start of the walk
+    Symbol(u64, u32, Option<u64>),
+}
+
+impl Sp {
+    /// isSymbolicSpace: a space of TYPE_SYMBOL
+    fn symbolic(self) -> bool {
+        matches!(self, Sp::Bad | Sp::BadOffset | Sp::Symbol(..))
+    }
+}
+
+/// A Varnode that stands for a value: a constant, a register itself (its unknown value), or an
+/// offset into a symbolic space.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Val {
+    sp: Sp,
+    off: u64,
+    size: u32,
+}
+
+const BAD: Val = Val { sp: Sp::Bad, off: 0, size: 0 };
+
+impl Val {
+    /// createConstantVarnode: the offset keeps its 64 bits, but for a byte
+    fn constant(off: u64, size: u32) -> Val {
+        Val { sp: Sp::Const, off: if size == 1 { off & 0xff } else { off }, size }
+    }
+
+    /// isConstant: a plain or a suspect constant
+    fn constant_value(self) -> Option<u64> {
+        matches!(self.sp, Sp::Const | Sp::Suspect).then_some(self.off)
+    }
+
+    /// the constant's sign extended from the value's size (none past 8 bytes)
+    fn sign_extended(self) -> Val {
+        Val { off: sign_extend(self.off, self.size), ..self }
+    }
+}
+
+fn sign_extend(v: u64, size: u32) -> u64 {
+    if (1..8).contains(&size) {
+        let shift = 64 - 8 * size;
+        ((v << shift) as i64 >> shift) as u64
+    } else {
+        v
+    }
+}
+
+/// `0xffffffffffffffffL >>> ((8 - size) * 8)`, with Java's shift distance modulo 64
+fn size_mask(size: u32) -> u64 {
+    u64::MAX.wrapping_shr(8u32.wrapping_sub(size).wrapping_mul(8))
+}
+
+/// A map that can go back to an earlier state. Java stacks a new map on the old ones at each
+/// fork of the flow; the saved states are taken last in, first out, so undoing the changes since
+/// the fork gives the same state.
+struct Journal<K, V> {
+    map: FxMap<K, V>,
+    undo: Vec<(K, Option<V>)>,
+}
+
+impl<K: Copy + Eq + Hash, V: Copy> Journal<K, V> {
+    fn new() -> Self {
+        Journal { map: FxMap::default(), undo: Vec::new() }
+    }
+
+    fn insert(&mut self, k: K, v: V) {
+        self.undo.push((k, self.map.insert(k, v)));
+    }
+
+    fn rollback(&mut self, mark: usize) {
+        for (k, old) in self.undo.drain(mark..).rev() {
+            match old {
+                Some(v) => self.map.insert(k, v),
+                None => self.map.remove(&k),
+            };
+        }
+    }
+}
+
+/// getMemoryValue: the value of `size` bytes put together from the ones stored; every byte must
+/// be there. Constant bytes make a constant, any other value must have been stored whole.
+/// lean: two equal values stored apart count as one (Java compares the objects). It takes a read
+/// across both. Upgrade: a number for each store in `Val`
+fn assemble(size: u32, signed: bool, big: bool, byte: impl Fn(u64) -> Option<Val>) -> Option<Val> {
+    let first = byte(0)?;
+    let constant = first.sp == Sp::Const;
+    if !constant && first.size != 0 && first.size != size {
+        return None;
+    }
+    let mut value = 0u64;
+    for i in 0..size {
+        let b = byte(u64::from(i))?;
+        if b.sp != first.sp || !constant && b != first {
+            return None;
+        }
+        value |= b.off.wrapping_shl(8 * if big { size - i - 1 } else { i });
+    }
+    if constant {
+        return Some(Val::constant(if signed { sign_extend(value, size) } else { value }, size));
+    }
+    Some(if signed && first.size != 0 { first.sign_extended() } else { first })
+}
+
+/// putMemoryValue: a constant is stored as its bytes, any other value whole at every byte.
+fn scatter(size: u32, value: Val, big: bool, mut put: impl FnMut(u64, Val)) {
+    for i in 0..size {
+        let v = if size > 1 && value.sp == Sp::Const {
+            Val::constant(value.off.wrapping_shr(8 * if big { size - i - 1 } else { i }), 1)
+        } else {
+            value
+        };
+        put(u64::from(i), v);
+    }
+}
+
+/// A p-code varnode as a value, or as the place of one.
+fn to_val(v: &Varnode, code: u32, uniq: u32) -> Val {
+    let sp = match v.space {
+        0 => return Val::constant(v.offset, v.size),
+        s if s == code => Sp::Ram,
+        s if s == uniq => Sp::Uniq,
+        _ => Sp::Reg,
+    };
+    Val { sp, off: v.offset, size: v.size }
+}
+
+/// What a processor's constant analyzer overrides (ConstantPropagationContextEvaluator).
+pub trait Evaluator: Sync {
+    /// evaluateContext, after the p-code of the instruction at `at`; `bytes` are its bytes
+    fn evaluate_context(&self, _walk: &mut Walk, _at: u64, _bytes: &[u8]) {}
+
+    /// evaluateReference, before the base class's own checks: whether a flow reference may go to
+    /// `to`. `mapped`: a memory block or an external function is there
+    fn allows_flow(&self, _to: Option<u64>, _mapped: bool) -> bool {
+        true
+    }
+}
+
+/// ConstantPropagationAnalyzer itself, for a processor no other analyzer claims (AArch64).
+pub struct Basic;
+
+impl Evaluator for Basic {}
+
+/// X86Analyzer.
+pub struct X86;
+
+impl Evaluator for X86 {
+    /// The address a LEA makes is a DATA reference where it is past 4096 and in memory, and its
+    /// operand has no reference yet.
+    fn evaluate_context(&self, walk: &mut Walk, at: u64, bytes: &[u8]) {
+        let prefixes =
+            bytes.iter().take_while(|b| matches!(b, 0x26 | 0x2e | 0x36 | 0x3e | 0x64..=0x67 | 0xf0 | 0xf2 | 0xf3));
+        let narrow = prefixes.clone().any(|&b| b == 0x66);
+        let mut op = &bytes[prefixes.count()..];
+        let long = walk.an.width == 8;
+        let rex = op.first().copied().filter(|b| long && b & 0xf0 == 0x40).unwrap_or(0);
+        op = &op[usize::from(rex != 0)..];
+        let &[0x8d, modrm, ..] = op else { return };
+        let number = u64::from(modrm >> 3 & 7 | (rex & 4) << 1);
+        let size = if rex & 8 != 0 {
+            8
+        } else if narrow {
+            2
+        } else {
+            4
+        };
+        // the general registers lie one after the other from 0, R8 to R15 from 0x80 (ia.sinc)
+        let off = if number < 8 { number * u64::from(walk.an.width) } else { 0x80 + (number - 8) * 8 };
+        let reg = Val { sp: Sp::Reg, off, size };
+        let Some(v) = walk.value(reg, false, false).and_then(Val::constant_value) else { return };
+        let to = walk.truncate(v);
+        if !(0..=4096).contains(&(v as i64)) && walk.mapped(to) && !walk.refs.iter().any(|r| r.from == at) {
+            walk.refs.push(ConstRef { from: at, to, kind: RefKind::Data, external: false });
+        }
+    }
+
+    /// "don't allow flow references to locations not in memory if the location is not external"
+    fn allows_flow(&self, _to: Option<u64>, mapped: bool) -> bool {
+        mapped
+    }
+}
+
+/// What the walks of one analysis share: the registers of the language and the default calling
+/// convention of its compiler spec.
+pub struct Conventions {
+    evaluator: &'static dyn Evaluator,
+    /// register (offset, size) -> the smallest register around it (Register.getParentRegister)
+    registers: HashMap<(u64, u32), Option<(u64, u32)>>,
+    /// the registers the first eight pointer-sized parameters take
+    params: Vec<(u64, u32)>,
+    /// the register of a returned pointer, then the ones a call kills
+    killed: Vec<(u64, u32)>,
+    /// registers with a value at every entry: the tracked set of the `.pspec` (DF), and the
+    /// FS_OFFSET of the TEB analyzer on a 32-bit PE
+    initial: Vec<((u64, u32), u64)>,
+}
+
+impl Conventions {
+    pub(super) fn new(img: &Image, sl: &Sleigh, evaluator: &'static dyn Evaluator) -> Result<Conventions, String> {
+        let list = sl.registers().1;
+        let reg = |name: &str| list.iter().find(|r| r.0 == name).map(|r| (r.1, r.2));
+        let known = |name: &str| reg(name).ok_or_else(|| format!("constant propagation: no register {name}"));
+        let mut spans: Vec<(u64, u32)> = list.iter().map(|r| (r.1, r.2)).collect();
+        spans.sort_unstable();
+        spans.dedup();
+        let around = |&(off, size): &(u64, u32)| {
+            let holds = |r: &&(u64, u32)| r.1 > size && r.0 <= off && off + u64::from(size) <= r.0 + u64::from(r.1);
+            spans.iter().filter(holds).min_by_key(|r| r.1).copied()
+        };
+        let registers = spans.iter().map(|r| (*r, around(r))).collect();
+        let (mut params, mut killed) = (Vec::new(), Vec::new());
+        match img.lang.call_rules {
+            // x86win.cspec's `__stdcall`: every parameter on the stack
+            CallRules::X86Win => {
+                for name in ["EAX", "ECX", "EDX", "ST0", "ST1"] {
+                    killed.push(known(name)?);
+                }
+            }
+            CallRules::Cspec(text) => {
+                let name = img.lang.cspec;
+                let root = crate::xml::parse(text).map_err(|e| format!("{name}: {e}"))?;
+                let proto = root.kid("default_proto").and_then(|d| d.kid("prototype"));
+                let proto = proto.ok_or_else(|| format!("{name}: no default prototype"))?;
+                // the registers of the entries for any data-type, not those for floats or for
+                // the address of a hidden return value
+                let entries = |side: &str| -> Result<Vec<(u64, u32)>, String> {
+                    let entries = proto.kid(side).into_iter().flat_map(|k| k.kids_named("pentry"));
+                    entries
+                        .filter(|e| e.attr("metatype").is_none() && e.attr("storage").is_none())
+                        .filter_map(|e| e.kid("register")?.attr("name"))
+                        .map(known)
+                        .collect()
+                };
+                params = entries("input")?;
+                params.truncate(8);
+                killed.extend(entries("output")?.first());
+                for r in proto.kid("killedbycall").into_iter().flat_map(|k| k.kids_named("register")) {
+                    killed.push(known(r.attr("name").unwrap_or_default())?);
+                }
+            }
+            CallRules::Named(names) => {
+                for name in names {
+                    killed.push(known(name)?);
+                }
+            }
+        }
+        let mut initial = Vec::new();
+        initial.extend(reg("DF").map(|r| (r, 0)));
+        if img.format == Format::Pe && img.lang.ptr_size == 4 {
+            initial.extend(reg("FS_OFFSET").map(|r| (r, crate::factsout::TEB.0)));
+        }
+        Ok(Conventions { evaluator, registers, params, killed, initial })
+    }
+}
+
+/// How the flow reached a saved state (SavedFlowState.flowType).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reached {
+    Start,
+    Fall,
+    Jump,
+    CondJump,
+}
+
+/// SavedFlowState: a flow to follow later, and the state it starts with.
+struct Saved {
+    reached: Reached,
+    from: u64,
+    to: u64,
+    /// the p-code op to go on with, inside the instruction at `to`
+    index: usize,
+    /// the instructions run since the path hit visited code
+    extra: Option<u32>,
+    values: usize,
+    last_set: usize,
+    uniq: FxMap<u64, Val>,
+}
+
+struct Decoded {
+    ops: Rc<[PcodeOp]>,
+    len: u64,
+}
+
+/// One walk: SymbolicPropogator and its VarnodeContext.
+pub struct Walk<'a> {
+    an: &'a Analysis,
+    img: &'a Image,
+    sl: &'a Sleigh,
+    conv: &'a Conventions,
+    /// the instructions the bodies of functions hold
+    held: &'a FxSet<u64>,
+    parse: Parse,
+    decoded: FxMap<u64, Option<Rc<Decoded>>>,
+    /// regVals and memoryVals, a value a byte
+    values: Journal<(Sp, u64), Val>,
+    /// lastSet: where a location was last set, by (space, offset, size)
+    last_set: Journal<(Sp, u64, u32), u64>,
+    /// tempVals: the registers the current instruction set
+    temp: FxMap<u64, Val>,
+    uniq: FxMap<u64, Val>,
+    current: u64,
+    stack: Vec<Saved>,
+    visited: FxSet<u64>,
+    refs: Vec<ConstRef>,
+}
+
+impl<'a> Walk<'a> {
+    pub(crate) fn new(
+        an: &'a Analysis,
+        img: &'a Image,
+        sl: &'a Sleigh,
+        conv: &'a Conventions,
+        held: &'a FxSet<u64>,
+    ) -> Walk<'a> {
+        Walk {
+            an,
+            img,
+            sl,
+            conv,
+            held,
+            parse: sl.new_parse(),
+            decoded: FxMap::default(),
+            values: Journal::new(),
+            last_set: Journal::new(),
+            temp: FxMap::default(),
+            uniq: FxMap::default(),
+            current: 0,
+            stack: Vec::new(),
+            visited: FxSet::default(),
+            refs: Vec::new(),
+        }
+    }
+
+    /// flowConstants from `start` over the addresses `inside` accepts: the references made, and
+    /// the instructions visited.
+    pub(crate) fn run(mut self, start: u64, inside: impl Fn(u64) -> bool) -> (Vec<ConstRef>, FxSet<u64>) {
+        self.current = start;
+        for &((off, size), v) in &self.conv.initial {
+            self.put(Val { sp: Sp::Reg, off, size }, Some(Val::constant(v, size)));
+        }
+        self.settle(false);
+        self.push(Reached::Start, start, start, 0, None);
+        let mut edges: HashMap<u64, HashSet<Option<u64>>> = HashMap::new();
+        while let Some(flow) = self.stack.pop() {
+            self.values.rollback(flow.values);
+            self.last_set.rollback(flow.last_set);
+            self.uniq = flow.uniq;
+            self.temp.clear();
+            let mut at = flow.to;
+            // a jump to another function is a call ("handle jump as if it were a call")
+            if flow.reached == Reached::Jump {
+                if let Some(body) = self.an.bodies.get(&at).filter(|b| b.binary_search(&start).is_err()) {
+                    debug_assert!(!body.is_empty());
+                    self.current = at;
+                    self.call_effects(flow.from, Some(at), false);
+                    continue;
+                }
+            }
+            let mut extra = flow.extra;
+            let from = (flow.reached != Reached::Start).then_some(flow.from);
+            let seen = edges.contains_key(&at);
+            if !edges.entry(at).or_default().insert(from) {
+                continue; // already flowed here from there
+            }
+            if seen || self.visited.contains(&at) {
+                extra = extra.or(Some(0));
+            }
+            let (mut popped, mut index) = (true, flow.index);
+            let (mut same, mut last_bytes): (u32, &[u8]) = (0, &[]);
+            loop {
+                self.current = at;
+                if !self.visited.contains(&at) {
+                    extra = None;
+                }
+                let an = self.an;
+                if !inside(at) {
+                    break;
+                }
+                let Some(ins) = an.insns.get(&at) else { break };
+                let Some(code) = self.decode(at) else { break };
+                let img = self.img;
+                let Some(bytes) =
+                    img.block_of(at).and_then(|s| s.data[(at - s.addr) as usize..].get(..code.len as usize))
+                else {
+                    break;
+                };
+                // checkSameInstructionRun
+                // lean: Java compares the prototype first, which lets a run be two longer
+                same = if bytes == last_bytes { same + 1 } else { 0 };
+                last_bytes = bytes;
+                if same > MAX_EXACT_INSTRUCTIONS + 1 {
+                    break;
+                }
+                let go_on = self.apply(at, ins, &code, std::mem::take(&mut index), extra);
+                self.conv.evaluator.evaluate_context(&mut self, at, bytes);
+                let overridden = an.call_return(at, ins);
+                if self.visited.contains(&at) && !popped {
+                    let n = extra.map_or(0, |n| n + 1);
+                    extra = Some(n);
+                    if n >= MAX_EXTRA_INSTRUCTION_FLOW || overridden || matches!(ins.flow, Flow::Call | Flow::CallInd) {
+                        break;
+                    }
+                }
+                self.visited.insert(at);
+                popped = false;
+                if !go_on || !ins.falls_through() || overridden {
+                    break;
+                }
+                at += code.len;
+            }
+        }
+        (self.refs, self.visited)
+    }
+
+    /// new SavedFlowState: the state is what the settled values are now; the temporaries go with
+    /// it only into the middle of an instruction.
+    fn push(&mut self, reached: Reached, from: u64, to: u64, index: usize, extra: Option<u32>) {
+        let uniq = if index != 0 { self.uniq.clone() } else { FxMap::default() };
+        let (values, last_set) = (self.values.undo.len(), self.last_set.undo.len());
+        self.stack.push(Saved { reached, from, to, index, extra, values, last_set, uniq });
+    }
+
+    fn decode(&mut self, at: u64) -> Option<Rc<Decoded>> {
+        if let Some(d) = self.decoded.get(&at) {
+            return d.clone();
+        }
+        let d = self.img.block_of(at).and_then(|s| {
+            let len = self.sl.decode(&mut self.parse, at, &s.data[(at - s.addr) as usize..]).ok()?;
+            let ops = self.sl.pcode(&self.parse).ok()?;
+            Some(Rc::new(Decoded { ops: ops.into(), len: len as u64 }))
+        });
+        self.decoded.insert(at, d.clone());
+        d
+    }
+
+    // ------------------------------------------------------------ VarnodeContext
+
+    fn varnode(&self, v: &Varnode) -> Val {
+        to_val(v, self.sl.code_space(), self.sl.uniq_space())
+    }
+
+    /// getTruncatedAddress in a space as wide as a pointer
+    fn truncate(&self, off: u64) -> u64 {
+        off & size_mask(self.img.lang.ptr_size)
+    }
+
+    /// createVarnode
+    fn create(&self, off: u64, sp: Sp, size: u32) -> Val {
+        match sp {
+            Sp::Const => Val::constant(off, size),
+            Sp::Suspect => Val { sp, off, size },
+            Sp::Bad => Val { size, ..BAD },
+            // a symbolic space is as wide as its register, and at least as a pointer
+            Sp::Symbol(_, width, None) if width > self.img.lang.ptr_size => {
+                Val { sp, off: off & size_mask(width.min(8)), size }
+            }
+            _ => Val { sp, off: self.truncate(off), size },
+        }
+    }
+
+    /// Whether a block of the program holds `a`: the image's, the EXTERNAL block of an ELF or the
+    /// TEB of a 32-bit PE.
+    fn mapped(&self, a: u64) -> bool {
+        let teb = crate::factsout::TEB;
+        self.img.block_of(a).is_some()
+            || self.img.external_block.is_some_and(|(lo, hi)| (lo..=hi).contains(&a))
+            || self.img.format == Format::Pe && self.img.lang.ptr_size == 4 && (teb.0..teb.0 + teb.1).contains(&a)
+    }
+
+    /// getValue; `evaluated`: with the evaluator, whose unknownValue has no value, so that an
+    /// unknown location other than a temporary or memory stands for itself
+    fn value(&self, v: Val, signed: bool, evaluated: bool) -> Option<Val> {
+        let big = self.img.lang.big_endian;
+        match v.sp {
+            Sp::Const | Sp::Suspect => Some(v),
+            Sp::Uniq => {
+                assemble(v.size, signed, big, |i| self.uniq.get(&(v.off + i)).copied()).filter(|r| r.sp != Sp::Bad)
+            }
+            Sp::Reg => {
+                if let Some(r) = assemble(v.size, signed, big, |i| self.temp.get(&(v.off + i)).copied()) {
+                    return Some(r).filter(|r| r.sp != Sp::Bad);
+                }
+                match assemble(v.size, signed, big, |i| self.values.map.get(&(Sp::Reg, v.off + i)).copied()) {
+                    // "-1 and zero constants pulled from a register are suspect"
+                    Some(r) if r.sp == Sp::Const && matches!(r.off, 0 | u64::MAX) => Some(Val { sp: Sp::Suspect, ..r }),
+                    Some(r) if r.sp != Sp::Bad => Some(r),
+                    _ => Some(v),
+                }
+            }
+            // "don't ever trust a load from memory location 0/-1 even if we wrote it"
+            Sp::Ram if matches!(v.off, 0 | u64::MAX) => None,
+            Sp::Ram | Sp::Symbol(..) | Sp::Bad | Sp::BadOffset => {
+                let byte = |i| self.values.map.get(&(v.sp, self.truncate(v.off.wrapping_add(i)))).copied();
+                if let Some(r) = assemble(v.size, signed, big, byte) {
+                    let flag = v.sp.symbolic() && matches!(r.constant_value(), Some(0 | u64::MAX));
+                    return (!flag).then_some(r);
+                }
+                if v.sp.symbolic() {
+                    return None;
+                }
+                self.loaded(v, signed)
+            }
+            Sp::External => evaluated.then_some(v),
+        }
+    }
+
+    /// The part of getValue that reads the program's memory. The analyzer trusts writable memory
+    /// (trustWriteMemOption), so no value is suspect for where it came from.
+    fn loaded(&self, v: Val, signed: bool) -> Option<Val> {
+        // the external reference the PE loader puts on an import slot
+        if self.img.format == Format::Pe && self.img.imports.contains_key(&v.off) {
+            return Some(Val { sp: Sp::External, off: v.off, size: 0 });
+        }
+        let s = self.img.block_of(v.off)?;
+        let at = (v.off - s.addr) as usize;
+        let bytes = s.data.get(at..at + v.size as usize).filter(|b| matches!(b.len(), 1 | 2 | 4 | 8))?;
+        let push = |n: u64, b: &u8| n << 8 | u64::from(*b);
+        let n = if self.img.lang.big_endian { bytes.iter().fold(0, push) } else { bytes.iter().rev().fold(0, push) };
+        // "Don't trust zero values loaded out of memory"; `getInt(addr) & 0xffffffff` keeps the sign
+        let n = if signed || v.size == 4 { sign_extend(n, v.size) } else { n };
+        (n != 0).then(|| Val::constant(n, v.size))
+    }
+
+    /// putValue
+    fn put(&mut self, out: Val, result: Option<Val>) {
+        let big = self.img.lang.big_endian;
+        let result = result.unwrap_or(BAD);
+        match out.sp {
+            Sp::Uniq => scatter(out.size, result, big, |i, v| {
+                self.uniq.insert(out.off + i, v);
+            }),
+            Sp::Reg => {
+                let mut result = result;
+                let key = (out.off, out.size);
+                if result.sp == Sp::Bad {
+                    // shouldTrackRegister: not a flag
+                    if self.conv.registers.get(&key).is_some_and(|parent| out.size > 1 || parent.is_some()) {
+                        result = Val { sp: Sp::Symbol(out.off, out.size, Some(self.current)), off: 0, size: out.size };
+                    }
+                }
+                self.set_here(out);
+                scatter(out.size, result, big, |i, v| {
+                    self.temp.insert(out.off + i, v);
+                });
+            }
+            Sp::Ram | Sp::Symbol(..) | Sp::Bad | Sp::BadOffset => {
+                self.set_here(out);
+                if out.sp == Sp::BadOffset {
+                    return;
+                }
+                let width = size_mask(self.img.lang.ptr_size);
+                scatter(out.size, result, big, |i, v| {
+                    self.values.insert((out.sp, out.off.wrapping_add(i) & width), v);
+                });
+            }
+            Sp::Const | Sp::Suspect | Sp::External => {}
+        }
+    }
+
+    /// addSetVarnodeToLastSetLocations: the location, and the registers of up to 8 bytes around it
+    fn set_here(&mut self, out: Val) {
+        self.last_set.insert((out.sp, out.off, out.size), self.current);
+        let mut inner = (out.off, out.size);
+        while out.sp == Sp::Reg && inner.1 <= 8 {
+            match self.conv.registers.get(&inner).copied().flatten() {
+                Some(parent) if parent.1 <= 8 => {
+                    self.last_set.insert((Sp::Reg, parent.0, parent.1), self.current);
+                    inner = parent;
+                }
+                _ => break,
+            }
+        }
+    }
+
+    /// propogateResults: the registers the instruction set become the state of the flow
+    fn settle(&mut self, clear: bool) {
+        for (&off, &v) in &self.temp {
+            self.values.insert((Sp::Reg, off), v);
+        }
+        if clear {
+            self.temp.clear();
+            self.uniq.clear();
+        }
+    }
+
+    /// getVarnode(space, offset, size): the location a LOAD or STORE goes to
+    fn location(&self, offset: Val, size: u32) -> Option<Val> {
+        let (sp, off) = match offset.sp {
+            Sp::Reg if !self.conv.registers.contains_key(&(offset.off, offset.size)) => return None,
+            Sp::Reg => (Sp::Symbol(offset.off, offset.size, None), 0),
+            Sp::Const | Sp::Suspect => (Sp::Ram, offset.off),
+            s if s.symbolic() => (s, offset.off),
+            _ => return None,
+        };
+        Some(Val { size, ..self.create(off, sp, size) })
+    }
+
+    /// The space and the offset `add`, `and` and `subtract` start from: none where Java has no
+    /// value. `other` is the second operand.
+    fn base(&self, v: Val, other: Val) -> Option<(Sp, u64)> {
+        match v.sp {
+            Sp::Reg if !self.conv.registers.contains_key(&(v.off, v.size)) => None,
+            Sp::Reg => Some((Sp::Symbol(v.off, v.size, None), 0)),
+            Sp::Suspect => Some((Sp::Suspect, v.off)),
+            Sp::Const => Some((other.sp, v.off)),
+            s if s.symbolic() => Some((s, v.off)),
+            _ => None,
+        }
+    }
+
+    fn add(&self, a: Val, b: Val) -> Option<Val> {
+        let (a, b) = if a.constant_value().is_some() || a.sp == Sp::Ram { (b, a) } else { (a, b) };
+        let (sp, off) = if a.sp == Sp::Bad { (Sp::BadOffset, 0) } else { self.base(a, b)? };
+        let sum = off.wrapping_add(b.constant_value()?) & size_mask(a.size);
+        Some(self.create(sum, sp, a.size))
+    }
+
+    fn subtract(&self, a: Val, b: Val) -> Option<Val> {
+        if a == b {
+            return Some(if matches!(a.sp, Sp::Bad | Sp::BadOffset) { a } else { Val::constant(0, a.size.max(1)) });
+        }
+        let (sp, off) = self.base(a, b)?;
+        Some(self.create(off.wrapping_sub(b.constant_value()?) & size_mask(a.size), sp, a.size))
+    }
+
+    fn and(&self, a: Val, b: Val) -> Option<Val> {
+        if a == b {
+            return Some(a);
+        }
+        let (a, b) = if a.constant_value().is_some() || a.sp == Sp::Ram { (b, a) } else { (a, b) };
+        if a.sp == Sp::External {
+            return Some(a); // "can't mess with an external address"
+        }
+        if a.sp == Sp::Suspect {
+            return None;
+        }
+        let (sp, off) = self.base(a, b)?;
+        let mask = b.constant_value()?;
+        // an offset from an unknown value: only an alignment mask
+        if sp.symbolic() && a.sp != Sp::Reg && b.sp == Sp::Const && mask & 1 != 0 && mask & 3 != 0 {
+            return None;
+        }
+        Some(self.create(off & mask & size_mask(a.size), sp, a.size))
+    }
+
+    fn or(&self, a: Val, b: Val) -> Option<Val> {
+        if a == b {
+            return Some(a);
+        }
+        let (a, b) = if a.constant_value().is_some() || a.sp == Sp::Ram { (b, a) } else { (a, b) };
+        let mask = b.constant_value()?;
+        let mut sp = a.sp;
+        if mask == 0 {
+            if b.sp != Sp::Suspect {
+                return Some(a);
+            }
+            sp = b.sp;
+        }
+        Some(self.create(a.constant_value()? | mask, sp, a.size))
+    }
+
+    /// extendValue
+    fn extend(&self, out: u32, input: &Varnode, signed: bool) -> Option<Val> {
+        let v = self.value(self.varnode(input), signed, true)?;
+        if let Some(c) = v.constant_value().filter(|_| input.size < out) {
+            let c = match v.size {
+                1..=8 if signed => sign_extend(c, v.size),
+                1..=8 => c & size_mask(v.size),
+                _ => c,
+            };
+            return Some(self.create(c, v.sp, out));
+        }
+        if v.sp == Sp::Reg && v.size < out {
+            self.conv.registers.get(&(v.off, v.size))?;
+            return Some(self.create(0, Sp::Symbol(v.off, v.size, None), out));
+        }
+        Some(v)
+    }
+
+    // ------------------------------------------------------------ SymbolicPropogator
+
+    /// applyPcode: whether the flow goes on to the next instruction.
+    fn apply(&mut self, at: u64, ins: &Ins, code: &Decoded, start: usize, extra: Option<u32>) -> bool {
+        let mut ops = Rc::clone(&code.ops);
+        if ops.is_empty() {
+            return true;
+        }
+        let single = ops.len() == 1;
+        let (ram, uniq) = (self.sl.code_space(), self.sl.uniq_space());
+        // Shared Return Calls' CALL_RETURN override makes a CALL of the jump
+        let jump_calls = ins.flow == Flow::Jump && self.an.call_return(at, ins);
+        let flow_kind =
+            if matches!(ins.flow, Flow::Call | Flow::CallInd) { RefKind::ComputedCall } else { RefKind::ComputedJump };
+        let mut injected = None;
+        let mut i = start;
+        while let Some(op) = ops.get(i) {
+            i += 1;
+            let out = op.out.as_ref().map(|v| to_val(v, ram, uniq));
+            let input = |n: usize| op.ins.get(n).map_or(BAD, |v| to_val(v, ram, uniq));
+            match op.opc {
+                // COPY
+                1 => {
+                    let v = input(0);
+                    if v.sp == Sp::Ram {
+                        self.reference(at, single, v, RefKind::Read, op.opc, true);
+                    }
+                    let Some(out) = out.filter(|o| *o != v) else { continue };
+                    let mut r = self.value(v, false, true);
+                    if v.size > out.size {
+                        r = r.map(|r| match r.constant_value() {
+                            Some(c) => self.create(c, r.sp, out.size),
+                            None => r,
+                        });
+                    }
+                    self.put(out, r);
+                }
+                // LOAD
+                2 => {
+                    let Some(out) = out else { continue };
+                    let mut loaded = None;
+                    if let Some(p) = self.value(input(1), false, true) {
+                        if let Some(l) = self.location(p, out.size) {
+                            self.access(at, ins, single, l, RefKind::Read, p.sp != Sp::Suspect);
+                            loaded = self.value(l, false, true);
+                        }
+                    }
+                    self.put(out, loaded);
+                }
+                // STORE
+                3 => {
+                    let stored = input(2);
+                    let p = self.value(input(1), true, true);
+                    let l = p.and_then(|p| self.location(p, stored.size));
+                    if let (Some(p), Some(l)) = (p, l) {
+                        self.access(at, ins, single, l, RefKind::Write, p.sp != Sp::Suspect);
+                    }
+                    let v = self.value(stored, false, false);
+                    if let Some(c) = v.and_then(Val::constant_value).filter(|_| injected.is_none()) {
+                        self.speculative(at, single, c, RefKind::Data, op.opc, false);
+                        // addStoredReferences
+                    }
+                    if let Some(l) = l {
+                        self.put(l, v);
+                    }
+                }
+                // BRANCH, inside the instruction
+                4 if op.ins[0].space == 0 => {
+                    let skip = op.ins[0].offset as i32;
+                    if skip <= 0 {
+                        break; // "avoid internal looping"
+                    }
+                    i += skip as usize - 1;
+                }
+                4 if !jump_calls => {
+                    self.settle(true);
+                    self.push(Reached::Jump, at, op.ins[0].offset, 0, extra);
+                    return false;
+                }
+                // CBRANCH: both ways are followed, the one the condition takes first
+                5 => {
+                    let inner = (op.ins[0].space == 0).then_some(op.ins[0].offset as i32);
+                    // the index of the op the branch goes to; none for a loop inside the instruction
+                    let target = inner.and_then(|skip| usize::try_from(skip).ok()).map(|skip| i - 1 + skip);
+                    if inner.is_none() || target.is_some_and(|t| t >= ops.len()) {
+                        self.settle(false);
+                    }
+                    let taken = self.value(input(1), false, false).and_then(Val::constant_value);
+                    let taken = taken.is_some_and(|c| c != 0);
+                    match (inner, target) {
+                        (Some(_), Some(t)) if t >= i => {
+                            let (now, later) = if taken { (t, i) } else { (i, t) };
+                            self.push(Reached::Fall, at, at, later, extra);
+                            i = now;
+                        }
+                        (Some(_), _) => {}
+                        (None, _) if taken => {
+                            self.push(Reached::Fall, at, at, i, extra);
+                            self.push(Reached::CondJump, at, op.ins[0].offset, 0, extra);
+                            return false;
+                        }
+                        (None, _) => self.push(Reached::CondJump, at, op.ins[0].offset, 0, extra),
+                    }
+                }
+                // BRANCHIND
+                6 => {
+                    let v = self.value(input(0), false, true);
+                    if let Some(v) = v.filter(|v| v.sp == Sp::External || v.constant_value().is_some()) {
+                        let t = if v.sp == Sp::External { v } else { self.create(v.off, Sp::Ram, 0) };
+                        self.reference(at, single, t, flow_kind, op.opc, v.sp != Sp::Suspect);
+                    }
+                    self.settle(true);
+                    let cases = self.an.tables.get(&at).into_iter().flatten().copied();
+                    let made = self.refs.iter().filter(|r| r.from == at && r.kind == RefKind::ComputedJump);
+                    let mut targets: Vec<u64> = cases.chain(made.filter(|r| !r.external).map(|r| r.to)).collect();
+                    let mut seen = HashSet::new();
+                    targets.retain(|t| seen.insert(*t));
+                    for t in targets {
+                        self.push(Reached::Jump, at, t, 0, extra);
+                    }
+                }
+                // CALL (a BRANCH with the override among them) and CALLIND
+                4 | 7 | 8 => {
+                    let (mut target, mut external) = (Some(op.ins[0].offset), false);
+                    if op.opc == 8 {
+                        let v = self.value(input(0), false, true);
+                        external = v.is_some_and(|v| v.sp == Sp::External);
+                        let v = v.filter(|v| external || v.constant_value().is_some());
+                        target = v.map(|v| if external { v.off } else { self.truncate(v.off) });
+                        if let (Some(v), Some(t)) = (v, target) {
+                            let first = ins.slot.or(self.refs.iter().find(|r| r.from == at).map(|r| r.to));
+                            // "make sure we aren't replacing a read ref with a call to the same place"
+                            if external || first != Some(t) {
+                                let sp = if external { Sp::External } else { Sp::Ram };
+                                let to = Val { sp, off: t, size: v.size };
+                                self.reference(at, single, to, flow_kind, op.opc, v.sp != Sp::Suspect);
+                            }
+                        }
+                        // no function there: the slot the call goes through stands for the target
+                        if target.is_some_and(|t| !external && !self.an.bodies.contains_key(&t)) {
+                            target = ins.slot.or(target);
+                        }
+                    }
+                    if target.is_some() && !external {
+                        self.settle(false);
+                    }
+                    // checkForCallFixup: the fixup's p-code in place of the call, once a target
+                    let fixup = target.and_then(|t| self.an.fixups.get(&t)).filter(|f| f.0);
+                    if let Some((_, fixup)) = fixup.filter(|f| !f.1.is_empty() && injected != target) {
+                        injected = target;
+                        ops = fixup.iter().chain(&ops[i..]).cloned().collect();
+                        i = 0;
+                        continue;
+                    }
+                    self.call_effects(at, target, external);
+                    if op.opc == 4 {
+                        break;
+                    }
+                }
+                // RETURN: addReturnReferences
+                10 => {
+                    if let Some(&reg) = self.conv.killed.first() {
+                        self.held(at, reg, 0, RefKind::Data);
+                    }
+                }
+                // INT_ZEXT, INT_SEXT
+                17 | 18 => {
+                    if input(0).sp == Sp::Ram {
+                        self.reference(at, single, input(0), RefKind::Read, op.opc, true);
+                    }
+                    let Some(out) = out else { continue };
+                    let r = self.extend(out.size, &op.ins[0], op.opc == 18);
+                    self.put(out, r);
+                }
+                // CALLOTHER: the compiler specs here have no injection for one.
+                // lean: the segment op of 16-bit x86 is not run. Upgrade: `segment_pcode`
+                _ => {
+                    let Some(out) = out else { continue };
+                    let r = self.arithmetic(op, out);
+                    self.put(out, r);
+                }
+            }
+        }
+        self.settle(true);
+        true
+    }
+
+    /// The operations that only make a value.
+    fn arithmetic(&self, op: &PcodeOp, out: Val) -> Option<Val> {
+        let v = |n: usize, signed: bool| self.value(self.varnode(op.ins.get(n)?), signed, true);
+        // the operations Java reads signed: SRIGHT its first operand, these both
+        let signed = matches!(op.opc, 13 | 14 | 32 | 34 | 36 | 63);
+        match op.opc {
+            19 => {
+                let (a, b) = (v(0, false).unwrap_or(BAD), v(1, false).unwrap_or(BAD));
+                return match a.constant_value() {
+                    Some(c) if a == b => self.add(Val::constant(c, a.size), Val::constant(c, a.size)),
+                    _ => self.add(a, b),
+                };
+            }
+            20 => return self.subtract(v(0, false)?, v(1, false)?),
+            27 => return self.and(v(0, false)?, v(1, false)?),
+            28 => return self.or(v(0, false)?, v(1, false)?),
+            26 if op.ins[0] == op.ins[1] && self.varnode(&op.ins[0]).sp == Sp::Reg => {
+                return Some(Val::constant(0, out.size));
+            }
+            _ => {}
+        }
+        let a = v(0, signed || op.opc == 31)?;
+        if op.opc == 63 && a.sp.symbolic() {
+            // a SUBPIECE that only makes a pointer of a wider register
+            return (op.ins[1].offset == 0 && out.size == self.img.lang.ptr_size).then_some(a);
+        }
+        let x = a.constant_value()?;
+        let constant = |n: u64| Some(Val::constant(n, a.size));
+        let truth = |b: bool| Some(Val::constant(u64::from(b), a.size));
+        match op.opc {
+            24 => return constant(x.wrapping_neg() & size_mask(op.ins[0].size)),
+            25 => return constant(!x),
+            37 => return truth(x == 0),
+            _ => {}
+        }
+        let y = v(1, signed)?.constant_value()?;
+        let (sx, sy) = (x as i64, y as i64);
+        let input = size_mask(op.ins[0].size);
+        let sign = |n: u64| n.wrapping_shr(8 * op.ins[0].size - 1) & 1 != 0;
+        match op.opc {
+            11 => truth(x == y),
+            12 => truth(x != y),
+            13 => truth(sx < sy),
+            14 => truth(sx <= sy),
+            15 => truth(x < y),
+            16 => truth(x <= y),
+            21 => truth(x > x.wrapping_add(y) & input),
+            22 => truth(sign(x) == sign(y) && sign(x) != sign(x.wrapping_add(y))),
+            23 => truth(sign(x) != sign(y) && sign(x) != sign(x.wrapping_sub(y))),
+            26 | 38 => constant(x ^ y),
+            29 => Some(self.create(x.wrapping_shl(y as u32) & size_mask(a.size), a.sp, a.size)),
+            30 => constant(x.wrapping_shr(y as u32)),
+            31 => constant(sx.wrapping_shr(y as u32) as u64),
+            32 => constant(x.wrapping_mul(y)),
+            33 => constant(x.checked_div(y)?),
+            34 if y != 0 => constant(sx.wrapping_div(sy) as u64),
+            35 => constant(x.checked_rem(y)?),
+            36 if y != 0 => constant(sx.wrapping_rem(sy) as u64),
+            39 => constant(x & y),
+            40 => constant(x | y),
+            63 if out.size <= 8 => {
+                Some(Val::constant(sx.wrapping_shr((8 * y) as u32) as u64 & size_mask(out.size), out.size))
+            }
+            _ => None,
+        }
+    }
+
+    /// handleFunctionSideEffects of the call at `at` (`external`: `target` is an import slot).
+    fn call_effects(&mut self, at: u64, target: Option<u64>, external: bool) {
+        let Some(ins) = self.an.insns.get(&at) else { return };
+        let falls = ins.falls_through() && !self.an.call_return(at, ins);
+        let next = falls.then_some(at + u64::from(ins.len));
+        if next.is_none() || target != next {
+            let mapped = external || target.is_some_and(|t| self.mapped(t));
+            if self.conv.evaluator.allows_flow(target, mapped) {
+                // addParamReferences for a callee without a signature: the registers of its first
+                // eight parameters.
+                // lean: a signature known before 596 (DWARF, a demangled name) is not used, so no
+                // parameter on the stack is looked at. Upgrade: the prototypes of the facts here
+                let conv = self.conv;
+                for &reg in &conv.params {
+                    self.held(at, reg, target.unwrap_or(u64::MAX), RefKind::Param);
+                }
+            }
+            for &(off, size) in &self.conv.killed {
+                self.put(Val { sp: Sp::Reg, off, size }, None);
+            }
+        }
+        if target.is_some_and(|t| self.an.noreturn.contains(&t)) {
+            self.settle(false);
+        }
+        // getFunctionPurge: the prototype's stack shift, and the purge of the function where the
+        // prototype leaves it open
+        let sp = Val { sp: Sp::Reg, off: self.an.sp, size: self.an.width };
+        let purge = target.and_then(|t| self.an.purge.get(&t)).map(|n| self.an.width + n);
+        match self.an.stackshift.or(purge) {
+            Some(0) => {}
+            Some(n) => {
+                let v = self.value(sp, true, true).and_then(|v| self.add(v, Val::constant(n.into(), sp.size)));
+                self.put(sp, v);
+            }
+            None if ins.len != 1 => self.put(sp, None),
+            None => {}
+        }
+    }
+
+    /// createVariableStorageReference: a constant in the register `reg` at a call or a return is
+    /// a reference of the instruction that set it.
+    fn held(&mut self, at: u64, reg: (u64, u32), call: u64, kind: RefKind) {
+        let v = Val { sp: Sp::Reg, off: reg.0, size: reg.1 };
+        let Some(c) = self.value(v, false, false).and_then(Val::constant_value).filter(|&c| c != call) else { return };
+        let from = self.last_set.map.get(&(Sp::Reg, reg.0, reg.1)).copied().unwrap_or(at);
+        let to = self.truncate(c);
+        // the references the disassembler made, and the walk's
+        let ram = self.sl.code_space();
+        let operand = |v: &Varnode| v.space == ram && v.offset == to;
+        let found = self.refs.iter().any(|r| r.from == from && r.to == to && !r.external)
+            || self.decode(from).is_some_and(|d| d.ops.iter().any(|op| op.ins.iter().chain(&op.out).any(operand)));
+        self.speculative(from, false, c, kind, 0, found);
+    }
+
+    /// addLoadStoreReference
+    fn access(&mut self, at: u64, ins: &Ins, single: bool, l: Val, kind: RefKind, known: bool) {
+        let opc = if kind == RefKind::Read { 2 } else { 3 };
+        let call = matches!(ins.flow, Flow::Call | Flow::CallInd);
+        // a large offset from an unknown value may be the address (`[EAX*4 + table]`); not one
+        // from the stack pointer at the entry
+        if !call && l.sp.symbolic() {
+            let stack = matches!(l.sp, Sp::Symbol(off, size, None)
+                if off >= self.an.sp && off + u64::from(size) <= self.an.sp + u64::from(self.an.width));
+            if !stack && self.plausible(l.off, size_mask(self.img.lang.ptr_size)) {
+                self.make(at, single, Val { sp: Sp::Ram, size: 0, ..l }, RefKind::Data, opc, false, true, false);
+            }
+            return;
+        }
+        self.reference(at, single, l, kind, opc, known);
+    }
+
+    /// ConstantPropagationContextEvaluator.evaluateConstant: not near either end of the address
+    /// space (`last` its last address), nor a -1 of 16 or 32 bits.
+    fn plausible(&self, off: u64, last: u64) -> bool {
+        // canAnalyze: 16 and 8 times the bits of the default space
+        let bits = i64::from(self.img.lang.ptr_size) * 8;
+        let low = (0..16 * bits).contains(&(off as i64));
+        let high = (last as i64).wrapping_sub(off as i64).wrapping_abs() < 8 * bits;
+        !low && !high && !matches!(off, 0xffff_ffff | 0xffff | u64::MAX)
+    }
+
+    /// makeReference to a location: only memory and an external function have one.
+    fn reference(&mut self, at: u64, single: bool, to: Val, kind: RefKind, opc: u8, known: bool) {
+        if matches!(to.sp, Sp::Ram | Sp::External) {
+            self.make(at, single, to, kind, opc, known, true, false);
+        }
+    }
+
+    /// makeReference to an offset alone (getReferenceSpaceID).
+    fn speculative(&mut self, at: u64, single: bool, off: u64, kind: RefKind, opc: u8, found: bool) {
+        if !(-1..=4).contains(&(off as i64)) {
+            self.make(at, single, Val { sp: Sp::Ram, off, size: 0 }, kind, opc, false, false, found);
+        }
+    }
+
+    /// makeReference and the evaluator's checks. `opc` is the p-code op behind it, 0 for a
+    /// parameter or a return value; `spaced`: the space was known, not only the offset.
+    #[allow(clippy::too_many_arguments)] // SymbolicPropogator.makeReference's own
+    fn make(&mut self, at: u64, single: bool, to: Val, kind: RefKind, opc: u8, known: bool, spaced: bool, found: bool) {
+        let external = to.sp == Sp::External;
+        let last = size_mask(self.img.lang.ptr_size);
+        let mut t = to.off;
+        if !external {
+            if t == 0 || t as i64 > 0 && t > last {
+                return;
+            }
+            t = self.truncate(t);
+            // lean: Java also takes a target outside memory that something refers to already
+            // (hasReferencesTo). It makes no reference inside the image. Upgrade: a reference store
+            if !known && !kind.is_flow() && !self.mapped(t) {
+                return;
+            }
+        }
+        if !(known && spaced) && !self.plausible(t, u64::MAX) {
+            return;
+        }
+        // evaluateReference
+        if kind.is_flow() && !self.conv.evaluator.allows_flow(Some(t), external || self.mapped(t)) {
+            return;
+        }
+        if !external && opc != 1 && !single {
+            let near = (last as i64).wrapping_sub(t as i64).unsigned_abs() < MIN_STORE_LOAD;
+            if t < MIN_STORE_LOAD || near {
+                return;
+            }
+        }
+        if found || matches!(kind, RefKind::Data | RefKind::Param) && !self.pure_data(at, t) {
+            return;
+        }
+        if kind == RefKind::ComputedJump && !external {
+            // the cases of the switch are there already
+            if self.an.tables.get(&at).is_some_and(|cases| cases.len() > 1 || cases.contains(&t)) {
+                return;
+            }
+        }
+        let r = ConstRef { from: at, to: t, kind, external };
+        if !self.refs.iter().rev().take_while(|r| r.from == at).any(|x| *x == r) {
+            self.refs.push(r);
+        }
+    }
+
+    /// evaluatePureDataRef: not to the next instruction, and in code only to the start of an
+    /// instruction that no function holds, or to a function's entry.
+    fn pure_data(&self, at: u64, to: u64) -> bool {
+        let an = self.an;
+        if let Some(i) = an.insns.get(&at) {
+            if (i.falls_through() || an.call_return(at, i)) && at + u64::from(i.len) == to {
+                return false;
+            }
+        }
+        match an.insns.range(..=to).next_back() {
+            Some((&s, i)) if s + u64::from(i.len) > to => {
+                s == to && (an.bodies.contains_key(&to) || !self.held.contains(&to))
+            }
+            _ => true,
+        }
+    }
+}
+
+impl Analysis {
+    /// ConstantPropagationAnalyzer.added over the whole program: a walk from every function over
+    /// its body, then over the code outside every function, from the targets of calls and the
+    /// first instruction of each range (findLocationsRemoveFunctionBodies), then from whatever
+    /// instruction is left (analyzeSet). The references the walks make are added to the ones the
+    /// operands of each instruction make by themselves, in place of the local fold's.
+    // lean: it runs once, on the finished program, where Java's analyzer runs in the queue on
+    // each batch of instructions, so the functions and the code its computed calls would bring
+    // are not made. Upgrade: a task of the queue at REFERENCE_ANALYSIS - 4 in place of
+    // `Task::SlotJumps`
+    pub(super) fn constant_references(&mut self, img: &Image, sl: &Sleigh, conv: &Conventions, threads: usize) {
+        let held: FxSet<u64> = self.bodies.values().flatten().copied().collect();
+        // the operands' own references
+        let starts: Vec<u64> = self.insns.keys().copied().collect();
+        for chunk in starts.chunks(1 << 18) {
+            let this = &*self;
+            let own = parallel(threads, chunk, |part| {
+                let mut p = sl.new_parse();
+                part.iter().map(|&a| this.decode(img, sl, &mut p, a, &mut Default::default())).collect()
+            });
+            for (a, d) in chunk.iter().zip(own) {
+                if let (Some(i), Some(d)) = (self.insns.get_mut(a), d) {
+                    (i.refs, i.rw, i.code_imms) = (d.refs, d.rw, d.code_imms);
+                    (i.computed, i.load) = (d.computed, 0);
+                }
+            }
+        }
+        let funcs: Vec<u64> = self.bodies.keys().copied().collect();
+        for chunk in funcs.chunks(1 << 14) {
+            let (this, held) = (&*self, &held);
+            let found = parallel(threads, chunk, |part| {
+                let walk = |&f: &u64| {
+                    let body = &this.bodies[&f];
+                    // "don't override flow set if only one address"
+                    let whole = this.body_size(f) > 1;
+                    Walk::new(this, img, sl, conv, held).run(f, |a| !whole || body.binary_search(&a).is_ok()).0
+                };
+                part.iter().map(walk).collect()
+            });
+            for r in found.into_iter().flatten() {
+                self.add_const_ref(img, r);
+            }
+        }
+        // the code outside every function
+        let mut left: BTreeSet<u64> = starts.into_iter().filter(|&a| !held.contains(&a)).collect();
+        let called: BTreeSet<u64> =
+            self.insns.values().filter(|i| i.flow == Flow::Call).filter_map(|i| i.target).collect();
+        let mut end = None;
+        let mut locations: Vec<u64> = Vec::new();
+        for &a in &left {
+            if end != Some(a) || called.contains(&a) {
+                locations.push(a);
+            }
+            end = Some(a + u64::from(self.insns[&a].len));
+        }
+        // lean: in address order, one after the other; Java takes them in a hash set's order on two
+        // threads and skips a location an earlier walk visited
+        for a in locations {
+            if left.contains(&a) {
+                let (refs, visited) = Walk::new(self, img, sl, conv, &held).run(a, |_| true);
+                refs.into_iter().for_each(|r| self.add_const_ref(img, r));
+                left.retain(|x| !visited.contains(x));
+            }
+        }
+        while let Some(&a) = left.first() {
+            let (refs, visited) = Walk::new(self, img, sl, conv, &held).run(a, |x| left.contains(&x));
+            refs.into_iter().for_each(|r| self.add_const_ref(img, r));
+            left.retain(|x| *x != a && !visited.contains(x));
+        }
+    }
+
+    /// Give the instruction the reference, where the target is in the image.
+    // lean: `Ins` holds one computed target, the first, and no external one (an import reached
+    // through a register). Upgrade: typed references in `Ins`
+    fn add_const_ref(&mut self, img: &Image, r: ConstRef) {
+        let code = self.is_code(img, r.to);
+        let Some(i) = self.insns.get_mut(&r.from).filter(|_| !r.external && img.block_of(r.to).is_some()) else {
+            return;
+        };
+        let add = |list: &mut Vec<u64>| {
+            if !list.contains(&r.to) {
+                list.push(r.to);
+            }
+        };
+        match r.kind {
+            RefKind::Read | RefKind::Write => {
+                add(&mut i.refs);
+                add(&mut i.rw);
+            }
+            RefKind::Data | RefKind::Param if code => add(&mut i.code_imms),
+            RefKind::Data | RefKind::Param => add(&mut i.refs),
+            RefKind::ComputedCall | RefKind::ComputedJump => {
+                if code && i.slot.is_none() {
+                    i.computed = i.computed.or(Some(r.to));
+                }
+            }
+        }
+    }
+}
+
+/// `work` on slices of `items`, one a thread; the results in the order of the items.
+fn parallel<T: Sync, R: Send>(threads: usize, items: &[T], work: impl Fn(&[T]) -> Vec<R> + Sync) -> Vec<R> {
+    // small slices, taken as threads get free: a function's walk can take a thousand times another's
+    let parts: Vec<&[T]> = items.chunks((items.len() / (threads * 32)).max(1)).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut done: Vec<(usize, Vec<R>)> = std::thread::scope(|s| {
+        let run = || {
+            let mut out = Vec::new();
+            loop {
+                let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                match parts.get(n) {
+                    Some(part) => out.push((n, work(part))),
+                    None => return out,
+                }
+            }
+        };
+        let handles: Vec<_> = (0..threads).map(|_| s.spawn(run)).collect();
+        handles.into_iter().flat_map(|h| h.join().expect("a constant propagation thread panicked")).collect()
+    });
+    done.sort_unstable_by_key(|d| d.0);
+    done.into_iter().flat_map(|d| d.1).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ConstRef, RefKind, Walk};
+    use crate::analysis::{Analysis, Image, Section};
+    use crate::sleigh::Sleigh;
+
+    /// A constant built over two instructions makes a READ where it is loaded through, a DATA
+    /// where it is stored, and one more on the instruction that set it, as the function returns
+    /// it. One that points into the middle of a function makes none (evaluatePureDataRef).
+    #[test]
+    fn references_of_a_constant_built_over_instructions() {
+        let text = vec![
+            0xb8, 0x00, 0x20, 0x00, 0x00, // 401000 MOV EAX,0x2000
+            0x05, 0x00, 0x00, 0x40, 0x00, // 401005 ADD EAX,0x400000
+            0x8b, 0x08, // 40100a MOV ECX,dword ptr [EAX]
+            0x89, 0x06, // 40100c MOV dword ptr [ESI],EAX
+            0xba, 0x00, 0x10, 0x00, 0x00, // 40100e MOV EDX,0x1000
+            0x81, 0xc2, 0x0a, 0x00, 0x40, 0x00, // 401013 ADD EDX,0x40000a
+            0x89, 0x16, // 401019 MOV dword ptr [ESI],EDX
+            0xc3, // 40101b RET
+        ];
+        let section = |name: &str, exec, addr, data| Section {
+            name: name.into(),
+            exec,
+            readonly: true,
+            zero_tail: 0,
+            addr,
+            data,
+        };
+        let img = Image {
+            sections: vec![
+                section(".text", true, 0x401000, text),
+                section(".rdata", false, 0x402000, vec![0x44, 0x33, 0x22, 0x11, 0, 0, 0, 0]),
+            ],
+            ..Image::default()
+        };
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+        let held = an.bodies[&0x401000].iter().copied().collect();
+        let conv = an.conventions.as_deref().unwrap();
+        let (refs, visited) = Walk::new(&an, &img, &sl, conv, &held).run(0x401000, |a| held.contains(&a));
+        let made = |from, kind| ConstRef { from, to: 0x402000, kind, external: false };
+        assert_eq!(refs, [made(0x40100a, RefKind::Read), made(0x40100c, RefKind::Data), made(0x401005, RefKind::Data)]);
+        assert_eq!(visited, held);
+    }
+}

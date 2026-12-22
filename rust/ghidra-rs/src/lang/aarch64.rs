@@ -24,7 +24,7 @@ const V8A: Language = Language {
     stage: "an AArch64 file (docs/ports/aarch64.md: no facts)",
     sp: "sp",
     call_rules: CallRules::Cspec(crate::analysis::AARCH64_CSPEC),
-    not_ported: Some("not ported for AArch64: the constant analyzer's references and computed calls (`adrp` pairs, `blr`, a `br` through a pointer in data), the decompiler's jump-table recovery (switch tables are a pattern), GCC Exception Handlers' call sites and landing pads (the disassembly at the FDEs and the references to code are made), Apply Data Archives (the purge 0 of the thunks of an import with a prototype), Function ID, DWARF"),
+    not_ported: Some("not ported for AArch64: the functions behind the constant analyzer's computed calls (it runs after the queue), the decompiler's jump-table recovery (switch tables are a pattern), GCC Exception Handlers' call sites and landing pads (the disassembly at the FDEs and the references to code are made), Apply Data Archives (the purge 0 of the thunks of an import with a prototype), Function ID, DWARF"),
     start_search: StartSearch::Patterns(crate::analysis::AARCH64_PATTERNS),
     plt_code: Some(16),
     plt_thunks: Some(hooks::aarch64_plt_thunks),
@@ -32,6 +32,7 @@ const V8A: Language = Language {
     eh_frame_refs: true,
     shared_returns_noreturn: true,
     switch_table: Some(hooks::aarch64_switch),
+    constant_evaluator: Some(&crate::analysis::constprop::Basic),
     switch_history: true,
     ..Language::BASE
 };

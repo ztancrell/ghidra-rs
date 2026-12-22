@@ -72,7 +72,9 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
   - `switch.rs`: the switch tables read from the bytes (x86, the PIC switch of x86-64, AArch64,
     MIPS).
   - `noreturn.rs`: non-returning functions. `shared_returns.rs`: Shared Return Calls.
-    `purge.rs`: stack purges (X86 Function Callee Purge). `propagate.rs`: Constant Propagation.
+    `purge.rs`: stack purges (X86 Function Callee Purge). `constprop.rs`: Constant
+    Propagation on x86, x86-64 and AArch64. `propagate.rs`: the older walk, for the other
+    processors and for the facts.
   - `repair.rs`: Repair Flow Damage. `arm.rs`: what is ARM's and Thumb's own (the start search
     with TMode, the constants, the `tbb`/`tbh` switch).
 
@@ -470,7 +472,7 @@ tools were decided on 2026-12-05 (`../DESIGN.md`).
 ## Analysis (Milestone 2): the mercs2 Ghidra scripts
 
 ```sh
-ghidra-rs analyze <pe32|elf64|aarch64-elf|ppc32be-elf|arm-elf|riscv-elf|mach-o|psp-prx> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
+ghidra-rs analyze <pe32|elf64|aarch64-elf|ppc32be-elf|arm-elf|riscv-elf|mach-o|psp-prx> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--references <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
                          [--decomp-prelude <out>] [--facts <out> [--protos <file>] [--exports <dir>]...] [--seeds <csv> | --functions-from <csv>]... [--store <file>] [--sla <file>]
 ```
 
@@ -804,6 +806,14 @@ ghidra-rs instead of a Ghidra project:
   order, so the result does not depend on the thread count. Not modelled: Ghidra's import
   signatures (the purge of a __stdcall import), condition values deciding which branch runs
   first, and call fixups.
+  Superseded on x86, x86-64 and AArch64 (2026-12-22, branch `w2-constprop`): `propagate` runs
+  `constant_references` of `analysis/constprop.rs` there, a port of `SymbolicPropogator`,
+  `VarnodeContext` and the evaluator with its bounds, which also walks the code outside every
+  function, follows conditions and call fixups and makes the references of parameters, returned
+  values and `LEA`. The walk above still serves ARM, MIPS, PowerPC and RISC-V, and the facts on
+  every processor. See [`docs/ports/constprop.md`](../docs/ports/constprop.md).
+- `analyze --references <txt>` writes one `<from> <to> <RW|DATA|CALL|JUMP>` line for each reference
+  that is no direct flow; `tools/refs-diff.sh` compares it with `tools/ghidra/DumpReferences.java`.
 - `CALL ESI` counts as an import call when the nearest write of ESI before it in the function
   is `MOV ESI,[import slot]` (a stand-in for Ghidra's constant propagation); outside every
   function, the straight line of instructions falling into the call is searched instead.

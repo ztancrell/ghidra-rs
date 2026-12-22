@@ -2,7 +2,7 @@
 //! (tools/ghidra/ExportFunctions.java and ExportGaps.java) from an `Analysis`.
 
 use crate::analysis::{Analysis, Image};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
 
 // ExportFunctions.LUA_MARKERS
@@ -286,4 +286,35 @@ pub fn dump_purges(img: &Image, an: &Analysis, out: &mut dyn Write) -> std::io::
         writeln!(out, "{f:08x} {purge} {thunk} {min:08x} {max:08x} {} {noreturn}", an.body_size(f))?;
     }
     Ok(an.bodies.len())
+}
+
+/// The references the instructions make besides their direct flows, one line each, for
+/// `tools/refs-diff.sh` (`tools/ghidra/DumpReferences.java` is the Java side): from, to and the
+/// class of the reference type: `RW` (READ, WRITE, INDIRECTION: `Ins` does not tell them apart),
+/// `DATA` (DATA, PARAM), `CALL` and `JUMP` (the computed ones). A flow into an import goes to
+/// `EXTERNAL:<name>`.
+pub fn dump_references(img: &Image, an: &Analysis, out: &mut dyn Write) -> std::io::Result<usize> {
+    use crate::analysis::Flow;
+    let mut n = 0;
+    for (&a, i) in &an.insns {
+        let mut rows: BTreeSet<(String, &str)> = BTreeSet::new();
+        for t in i.refs.iter().chain(&i.rw).chain(&i.code_imms) {
+            rows.insert((format!("{t:08x}"), if i.rw.contains(t) { "RW" } else { "DATA" }));
+        }
+        let kind = if i.flow == Flow::CallInd || an.call_return(a, i) { "CALL" } else { "JUMP" };
+        let through = i.slot.and_then(|s| match (img.imports.get(&s), img.got_external.get(&s)) {
+            (_, Some(t)) => Some(format!("{t:08x}")),
+            (Some((_, name)), None) => Some(format!("EXTERNAL:{name}")),
+            _ => img.read_ptr(s).filter(|&t| img.block_of(t).is_some_and(|b| b.exec)).map(|t| format!("{t:08x}")),
+        });
+        if matches!(i.flow, Flow::CallInd | Flow::JumpInd) {
+            let cases = an.tables.get(&a).into_iter().flatten().chain(&i.computed).map(|t| format!("{t:08x}"));
+            rows.extend(cases.chain(through).map(|t| (t, kind)));
+        }
+        n += rows.len();
+        for (to, class) in rows {
+            writeln!(out, "{a:08x} {to} {class}")?;
+        }
+    }
+    Ok(n)
 }
