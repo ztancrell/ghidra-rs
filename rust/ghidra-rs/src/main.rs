@@ -353,7 +353,8 @@ fn sweep(
 /// `Image::from_elf` does (relocated; an AArch64 PIE at 0x100000), as the `<binaryimage>` file of
 /// Ghidra's console decompiler (`LoadImageXml`) with this `arch` (`console::binaryimage_arch`):
 /// one `<bytechunk>` per section, `readonly` as the section is, without the bytes a `SHT_NOBITS`
-/// section has no file bytes for (unmapped on both engines). The system's libbfd reads no MIPS or
+/// section has no file bytes for (unmapped on both engines). Java's EXTERNAL block is a chunk of
+/// zeros, writable: the file format has no block without bytes. The system's libbfd reads no MIPS or
 /// AArch64 ELF, so this is how the reference gets the relocated image.
 fn image_xml(image: &ghidra_rs::analysis::Image, arch: &str) -> String {
     use std::fmt::Write;
@@ -369,6 +370,12 @@ fn image_xml(image: &ghidra_rs::analysis::Image, arch: &str) -> String {
             let _ = write!(out, "{}{b:02x}", if i % 40 == 0 { "\n" } else { "" });
         }
         out.push_str("\n</bytechunk>\n");
+    }
+    // lean: where zeros decode (ARM: `andeq`), flow that enters the block runs on through it, in
+    // both engines, where Java has no instruction. Upgrade: a chunk without bytes, in both
+    if let Some((lo, hi)) = image.external_block {
+        let zeros = "00".repeat((hi - lo + 1) as usize);
+        let _ = writeln!(out, "<bytechunk space=\"ram\" offset=\"0x{lo:x}\">\n{zeros}\n</bytechunk>");
     }
     out.push_str("</binaryimage>\n");
     out

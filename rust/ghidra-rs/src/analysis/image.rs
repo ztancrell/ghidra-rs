@@ -9,8 +9,9 @@ use std::collections::{HashMap, HashSet};
 
 pub struct Section {
     pub name: String,
+    /// holds code: of an ELF its SHF_EXECINSTR, not its segment's flag (`Image::block_exec`)
     pub exec: bool,
-    /// not writable (no `IMAGE_SCN_MEM_WRITE`): bfd's `SEC_READONLY`, which the decompiler reads as constant
+    /// not writable (no `IMAGE_SCN_MEM_WRITE`; of an ELF by its segment and PT_GNU_RELRO): bfd's `SEC_READONLY`, which the decompiler reads as constant
     pub readonly: bool,
     /// how many bytes at the end of `data` lie past the section as bfd loads it (its `size`: the
     /// raw size when that is smaller than the virtual size, else the virtual size), which the
@@ -72,12 +73,24 @@ pub struct Image {
     /// ELF: what the image base was moved by (ElfHeader.findImageBase: 0x100000 for a PIE linked
     /// at 0); bfd loads the file where it is linked, so the prelude moves it (`adjust vma`)
     pub elf_adjust: u64,
+    /// ELF: whether the segment a block lies in is executable, by the block's start; no entry for
+    /// a section in no PT_LOAD. Java's execute flag of the block (`block_exec`)
+    // lean: for reports and comparisons with Java only: the analyzers read `Section::exec`, the
+    // section's own flag, and move to this one at a time (docs/plans/breadth.md, wave 2 items 1
+    // and 4)
+    pub segment_exec: HashMap<u64, bool>,
     /// ELF: `e_flags` of the file header, for the rules of its machine (PowerPC64: the ABI version)
     pub elf_flags: u32,
     /// ELF: Java's EXTERNAL block, first and last address (ElfProgramBuilder.createExternalBlock,
-    /// ElfProgramBuilder.java:1546-1568: uninitialized, writable). Not a section here: only the
-    /// facts writer reads it, the analysis and the decompiler see no block there
+    /// ElfProgramBuilder.java:1546-1568: uninitialized, writable). Not a section here: the
+    /// analyzers see no block there. The facts writer reads it, and the decompiler, which finds no
+    /// instruction there (decomp/flow.rs)
     pub external_block: Option<(u64, u64)>,
+    /// ELF: where the file header, the program headers and the section headers are loaded, as
+    /// (start, end); Java defines their structures there (`pointer_data`)
+    pub elf_headers: Vec<(u64, u64)>,
+    /// ELF: what the loader leaves out on this file
+    pub elf_notes: Vec<String>,
     /// ELF: the entries of the EXTERNAL block, in allocation order
     pub externals: Vec<External>,
     /// ELF: GOT slots a GLOB_DAT or JUMP_SLOT relocation binds to an EXTERNAL entry, and the
@@ -175,6 +188,38 @@ impl Image {
 
     pub fn section(&self, name: &str) -> Option<&Section> {
         self.sections.iter().find(|s| s.name == name)
+    }
+
+    /// Java's execute flag of the block `s`: the one of its segment in an ELF (`segment_exec`),
+    /// else `Section::exec`.
+    pub fn block_exec(&self, s: &Section) -> bool {
+        self.segment_exec.get(&s.addr).copied().unwrap_or(s.exec)
+    }
+
+    /// The bytes of the image that may hold pointers no analyzer has defined yet, as (address,
+    /// bytes): the sections without code, less the file's headers, where Java has structures (the
+    /// "Headers" block of a PE; `elf_headers`, not the rest of their block, in an ELF).
+    /// A piece starts at a multiple of 4, whatever the size of a pointer: AddressTableAnalyzer's
+    /// "Table Alignment" (`tableAlignment`, 4), which counts from address 0, not from the block.
+    pub fn pointer_data(&self) -> Vec<(u64, &[u8])> {
+        let mut headers = self.elf_headers.clone();
+        headers.sort_unstable();
+        let mut out = Vec::new();
+        for s in self.sections.iter().filter(|s| !s.exec && s.name != "Headers") {
+            let aligned = |a: u64| a.next_multiple_of(4) - s.addr;
+            let (mut at, end) = (aligned(s.addr), s.data.len() as u64);
+            for &(lo, hi) in headers.iter().filter(|h| h.0 < s.addr + end && h.1 > s.addr) {
+                let lo = lo.saturating_sub(s.addr);
+                if lo > at {
+                    out.push((s.addr + at, &s.data[at as usize..lo as usize]));
+                }
+                at = at.max(aligned(hi));
+            }
+            if at < end {
+                out.push((s.addr + at, &s.data[at as usize..]));
+            }
+        }
+        out
     }
 
     pub fn block_of(&self, a: u64) -> Option<&Section> {

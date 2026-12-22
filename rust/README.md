@@ -139,6 +139,8 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
   (`tools/ghidra/DumpElfImage.java`) against the image of `Image::from_elf`
   (`ghidra-rs/examples/elf_image.rs`), by memory blocks, EXTERNAL entries, functions, symbols
   and bytes (`../docs/ports/ppc64.md`).
+- `ghidra-rs/tests/elf.rs`: the ELF loader's blocks, permissions and labels on a hand-made
+  x86-64 shared object (`../docs/ports/elf-loader.md`).
 - `ghidra-rs/tests/ppc64.rs`: the 64-bit PowerPC ELF machine on two hand-made files (ELFv2 and
   ELFv1), and the first instruction of each sample.
 - `ghidra-rs/src/abi.rs`: port of CheckAbiCallers.java: per-byte register liveness walks
@@ -6759,7 +6761,11 @@ writes (entry, purge, thunked function, body min, max, address count, no-return)
 
 The loader, `Image::from_elf` (ElfProgramBuilder.load, the parts analysis reads):
 
-- a memory block per allocated section, execute and write from the section flags, `.bss`
+- a memory block per allocated section, with the permissions of its segment and PT_GNU_RELRO, a
+  block `segment_<n>.<k>` for the bytes of a segment no section holds, the labels of the dynamic
+  table (2026-12-22, [docs/ports/elf-loader.md](../docs/ports/elf-loader.md), with the measurements
+  on every ELF machine; what is code is still the section's flag. Superseded: "execute and write
+  from the section flags"), `.bss`
   zero-filled and unmapped for the decompiler, `.tbss` left out (it overlaps the next section),
   the `.got` blocks read-only (processGOTSections); image base 0x100000 for a shared object or
   PIE whose lowest PT_LOAD of the first 20 program headers is at 0 (ElfHeader.findImageBase,
@@ -7329,6 +7335,10 @@ Totals of the 14 against Java (equal / Java's records), master 13b1dffecf and br
 | data | 531 / 12,072 | 724 / 12,072 | 6.0% |
 | type | 14 / 1,107 | 14 / 1,107 | 1.3% |
 | ns | 0 / 295 | 0 / 295 | 0% |
+
+Superseded (2026-12-22, [docs/ports/elf-loader.md](../docs/ports/elf-loader.md)): `block`, `data`,
+`undef` and `string`, since the loader has Java's blocks: 417 / 417, 801 / 12,072, 1,106 / 1,407 and
+503 / 751.
 
 Superseded (2026-11-22): the desktop run's master figures (string 499, label 4,558, data 530;
 the binaries were rebuilt since). Superseded (2026-11-22, the DWARF plate comments): comments

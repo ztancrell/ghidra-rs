@@ -190,7 +190,10 @@ fn load_elf_ppc64be_elfv1() {
     // `g` names the code of its descriptor; the code of the second descriptor has no symbol
     assert_eq!(img.elf_funcs, [(0x10_1000, "g".to_string()), (0x10_1004, ".opd.FUN_00101004".to_string())]);
     assert_eq!(img.exports, [(0x10_1000, "g".to_string())]);
-    assert_eq!(img.elf_symbols, [(0x10_1000, "g".to_string()), (0x10_c000, "TOC_BASE".to_string())]);
+    // the dynamic table's labels last: the symbols of `.opd` have moved by then, these do not
+    let labels: Vec<_> = img.elf_symbols.iter().map(|s| (s.0, s.1.as_str())).collect();
+    let want = [(0x10_1000, "g"), (0x10_c000, "TOC_BASE")];
+    assert_eq!(labels, want);
     assert!(img.section(".opd").unwrap().readonly);
     // JMP_SLOT of `ext`: its EXTERNAL entry in the first word; of `g`: the words of its descriptor
     let plt = words(&img, [0x10_3018, 0x10_3020, 0x10_3030, 0x10_3038, 0x10_3040]);

@@ -190,12 +190,12 @@ and the relocations. `t32.so` was run with `PROCESSOR=RISCV:LE:32:default`.
 
 | input | blocks ghidra-rs / Java | ghidra-rs's that are Java's by start, size and name | and by permissions | symbols ghidra-rs / Java / in both | rows of bytes ghidra-rs / identical in Java | rows with other bytes |
 |---|---|---|---|---|---|---|
-| `ls` | 23 / 24 | 23 | 5 | 26 / 38 / 26 | 4,198 / 4,198 | 0 |
-| `t64.so` | 18 / 19 | 18 | 16 | 18 / 24 / 17 | 64 / 64 | 0 |
-| `t64-relr.so` | 19 / 20 | 19 | 17 | 18 / 25 / 17 | 62 / 62 | 0 |
-| `t32.so` | 18 / 19 | 18 | 16 | 19 / 25 / 18 | 53 / 53 | 0 |
-| `hello-go` | 14 / 15 | 14 | 12 | 2,274 / 2,274 / 2,253 | 41,100 / 41,100 | 0 |
-| `relocs.elf` | 3 / 4 | 3 | 0 | 4 / 4 / 4 | 24 / 24 | 0 |
+| `ls` | 24 / 24 | 24 | 24 | 38 / 38 / 38 | 4,220 / 4,220 | 0 |
+| `t64.so` | 19 / 19 | 19 | 19 | 24 / 24 / 23 | 86 / 86 | 0 |
+| `t64-relr.so` | 20 / 20 | 20 | 20 | 25 / 25 / 24 | 84 / 84 | 0 |
+| `t32.so` | 19 / 19 | 19 | 19 | 25 / 25 / 24 | 66 / 66 | 0 |
+| `hello-go` | 15 / 15 | 15 | 15 | 2,274 / 2,274 / 2,253 | 41,224 / 41,224 | 0 |
+| `relocs.elf` | 4 / 4 | 4 | 4 | 4 / 4 / 4 | 28 / 28 | 0 |
 
 Every byte ghidra-rs loads is Java's, relocated words included. Java's relocation table:
 
@@ -207,19 +207,12 @@ Every byte ghidra-rs loads is Java's, relocated words included. Java's relocatio
 | `t32.so` | 5 `RELATIVE`, 5 `R_RISCV_32`, 2 `JUMP_SLOT` applied, and the artificial one |
 | `hello-go` | none |
 
-What differs is the shared loader's (`Image::from_elf`), on every ELF language, and is left:
+Superseded (2026-12-22, [elf-loader.md](elf-loader.md)): 5, 16, 17, 16, 12 and 0 blocks with
+Java's permissions, no `segment_N.1` block and no `_DYNAMIC` and `__DT_*` labels, before the
+shared loader had them. What differs still is the shared loader's, on every ELF language:
 
-- **One block only Java has**, `segment_N.1`: the ELF header and the program headers at the
-  start of the first `PT_LOAD`. Java loads segments, ghidra-rs the allocated sections.
-- **Permissions.** Java gives a block its segment's and makes `PT_GNU_RELRO` read-only;
-  ghidra-rs reads the section's flags. On `ls`, whose first segment is `R E`, 18 blocks differ:
-  `.rodata`, `.eh_frame` and the tables before `.plt` are executable in Java, and
-  `.data.rel.ro`, `.dynamic` and the three arrays are read-only. On the others,
-  `.data.rel.ro` and `.dynamic` (clang), the two notes (Go).
-- **Symbols only Java has**: the labels of the dynamic table (`__DT_SYMTAB` and the like, and
-  `_DYNAMIC` where no symbol table has it): 12 on `ls`, 6 on `t64.so` and `t32.so`, 7 on
-  `t64-relr.so`. A `$d` of a section outside the image is at 0 in Java and at the image base
-  here (1 per clang sample).
+- **A `$d`** of a section outside the image is at 0 in Java and at the image base here (1 per
+  clang sample).
 - **Names**: 21 of `hello-go` have a space, which Java writes `_`.
 
 ### The relocation types of an object

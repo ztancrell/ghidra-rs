@@ -19,8 +19,11 @@ fn main() -> Result<(), String> {
     for s in &img.sections {
         // a `.bss`: all of it is past the bytes of the file
         let init = s.zero_tail as usize != s.data.len();
-        let (end, w, x) =
-            (s.addr + (s.data.len() as u64 - 1), if s.readonly { '-' } else { 'w' }, if s.exec { 'x' } else { '-' });
+        let (end, w, x) = (
+            s.addr + (s.data.len() as u64 - 1),
+            if s.readonly { '-' } else { 'w' },
+            if img.block_exec(s) { 'x' } else { '-' },
+        );
         let _ = writeln!(
             text,
             "block {:08x} {end:08x} {} r{w}{x} {}",

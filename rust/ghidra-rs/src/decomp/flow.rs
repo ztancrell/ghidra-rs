@@ -492,10 +492,15 @@ impl Flow<'_> {
         let sl = &self.arch.sleigh;
         // LoadImageBfd::loadFill: an unmapped address is a DataUnavailError, which ends the decompile;
         // the loader reads 512-byte chunks (`bufsize`), so the message names all 512
-        let bytes = self
-            .arch
-            .bytes_at(addr)
-            .ok_or_else(|| EmitError::Fatal(LowlevelError(format!("Unable to load 512 bytes at r0x{addr:08x}"))))?;
+        let bytes = self.arch.bytes_at(addr).ok_or_else(|| {
+            // Java's EXTERNAL block has no bytes: DecompileCallback.getPcode finds no instruction
+            // there and answers nothing, a BadDataError in GhidraTranslate::oneInstruction, so
+            // the flow is truncated there and the function goes on
+            if self.arch.image.external_block.is_some_and(|(lo, hi)| (lo..=hi).contains(&addr)) {
+                return EmitError::BadData(format!("No pcode could be generated at address: r0x{addr:08x}"));
+            }
+            EmitError::Fatal(LowlevelError(format!("Unable to load 512 bytes at r0x{addr:08x}")))
+        })?;
         sl.decode(&mut self.parse, addr, bytes).map_err(EmitError::BadData)?;
         // oneInstruction's return value: the length with the delay slot instructions
         let len = self.parse.fall;
