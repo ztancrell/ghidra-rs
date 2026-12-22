@@ -187,7 +187,7 @@ impl Analysis {
         }
         let label = {
             let imm = i64::from((adr >> 5 & 0x7_ffff) << 2 | adr >> 29 & 3);
-            (adr_at as i64) + (imm << 43 >> 43)
+            adr_at.wrapping_add((imm << 43 >> 43) as u64)
         };
         // ldrb/ldrh/ldr/ldrsw off, [table, index, UXTW or LSL #s]
         let width = match load & 0xffe0_0c00 {
@@ -214,7 +214,8 @@ impl Analysis {
                     lo = Some(w >> 10 & 0xfff);
                 } else if w & 0x9f00_001f == 0x9000_0000 | table_reg && table.is_none() {
                     let imm = i64::from((w >> 5 & 0x7_ffff) << 2 | w >> 29 & 3);
-                    table = Some(((hist[k] as i64) & !0xfff) + ((imm << 43 >> 43) << 12) + i64::from(lo?));
+                    let page = (hist[k] & !0xfff).wrapping_add(((imm << 43 >> 43) << 12) as u64);
+                    table = Some(page.wrapping_add(u64::from(lo?)));
                 } else {
                     break w;
                 }
@@ -227,7 +228,7 @@ impl Analysis {
             {
                 return None;
             }
-            let (table, n) = (u64::try_from(table?).ok()?, (cmp >> 10 & 0xfff) + 1);
+            let (table, n) = (table?, (cmp >> 10 & 0xfff) + 1);
             let sec = img.block_of(at)?;
             let data = img.block_of(table)?;
             let mut cases = Vec::new();
@@ -245,7 +246,7 @@ impl Analysis {
                 // zero-extends first, but for `ldrsw`
                 let signed = extend >= 4 && (bits <= width * 8 || load & 0xffe0_0c00 == 0xb8a0_0800);
                 let v = if signed { ((raw << shift) as i64) >> shift } else { (raw << shift >> shift) as i64 };
-                let t = u64::try_from(label + v * 4).ok()?;
+                let t = label.wrapping_add((v * 4) as u64);
                 if !t.is_multiple_of(4) || t < sec.addr || (t - sec.addr) as usize >= sec.data.len() {
                     return None;
                 }
@@ -403,24 +404,32 @@ impl Analysis {
             return None;
         }
         let mut reg = (b[2] >> 3) & 7 | (px & 2) << 2; // the register the CMP bounds
-        let table = u64::from(u32::from_le_bytes(b[3..7].try_into().unwrap()));
-        // x86-64 sign-extends the disp32: a negative one is past 32 bits, out of the image
-        if w == 8 && (table as i32) < 0 {
-            return None;
-        }
+        let disp = |b: &[u8]| {
+            // x86-64 sign-extends it: a negative one is an address in the top 2 GiB (a kernel)
+            let d = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            if w == 8 {
+                d as i32 as u64
+            } else {
+                d.into()
+            }
+        };
+        let table = disp(&b[3..]);
         let mut count = None;
         let mut index_table = None; // two-level switch: `MOVZX reg,byte ptr [r + bytetable]`
         for &r in recent.iter().rev().take(8) {
             let Some(c) = bytes(r) else { continue };
             let (cx, c) = rex(c);
-            if let [0x0f, 0xb6, m, d0, d1, d2, d3, ..] = c {
+            if let [0x0f, 0xb6, m, d @ ..] = c {
+                // a negative disp32 of x86-64 is an index table only where the image has it: it
+                // may be an offset from a pointer in the register
+                let bt = d.get(..4).map(disp).filter(|&t| t <= u32::MAX.into() || img.block_of(t).is_some());
                 if index_table.is_none()
                     && m & 0xc0 == 0x80
                     && m & 7 != 4
                     && ((m >> 3) & 7 | (cx & 4) << 1) == reg
-                    && !(w == 8 && *d3 >= 0x80)
+                    && bt.is_some()
                 {
-                    index_table = Some(u64::from(u32::from_le_bytes([*d0, *d1, *d2, *d3])));
+                    index_table = bt;
                     reg = m & 7 | (cx & 1) << 3;
                     continue;
                 }
@@ -448,7 +457,7 @@ impl Analysis {
         let own = img.block_of(at)?.addr;
         let mut cases = Vec::new();
         for i in 0..count.unwrap_or(1024).min(1024) {
-            match img.read_ptr(table + u64::from(w * i as u32)) {
+            match img.read_ptr(table.wrapping_add(u64::from(w * i as u32))) {
                 Some(t) if self.is_code(img, t) && img.block_of(t).is_some_and(|s| s.addr == own) => cases.push(t),
                 _ => break,
             }
@@ -487,5 +496,48 @@ mod tests {
         // a p-code branch inside an instruction after the compare splits the block
         an.insns.get_mut(&0x1005).unwrap().inner = true;
         assert_eq!(an.pic_switch_table(&img, 0x1013, &hist), Some(Err(())));
+    }
+
+    /// The tables of an x86-64 kernel, in the top 2 GiB: the disp32 of the jump and of the byte
+    /// index table before it are negative.
+    #[test]
+    fn x86_64_kernel_switch() {
+        let base = 0xffff_ffff_8100_0000u64;
+        let disp = |o: u32| (base as u32 + o).to_le_bytes();
+        // CMP EAX,2; JA; JMP [RAX*8 + table]; four RETs; the table, one entry past the bound
+        let mut data = vec![0x83, 0xf8, 0x02, 0x77, 0x00, 0xff, 0x24, 0xc5];
+        data.extend(disp(0x10));
+        data.extend([0xc3; 4]);
+        data.extend((0..4).flat_map(|i| (base + 0xc + i).to_le_bytes()));
+        // CMP EDX,2; JA; MOVZX EAX,byte ptr [RDX + bytes]; JMP [RAX*8 + table]; the bytes
+        data.extend([0x83, 0xfa, 0x02, 0x77, 0x00, 0x0f, 0xb6, 0x82]);
+        data.extend(disp(0x43));
+        data.extend([0xff, 0x24, 0xc5]);
+        data.extend(disp(0x10));
+        data.extend([0, 2, 1]);
+        let text = Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: base, data };
+        let img = Image { sections: vec![text], lang: &crate::lang::x86::X86_64, ..Image::default() };
+        let (mut an, _) = bare(&[], &[]);
+        (an.code_lo, an.code_hi) = (base, base + 0x46);
+        let want = Some((base + 0x10, vec![base + 0xc, base + 0xd, base + 0xe]));
+        assert_eq!(an.switch_table(&img, base + 5, &[base, base + 3]), want);
+        assert_eq!(an.switch_table(&img, base + 0x3c, &[0x30, 0x33, 0x35].map(|o| base + o)), want);
+    }
+
+    /// A switch of an AArch64 kernel, whose addresses have the top bit set.
+    #[test]
+    fn aarch64_kernel_switch() {
+        let base = 0xffff_8000_8000_0000u64;
+        // cmp w0, #2; b.hi; adrp x1, table; add x1, x1, #0x30; ldrb w2, [x1, w0, uxtw];
+        // adr x3, 0x20; add x2, x3, w2, sxtb #2; br x2; four rets; the bytes -1, 0, 1
+        let words = [0x7100_081fu32, 0x5400_0008, 0x9000_0001, 0x9100_c021, 0x3860_4822, 0x1000_0063, 0x8b22_8862];
+        let words = words.iter().chain(&[0xd61f_0040, 0xd65f_03c0, 0xd65f_03c0, 0xd65f_03c0, 0xd65f_03c0]);
+        let data: Vec<u8> = words.flat_map(|w| w.to_le_bytes()).chain([0xff, 0, 1, 0]).collect();
+        let text = Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: base, data };
+        let img = Image { sections: vec![text], lang: &crate::lang::aarch64::AARCH64, ..Image::default() };
+        let (an, _) = bare(&[], &[]);
+        let hist: Vec<u64> = (0..7).map(|i| base + 4 * i).collect();
+        let cases = [0x1c, 0x20, 0x24].map(|o| base + o).to_vec();
+        assert_eq!(an.aarch64_switch_table(&img, base + 0x1c, &hist), Some(Ok((base + 0x30, cases, 1))));
     }
 }

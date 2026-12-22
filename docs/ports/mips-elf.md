@@ -220,7 +220,8 @@ prints. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` are 
   mips16 flag, which the opinion does not read. `disasm` goes by the `object` crate's
   architecture and still decodes such a file with the 32-bit or the 64-bit spec.
 - An n64 executable that is not a PIE is linked at 0x120000000 by default: past the 32 bits
-  the loader keeps, so it is refused ("is past 32 bits").
+  the loader kept until 2026-12-22, so it was refused. It loads now (`elf-loader.md`, "Addresses past
+  32 bits"), measured on one linked at 0x200000000.
 - Java adds the image base adjustment to the second GOT entry too, the 0x80000000 marker of
   the GNU dynamic linker (0x80010000 on clang). `MipsElf` does the same, so the bytes agree.
 - `tools/aarch64-ref.sh` leaves a MIPS stub thunk out with the EXTERNAL block's functions (it

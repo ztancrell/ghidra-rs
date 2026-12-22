@@ -124,3 +124,14 @@ fn refuse_elf_flags_of_another_language() {
         );
     }
 }
+
+/// A DT_MIPS_LOCAL_GOTNO past the end of the GOT: the entries are read up to the first one that is
+/// in no block, as Java's fixupGot stops there.
+#[test]
+fn mips_got_count_of_a_crafted_file() {
+    let mut file = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/mips64le-w1.elf")).unwrap();
+    let tag = u64::from(object::elf::DT_MIPS_LOCAL_GOTNO).to_le_bytes();
+    let at = file.windows(8).position(|w| w == tag).unwrap() + 8;
+    file[at..at + 8].fill(0xff);
+    assert!(ghidra_rs::analysis::Image::from_elf(&file).is_ok());
+}

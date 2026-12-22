@@ -52,9 +52,8 @@ struct Mem<'a> {
 
 impl Mem<'_> {
     fn byte(&self, a: u64) -> R<u8> {
-        let a32 = u32::try_from(a).map_err(|_| Fault::Mem(format!("{a:x}: past 32 bits")))?;
-        let s = self.img.block_of(a32.into()).ok_or_else(|| Fault::Mem(format!("{a:x}: not in memory")))?;
-        Ok(s.data[(u64::from(a32) - s.addr) as usize])
+        let s = self.img.block_of(a).ok_or_else(|| Fault::Mem(format!("{a:x}: not in memory")))?;
+        Ok(s.data[(a - s.addr) as usize])
     }
     fn contains(&self, a: u64) -> bool {
         self.byte(a).is_ok()

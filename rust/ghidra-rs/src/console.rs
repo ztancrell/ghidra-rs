@@ -363,7 +363,7 @@ impl Console {
         let addr = |w: Option<&&str>| -> Result<u64, String> {
             let w = w.ok_or(format!("{line}: missing address"))?;
             let a = w.split(':').next().unwrap_or("");
-            u32::from_str_radix(a.trim_start_matches("0x"), 16).map(u64::from).map_err(|e| format!("{line}: {e}"))
+            u64::from_str_radix(a.trim_start_matches("0x"), 16).map_err(|e| format!("{line}: {e}"))
         };
         match words.as_slice() {
             ["quit"] => return Ok(false),
@@ -404,6 +404,9 @@ impl Console {
                     self.store = Some(crate::store::Store::new(crate::store::Basis::new(&data, &[], false)));
                 }
                 let (sleigh, cspec, desc) = language(&image)?;
+                for n in &image.elf_notes {
+                    writeln!(out, "ELF loader: {n}").map_err(io)?;
+                }
                 self.arch = Some(Arch::new(sleigh, image, &cspec).map_err(|e| e.to_string())?);
                 writeln!(out, "{path} successfully loaded: {desc}").map_err(io)?;
             }

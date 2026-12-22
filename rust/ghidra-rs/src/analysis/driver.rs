@@ -19,11 +19,18 @@ impl Analysis {
         let text_name = if img.format == Format::MachO { "__text" } else { ".text" };
         let text = img.section(text_name).or_else(|| img.flat_text()).ok_or(format!("no {text_name} section"))?;
         let exec = || img.sections.iter().filter(|s| s.exec);
+        let code_lo = exec().map(|s| s.addr).min().unwrap_or(0);
+        let code_hi = exec().map(|s| s.addr + s.data.len() as u64).max().unwrap_or(0);
+        // lean: `owner` and its kin keep a byte for each address from the first executable section
+        // to the last, so the code may not span more than 4 GiB. Upgrade: a map per section
+        if code_hi - code_lo > 1 << 32 {
+            return Err(format!("the executable sections span more than 4 GiB ({code_lo:#x} to {code_hi:#x})"));
+        }
         let mut an = Analysis {
             text_start: text.addr,
             text_end: text.addr + text.data.len() as u64,
-            code_lo: exec().map(|s| s.addr).min().unwrap_or(0),
-            code_hi: exec().map(|s| s.addr + s.data.len() as u64).max().unwrap_or(0),
+            code_lo,
+            code_hi,
             insns: BTreeMap::new(),
             tables: HashMap::new(),
             funcs: BTreeSet::new(),

@@ -202,3 +202,32 @@ fn retype_records_round_trip() {
         assert!(Store::parse(&text).unwrap_err().contains(why), "{text}");
     }
 }
+
+/// One record of every kind is written and read back the same at a 32-bit address, with its 8
+/// digits as ever, and at one past 32 bits, with the digits it has.
+#[test]
+fn every_record_round_trips_past_32_bits() {
+    const H: &str = "ghidra-rs-store 2 binary 0x0000000000000000 seeds 0x0000000000000000\n";
+    for base in ["0x00401", "0x200001", "0xffffffff81001"] {
+        let text = format!(
+            "{H}clear {base}440-{base}441\nnoreturn {base}440 on\ncode {base}440\nswitch {base}440 {base}450 {base}460\n\
+             override {base}440 call_return\nreflow {base}440\nfunction {base}440 create\n\
+             body {base}440 {base}440-{base}441 {base}450-{base}451\nthunk {base}440 {base}450\nthunk {base}450 off\n\
+             name {base}440 main\nvar {base}440 param_1 count\nproto {base}440 int4 main(int4 count)\n\
+             local {base}440 0xfffffff4 int4 x\ncomment {base}440 a note\n"
+        );
+        let s = Store::parse(&text).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(s.to_string(), text);
+        assert_eq!(s.names.first_key_value().map(|(a, _)| format!("0x{a:08x}")), Some(format!("{base}440")));
+    }
+    for (record, why) in [
+        // a stack offset has 32 bits: refused, not cut
+        ("local 0x200001440 0x1fffffff4 int4 x", "stack offset"),
+        // one spelling of an address, of hex digits only
+        ("comment 0x0200001440 x", "bad address"),
+        ("comment 0x+0401440 x", "bad address"),
+        ("comment 0x10000000000000000 x", "bad address"),
+    ] {
+        assert!(Store::parse(&format!("{H}{record}\n")).unwrap_err().contains(why), "{record}");
+    }
+}

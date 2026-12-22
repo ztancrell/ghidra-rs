@@ -147,12 +147,18 @@ impl Image {
     /// A pointer of the image: 4 bytes, or 8 for a 64-bit language (None for one past 32 bits
     /// that no block holds: `in_reach`).
     pub fn read_ptr(&self, a: u64) -> Option<u64> {
+        self.read_word(a).filter(|&v| self.lang.ptr_size == 4 || self.in_reach(v))
+    }
+
+    /// The word of a pointer's size at `a`, wherever it points: None only where the image has
+    /// no such bytes.
+    pub(crate) fn read_word(&self, a: u64) -> Option<u64> {
         if self.lang.ptr_size == 4 {
             return self.read_u32(a).map(u64::from);
         }
         let s = self.block_of(a)?;
         let o = (a - s.addr) as usize;
-        ptr_value(s.data.get(o..o + 8)?, self.lang.big_endian).filter(|&v| self.in_reach(v))
+        ptr_value(s.data.get(o..o + 8)?, self.lang.big_endian)
     }
 
     /// The value the walk loads from the image at `a`: a pointer, and None for a zero, as
@@ -213,7 +219,7 @@ impl Image {
                 if lo > at {
                     out.push((s.addr + at, &s.data[at as usize..lo as usize]));
                 }
-                at = at.max(aligned(hi));
+                at = at.max(aligned(hi.min(s.addr + end)));
             }
             if at < end {
                 out.push((s.addr + at, &s.data[at as usize..]));
@@ -226,6 +232,13 @@ impl Image {
         self.sections.iter().find(|s| a >= s.addr && ((a - s.addr) as usize) < s.data.len())
     }
 
+    /// Where the `n` bytes at `a` lie: the section that holds them all, and their offset in it.
+    pub(crate) fn span(&self, a: u64, n: usize) -> Option<(usize, usize)> {
+        self.sections.iter().enumerate().find_map(|(i, s)| {
+            let o = usize::try_from(a.checked_sub(s.addr)?).ok()?;
+            (n <= s.data.len().checked_sub(o)?).then_some((i, o))
+        })
+    }
     pub fn read_u32(&self, a: u64) -> Option<u32> {
         let s = self.block_of(a)?;
         let o = (a - s.addr) as usize;

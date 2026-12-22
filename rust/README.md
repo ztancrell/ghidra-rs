@@ -79,8 +79,8 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
     with TMode, the constants, the `tbb`/`tbh` switch).
 
   Addresses are `u64` throughout (2026-12-14): `Image`, `Ins`, `Analysis`, the queue, and what
-  the console, the MCP server, the scripts and the facts take from them. No loader makes an
-  image above 4 GiB yet (the ELF, raw and hex loaders refuse one, `from_macho` moves it down);
+  the console, the MCP server, the scripts and the facts take from them. The ELF loader makes an
+  image above 4 GiB (2026-12-22); the raw and hex loaders refuse one, `from_macho` moves it down;
   what the analysis used to refuse as "past 32 bits" it refuses only where the address leaves
   the image (`Image::in_reach`).
 
@@ -1121,7 +1121,9 @@ decision of 2026-11-15: plain text in the project's repo, and every run starts f
 
 ### The file
 
-One file, one record per line, fields separated by one space, addresses as `0x%08x`. The
+One file, one record per line, fields separated by one space, addresses as `0x%08x`: 8 hex
+digits, or more (up to 16) for an address past 32 bits (Superseded, 2026-12-22: 8 only, so a store
+with such an address was refused); a stack offset has 8. The
 first line names what the store was made on: FNV-1a 64 hashes of the binary's bytes and of
 the seed set (a byte for `--functions-from`, then the `--seeds`/`--functions-from` entries
 sorted without repeats). The records that change what disassembly decodes or reads (`clear`,
@@ -6779,8 +6781,8 @@ The loader, `Image::from_elf` (ElfProgramBuilder.load, the parts analysis reads)
   zero-filled and unmapped for the decompiler, `.tbss` left out (it overlaps the next section),
   the `.got` blocks read-only (processGOTSections); image base 0x100000 for a shared object or
   PIE whose lowest PT_LOAD of the first 20 program headers is at 0 (ElfHeader.findImageBase,
-  ElfLoaderOptionsFactory.IMAGE64_BASE_DEFAULT); every section must end below 4 GiB
-  (the ELF loader and its handlers keep 32-bit addresses. Superseded: "`Analysis` keeps `u32` addresses": 64-bit ones since 2026-12-14), checked before a `.bss` is allocated, else the load
+  ElfLoaderOptionsFactory.IMAGE64_BASE_DEFAULT); a block that leaves the space of the file's class is left out with a warning, as Java skips it, and
+  the blocks have less than 4 GiB together, checked before a `.bss` is allocated, else the load
   fails; a relocatable object (ET_REL, `.o`) fails as not ported (Java packs its sections,
   ElfProgramBuilder.java:3490-3500);
 - the dynamic relocations of X86_64_ElfRelocationHandler: RELATIVE, RELATIVE64, IRELATIVE and
@@ -6823,13 +6825,14 @@ Analysis on x86-64 (`Analysis::run` with `Image::elf64`):
   x86-64-gcc.cspec's default prototype (RAX, RDX) and moves RSP by its `stackshift` (8), as
   SymbolicPropogator.getDefaultStackDepthChange does for a model with a known extrapop;
   constants are 64-bit; offsets from a register's start value stay 32-bit (modulo 2^32); a
-  value past 32 bits, a sign-extended disp32 like 0xffffffff80401000 among them, is in no
-  block, so it makes no reference, slot, code constant or table (Java makes none outside
-  memory); a direct flow past 32 bits that leaves the image makes no target and is counted in a warning (`Image::in_reach`. Superseded, 2026-12-14: "a direct flow past 32 bits makes no target") (8-byte
+  value past 32 bits that is in no block makes no reference, slot, code constant or table
+  (Java makes none outside memory); a sign-extended disp32 like 0xffffffff80401000 is an address
+  of an image in the top 2 GiB, a kernel (Superseded, 2026-12-22: such a value is in no block); a direct flow past 32 bits that leaves the image makes no target and is counted in a warning (`Image::in_reach`. Superseded, 2026-12-14: "a direct flow past 32 bits makes no target") (8-byte
   right shifts are not folded). Superseded: "values stay 32-bit (an 8-byte constant is cut to
   its low half)", the code before this fix;
-- switch tables `JMP qword ptr [reg*8 + table]` (with REX prefixes; a negative disp32 is no
-  table); Create Address Tables, the pointer check of the Reference analyzer
+- switch tables `JMP qword ptr [reg*8 + table]` (with REX prefixes; the disp32 is
+  sign-extended, and a negative one is a table where the image has it. Superseded, 2026-12-22:
+  it is no table); Create Address Tables, the pointer check of the Reference analyzer
   (OperandReferenceAnalyzer.checkForPointer), the jumps and calls through a slot read
   8-byte pointers (getDefaultPointerSize; AddressTable.java:1074-1100), the tables start
   4-aligned and checkTable tests `top + 4 * i` as Java does (AddressTableAnalyzer.java:401-407).
@@ -11250,8 +11253,8 @@ with output sent to `/dev/null`:
 
 ## Limits
 
-- Addresses (2026-12-14): the analysis keeps 64-bit addresses, and no loader makes an image
-  above 4 GiB yet: `Image::from_elf`, the raw and the hex loaders refuse one, `Image::from_macho`
+- Addresses: the analysis keeps 64-bit addresses (2026-12-14), and `Image::from_elf` makes an image
+  above 4 GiB (2026-12-22; its executable sections may span 4 GiB at most). The raw and the hex loaders refuse one, `Image::from_macho`
   moves it below 4 GiB, a PE32 and a PRX are 32-bit formats. A test makes such an image by hand
   (`code_above_4_gib_is_analyzed`, `ghidra-rs/tests/aarch64.rs`).
 - Two processor families: x86 (`x86-64.sla` and the 32-bit `x86.sla`) and, in `disasm` only,
