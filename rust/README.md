@@ -1121,7 +1121,9 @@ decision of 2026-11-15: plain text in the project's repo, and every run starts f
 
 ### The file
 
-One file, one record per line, fields separated by one space, addresses as `0x%08x`. The
+One file, one record per line, fields separated by one space, addresses as `0x%08x`: 8 hex
+digits, or more (up to 16) for an address past 32 bits (Superseded, 2026-12-22: 8 only, so a store
+with such an address was refused); a stack offset has 8. The
 first line names what the store was made on: FNV-1a 64 hashes of the binary's bytes and of
 the seed set (a byte for `--functions-from`, then the `--seeds`/`--functions-from` entries
 sorted without repeats). The records that change what disassembly decodes or reads (`clear`,
