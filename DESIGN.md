@@ -369,6 +369,10 @@ Ghidra 1:1", the idea until 2026-12-05.
   leaves the image is refused, where Java keeps a reference outside memory. It is measured
   against Java's rule once a loader can produce an image above 4 GiB (the ELF follow-up in
   `docs/plans/breadth.md`, section 4.2). User's decision.
+- 2026-12-22: All the waves of `docs/plans/breadth.md` get done, in the plan's order, two agents at
+  a time. The gaps no wave holds are to be planned too: the decompiler on MIPS ELF, PowerPC 64
+  and RISC-V, the emulator, BSim and running existing Ghidra scripts. Still out: the GUI, the
+  debugger, version tracking and `.gpr` projects. User's decision.
 
 ## Milestones
 
