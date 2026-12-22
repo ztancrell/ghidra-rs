@@ -6,6 +6,8 @@
 #   fx-<arch>.dylib                      the same code as a library, linked at 0
 #   fx-<arch>-gone                       fx-<arch> with other names in the imports than in the
 #                                        symbol table: the loader has to make those symbols
+#   weak-<arch>                          an executable with weak definitions, bound by name
+#   imports-<arch>.dylib                 a library with more imports than its code has addresses
 #   cs-<format>.dylib, ts.dylib          __TEXT,__chain_starts of a pointer format, and
 #                                        __TEXT,__thread_starts (starts.s)
 set -eu
@@ -28,6 +30,13 @@ for a in x86_64 arm64; do
         printf _gone_ | dd of="fx-$a-gone" bs=1 seek="$at" conv=notrunc status=none
     done
 done
+for a in x86_64 arm64; do
+    link="ld64.lld -arch $a -platform_version macos 13.0 13.0 -fixup_chains"
+    clang --target=$a-apple-macos13 -O1 -c "$here/weak.c" -o weak.o
+    $link -o "weak-$a" weak.o "$here/libext.tbd"
+    clang --target=$a-apple-macos13 -c "$here/imports.S" -o imports.o
+    $link -dylib -install_name imports.dylib -undefined dynamic_lookup -o "imports-$a.dylib" imports.o "$here/libext.tbd"
+done
 link="ld64.lld -arch arm64 -platform_version macos 13.0 13.0 -dylib -no_fixup_chains"
 as="clang --target=arm64-apple-macos13 -x assembler-with-cpp"
 for f in 1 2 4 6 8 9 10 12 13; do
@@ -36,5 +45,5 @@ for f in 1 2 4 6 8 9 10 12 13; do
 done
 $as -DTHREAD=1 -c "$here/starts.s" -o ts.o
 $link -install_name ts.dylib -o ts.dylib ts.o "$here/libext.tbd"
-rm -f cs.o ts.o fx*.o
-sha256sum fx* cs-* ts.dylib
+rm -f cs.o ts.o weak.o imports.o fx*.o
+sha256sum fx* weak-* imports-* cs-* ts.dylib

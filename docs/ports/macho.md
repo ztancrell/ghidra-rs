@@ -94,12 +94,24 @@ Where this port differs, for files no linker writes:
 
 In `Image::from_macho`:
 
-- An image moved down has the pointers of its chained rebases moved with it, so they point into the
-  moved image. Java has no such move at import, and its `setImageBase` changes no byte.
-- A bound entry of `__got` is an import (`Image::imports`). Without that the number in the slot, 1
-  or 2, is an address of a library linked at 0, and was disassembled.
-- No code is disassembled in the block of the header and the load commands, where Java has
-  structures. On `hello-amd64` this takes away one instruction, at the header itself (0x1000000).
+- An image moved down has the pointers its chained fixups wrote moved with it where they lead into
+  the file: rebases, and binds to a symbol the file defines (a weak definition), with their addends.
+  The number of an external location stays. Java has no such move at import, and its `setImageBase`
+  changes no byte. Superseded (2026-12-22): "the pointers of its chained rebases" only.
+- A bound entry of `__got` that does not lead into the file is an import (`Image::imports`).
+  Superseded (2026-12-22): every bound entry of `__got`.
+- No code is disassembled in the bytes of the header and the load commands (`Image::in_header`),
+  where Java has structures; they end where the last command walked ends, whatever `sizeofcmds` says.
+  The padding after them is searched for code. On `hello-amd64` this takes away one instruction, at
+  the header itself (0x1000000). Superseded (2026-12-22): the whole block up to the first section.
+- **The number of an external location is an address in a library linked at 0**, and Java looks for
+  code there. The measured addresses agree with the rule of `PseudoDisassembler.checkPseudoBody`: no
+  other pointer leads into the middle of an instruction. Which analyzer asks was not traced (Data
+  Reference is the likely one). On `imports-arm64.dylib`, with 6,000 numbers, Java disassembles
+  one instruction, at 6,000; on `imports-x86_64.dylib` 1,750, all but one of a single byte. Here a slot is left out of the
+  pointer search (`Image::no_pointers`) where another number or pointer leads into the shortest
+  instruction at its value: 4 bytes on arm64, 1 on x86-64, which leaves out none there. The rest of
+  the rule needs Data Reference on 64-bit images (`../plans/breadth.md`, wave 2 item 4).
 
 ### Its samples
 
@@ -113,6 +125,8 @@ tables of the `fx` files.
 | `fx-`, `fx32-`, `fx64-` `x86_64`, `arm64` | executables, import formats 1, 2 and 3; rebases over up to 7 pages, an addend, a weak import, an export trie | all rows; 118 or 119 fixups each |
 | `fx-x86_64.dylib`, `fx-arm64.dylib` | the same code linked at 0 | all rows; 118 fixups each |
 | `fx-x86_64-gone`, `fx-arm64-gone` | `fx-` with 20 names changed in the import table only | all rows; 40 of the 118 fixups make their symbol |
+| `weak-x86_64`, `weak-arm64` | a weak function and a weak table the file defines, bound by name from `__got` and from data, one with an addend | all rows; 4 binds each |
+| `imports-x86_64.dylib`, `imports-arm64.dylib` | libraries linked at 0 with 6,000 binds in `__data` | all rows |
 | `cs-1`, `2`, `4`, `6`, `8`, `9`, `10`, `12`, `13` `.dylib` | `__chain_starts` with hand-written links, one pointer format each | all rows |
 | `ts.dylib` | `__thread_starts` with hand-written links | all rows |
 | `hand-1`, `2`, `6`, `7`, `9`, `11`, `12` | hand-made commands: signed pointers, binds, addends, an ordinal out of range | all rows |
@@ -121,16 +135,22 @@ tables of the `fx` files.
 "All rows" are the rows of the table at the top and every byte of the initialized blocks.
 
 After auto-analysis, on the `fx` executables and libraries, the addresses of the instructions are
-Java's (compared on `fx-` and its libraries: 94 on x86-64, 109 on arm64). The functions:
+Java's (compared address by address on six of the ten: 94 on x86-64, 109 on arm64). The functions:
 
 | | Java | ghidra-rs | not found |
 |---|---|---|---|
 | x86-64 | 6 | 5 | `_twice` |
 | arm64 | 6 | 4 | `_twice`, `_thrice` |
 | `-gone` | 46 | 5 and 4 | the same, and the 40 thunks in the EXTERNAL block, which `Image` does not have |
+| `weak-` | 4 | 4 | |
+| `imports-` | 0 | 1 | (`_f`, the export, is not a function in Java; why was not traced) |
 
 - Only pointers in data lead to `_twice` and `_thrice`. The code is disassembled here; no function
   is made of it. Which of Java's analyzers makes them was not traced.
+- The instructions of the two `weak-` files are Java's: 31 on x86-64, 35 on arm64.
+- On `imports-x86_64.dylib` there are 3,514 instructions here, Java's 1,750 among them. On
+  `imports-arm64.dylib` there is one on each side: `_f` here, the one at 6,000 in Java (a single
+  pointer to code is no table here).
 - The purge of the `printf` stub is 0 in Java and unknown here.
 
 lld writes `DYLD_CHAINED_PTR_64` only: the other formats are measured on hand-written links. The

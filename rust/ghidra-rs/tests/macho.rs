@@ -6,7 +6,8 @@ use ghidra_rs::analysis::macho::{
     parse_commands, Command, Header, Macho, Status, CPU_TYPE_ARM64, CPU_TYPE_X86_64, LC_DYLD_CHAINED_FIXUPS,
     LC_SEGMENT_64, LC_SYMTAB, LC_UUID, S_ZEROFILL,
 };
-use ghidra_rs::analysis::Image;
+use ghidra_rs::analysis::{Analysis, Image};
+use ghidra_rs::sleigh::Sleigh;
 
 fn words(v: &[u32]) -> Vec<u8> {
     v.iter().flat_map(|w| w.to_le_bytes()).collect()
@@ -167,16 +168,34 @@ fn fixups(format: u16, pages: &[u16]) -> Vec<u8> {
     b
 }
 
-/// An executable of `__TEXT`, `__DATA` with 8-byte links at the offsets given, and
-/// `__LINKEDIT` with the fixups, then a symbol table of the undefined `_ext`.
-fn chained(cpu: u32, links: &[(usize, u64)], fixups: &[u8]) -> Vec<u8> {
-    let symbols = 0x4000 + fixups.len() as u32;
+/// A file linked at `base`: `__TEXT`, `__DATA` with 8-byte links at the offsets given, and
+/// `__LINKEDIT` with the fixups, then the symbol table: a name and the offset of a symbol the
+/// file defines, None for an undefined one. The sections given are those of `__TEXT` and `__DATA`.
+fn linked(
+    (base, cpu): (u64, u32),
+    sections: [&[Vec<u8>]; 2],
+    links: &[(usize, u64)],
+    fixups: &[u8],
+    symbols: &[(&str, Option<u64>)],
+) -> Vec<u8> {
+    let mut names = vec![0];
+    let mut table = Vec::new();
+    for (name, value) in symbols {
+        // N_EXT, and N_SECT for a defined one
+        let kind = if value.is_some() { 0x10f } else { 1 };
+        table.extend(words(&[names.len() as u32, kind]));
+        table.extend(value.map_or(0, |v| base + v).to_le_bytes());
+        names.extend([name.as_bytes(), &[0]].concat());
+    }
+    names.resize(names.len().next_multiple_of(8), 0);
+    let at = 0x4000 + fixups.len() as u32;
+    let size = (fixups.len() + table.len() + names.len()) as u64;
     let commands = [
-        segment("__TEXT", (BASE, 0x1000), (0, 0x1000), &[]),
-        segment("__DATA", (BASE + DATA as u64, 0x3000), (DATA as u64, 0x3000), &[]),
-        segment("__LINKEDIT", (BASE + 0x4000, 0x1000), (0x4000, fixups.len() as u64 + 24), &[]),
+        segment("__TEXT", (base, 0x1000), (0, 0x1000), sections[0]),
+        segment("__DATA", (base + DATA as u64, 0x3000), (DATA as u64, 0x3000), sections[1]),
+        segment("__LINKEDIT", (base + 0x4000, 0x1000), (0x4000, size), &[]),
         words(&[LC_DYLD_CHAINED_FIXUPS, 16, 0x4000, fixups.len() as u32]),
-        words(&[LC_SYMTAB, 24, symbols, 1, symbols + 16, 8]),
+        words(&[LC_SYMTAB, 24, at, symbols.len() as u32, at + table.len() as u32, names.len() as u32]),
     ];
     let mut b = words(&[0xfeed_facf, cpu, 0, 2, commands.len() as u32, commands.concat().len() as u32, 0, 0]);
     b.extend(commands.concat());
@@ -184,9 +203,13 @@ fn chained(cpu: u32, links: &[(usize, u64)], fixups: &[u8]) -> Vec<u8> {
     for &(at, v) in links {
         b[DATA + at..DATA + at + 8].copy_from_slice(&v.to_le_bytes());
     }
-    b.extend(fixups);
-    b.extend([words(&[1, 1, 0, 0]), b"\0_ext\0\0\0".to_vec()].concat());
+    b.extend([fixups, &table, &names].concat());
     b
+}
+
+/// The same without sections, linked at `BASE`, with the undefined symbol `_ext`.
+fn chained(cpu: u32, links: &[(usize, u64)], fixups: &[u8]) -> Vec<u8> {
+    linked((BASE, cpu), [&[], &[]], links, fixups, &[("_ext", None)])
 }
 
 fn pointer(m: &Macho, at: usize) -> u64 {
@@ -322,4 +345,67 @@ fn write_hand_made_files() {
     // the offsets from the image base, and the kernel cache of x86-64
     write("hand-6", chained(CPU_TYPE_ARM64, &[(0, step(8) | 0x1018), (8, BIND | 5 << 24)], &fixups(6, &[0])));
     write("hand-11", chained(CPU_TYPE_X86_64, &[(1, 9 << 51 | 0x1018), (10, 0x2000)], &fixups(11, &[1])));
+}
+
+// A bind to a symbol the file defines (lld writes one for a weak definition) is a pointer into
+// the file: it moves with the image, its addend too, and its slot of the `__got` is no import. The
+// number of an external location does not move, and its slot is one.
+#[test]
+fn binds_to_the_files_own_symbols() {
+    let got = section("__got", "__DATA", BASE + DATA as u64, 0x20, DATA as u32, 0);
+    let links = [(0, step(8) | BIND), (8, step(8) | BIND | 8 << 24), (0x10, BIND | 1)];
+    let symbols = [("_ext", Some(0x1100)), ("_gone", None)];
+    let file = linked((BASE, CPU_TYPE_ARM64), [&[], &[got]], &links, &fixups(2, &[0]), &symbols);
+    let m = Macho::load(&file).unwrap();
+    assert_eq!([0, 8, 0x10].map(|at| pointer(&m, at)), [BASE + 0x1100, BASE + 0x1108, 1]);
+    let img = Image::from_macho(&file).unwrap();
+    let data = &img.section("__got").unwrap().data;
+    let at = |i: usize| u64::from_le_bytes(data[i..i + 8].try_into().unwrap());
+    assert_eq!([at(0), at(8), at(0x10)], [0x1000_1100, 0x1000_1108, 1]);
+    let imports: Vec<_> = img.imports.iter().map(|(&a, (_, n))| (a, n.as_str())).collect();
+    assert_eq!(imports, [(0x1000_1010, "_gone")]);
+}
+
+// Only the bytes of the header and the load commands are no code: a function in the padding
+// after them, before the first section, is found. Where they end is counted over the commands, not
+// taken from `sizeofcmds`.
+#[test]
+fn code_right_after_the_load_commands() {
+    let text = section("__text", "__TEXT", BASE + 0x900, 0x10, 0x900, 0x8000_0400);
+    let symbols = [("_ext", None), ("__mh_execute_header", Some(0)), ("_early", Some(0x800)), ("_late", Some(0x900))];
+    let mut file = linked((BASE, CPU_TYPE_X86_64), [&[text], &[]], &[(0, BASE)], &fixups(2, &[0]), &symbols);
+    file[32 + 60] = 5; // initprot: read and execute
+    file[0x800] = 0xc3;
+    file[0x900] = 0xc3;
+    let end = 32 + u64::from(u32::from_le_bytes(file[20..24].try_into().unwrap()));
+    let load = |file: &[u8]| {
+        let img = Image::from_macho(file).unwrap();
+        assert_eq!(img.elf_headers, [(0x1000_0000, 0x1000_0000 + end)]);
+        let exports: Vec<_> = img.exports.iter().map(|e| (e.0, e.1.as_str())).collect();
+        assert_eq!(exports, [(0x1000_0800, "_early"), (0x1000_0900, "_late")]);
+        img
+    };
+    let img = load(&file);
+    let sl = Sleigh::load(&img.lang.sla_path()).unwrap();
+    let an = Analysis::run(&img, &sl, &[], false).unwrap();
+    assert_eq!(an.insns.keys().copied().collect::<Vec<_>>(), [0x1000_0800, 0x1000_0900]);
+    file[20..24].copy_from_slice(&u32::MAX.to_le_bytes());
+    load(&file);
+}
+
+// In a library linked at 0 the numbers of the external locations are addresses. Java looks for
+// code there, and finds none where another pointer leads into the middle of the instruction
+// (measured on imports-arm64.dylib, docs/ports/macho.md): the slot that holds 1 is out of the
+// pointer search on arm64, where 2 lies in the same instruction. On x86-64 an instruction can
+// have one byte, and both stay.
+#[test]
+fn numbers_of_external_locations_as_pointers() {
+    let links = [(0, step(8) | BIND), (8, BIND | 1)];
+    let symbols = [("_ext", None), ("_gone", None)];
+    for (cpu, out) in [(CPU_TYPE_ARM64, true), (CPU_TYPE_X86_64, false)] {
+        let img = Image::from_macho(&linked((0, cpu), [&[], &[]], &links, &fixups(2, &[0]), &symbols)).unwrap();
+        let slot = |a: u64| img.pointer_data().iter().any(|(at, d)| *at <= a && a < at + d.len() as u64);
+        assert_eq!((img.read_ptr(0x1000), img.read_ptr(0x1008)), (Some(1), Some(2)));
+        assert_eq!((slot(0x1000), slot(0x1008)), (!out, true), "{cpu:#x}");
+    }
 }

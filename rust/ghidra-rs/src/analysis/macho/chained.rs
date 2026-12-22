@@ -270,6 +270,8 @@ struct Pending {
     /// None: a bind whose symbol the program does not have, or whose ordinal is out of range
     value: Option<u64>,
     size: u32,
+    /// the value is the number of an external location
+    external: bool,
     /// the import a bind names
     import: Option<usize>,
 }
@@ -312,8 +314,9 @@ struct Walk<'b, 'a, 'c> {
     builder: &'b Builder<'a>,
     read: Read<'a>,
     chained: Option<&'c Chained>,
-    /// by `Chained::names`: the address of the first symbol of that name
-    symbols: Vec<Option<u64>>,
+    /// by `Chained::names`: the address of the first symbol of that name, and whether it is
+    /// an external location, whose address is its number
+    symbols: Vec<Option<(u64, bool)>>,
     base: u64,
     /// how many links may still be read
     left: u64,
@@ -335,7 +338,7 @@ impl Walk<'_, '_, '_> {
         let (mut out, mut offset) = (Vec::new(), start);
         loop {
             let link = f.link(self.take(offset, f.size())?);
-            let mut fixup = Pending { offset, value: None, size: f.size(), import: None };
+            let mut fixup = Pending { offset, value: None, size: f.size(), external: false, import: None };
             match (link.bind, self.chained) {
                 (Some(_), None) => {
                     self.notes.push(format!(
@@ -346,7 +349,10 @@ impl Walk<'_, '_, '_> {
                 (Some((ordinal, addend)), Some(c)) => match c.imports.get(ordinal as usize) {
                     Some(import) => {
                         fixup.import = Some(ordinal as usize);
-                        fixup.value = self.symbols[import.name].map(|a| a.wrapping_add(addend));
+                        if let Some((address, external)) = self.symbols[import.name] {
+                            fixup.value = Some(address.wrapping_add(addend));
+                            fixup.external = external;
+                        }
                     }
                     None => {
                         let why = || {
@@ -423,7 +429,7 @@ impl Walk<'_, '_, '_> {
                     v << 13 & 0xff00_0000_0000_0000 | v & 0x7ff_ffff_ffff | sign
                 }
             };
-            out.push(Pending { offset, value: Some(value), size: 8, import: None });
+            out.push(Pending { offset, value: Some(value), size: 8, external: false, import: None });
             match (v >> 51 & 0x7ff) * step {
                 0 => return Ok(out),
                 next => offset += next,
@@ -472,9 +478,9 @@ impl<'a> Builder<'a> {
     }
 
     fn walk<'b, 'c>(&'b self, read: Read<'a>, chained: Option<&'c Chained>, left: u64) -> Walk<'b, 'a, 'c> {
-        let mut by_name: HashMap<&str, Option<u64>> = HashMap::new();
+        let mut by_name: HashMap<&str, Option<(u64, bool)>> = HashMap::new();
         let names = chained.map_or(&[][..], |c| &c.names);
-        let find = |n: &str| self.first_named(n).map(|i| self.m.symbols[i].addr);
+        let find = |n: &str| self.first_named(n).map(|i| (self.m.symbols[i].addr, self.m.symbols[i].external));
         let symbols = names.iter().map(|n| *by_name.entry(&n.text).or_insert_with(|| find(&n.text))).collect();
         Walk {
             builder: self,
@@ -589,7 +595,7 @@ impl<'a> Builder<'a> {
             }
             // Java keeps the length of an applied one only
             let len = if status == Status::Applied { f.size } else { 0 };
-            self.m.fixups.push(Fixup { addr, status, kind: RELOCATION_TYPE, len, symbol });
+            self.m.fixups.push(Fixup { addr, status, kind: RELOCATION_TYPE, len, symbol, external: f.external });
         }
         self.m.notes.push(format!("Fixed up {applied} chained pointers."));
         Ok(())

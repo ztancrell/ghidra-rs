@@ -86,9 +86,12 @@ pub struct Image {
     /// analyzers see no block there. The facts writer reads it, and the decompiler, which finds no
     /// instruction there (decomp/flow.rs)
     pub external_block: Option<(u64, u64)>,
-    /// ELF and Mach-O: where the file header and the program and section headers (the load commands) are loaded, as
+    /// ELF: where the file header, the program headers and the section headers are loaded, as
     /// (start, end); Java defines their structures there (`pointer_data`)
+    /// Mach-O: the header and the load commands (`in_header`)
     pub elf_headers: Vec<(u64, u64)>,
+    /// Mach-O: chained binds in data that lead Java to no code, as (start, end) (`pointer_data`)
+    pub no_pointers: Vec<(u64, u64)>,
     /// ELF: what the loader leaves out on this file
     pub elf_notes: Vec<String>,
     /// ELF: the entries of the EXTERNAL block, in allocation order
@@ -196,6 +199,12 @@ impl Image {
         self.sections.iter().find(|s| s.name == name)
     }
 
+    /// The header and the load commands of a Mach-O file, which lie in the executable `__TEXT`
+    /// (an ELF's are kept out of code by the execute flag of their block, a section's own).
+    pub(crate) fn in_header(&self, a: u64) -> bool {
+        self.format == Format::MachO && self.elf_headers.iter().any(|h| h.0 <= a && a < h.1)
+    }
+
     /// Java's execute flag of the block `s`: the one of its segment in an ELF (`segment_exec`),
     /// else `Section::exec`.
     pub fn block_exec(&self, s: &Section) -> bool {
@@ -208,7 +217,7 @@ impl Image {
     /// A piece starts at a multiple of 4, whatever the size of a pointer: AddressTableAnalyzer's
     /// "Table Alignment" (`tableAlignment`, 4), which counts from address 0, not from the block.
     pub fn pointer_data(&self) -> Vec<(u64, &[u8])> {
-        let mut headers = self.elf_headers.clone();
+        let mut headers = [&self.elf_headers[..], &self.no_pointers].concat();
         headers.sort_unstable();
         let mut out = Vec::new();
         for s in self.sections.iter().filter(|s| !s.exec && s.name != "Headers") {
