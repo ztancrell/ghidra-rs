@@ -25,3 +25,4 @@ PowerPC) are still in `rust/README.md`.
 - [`mips-elf.md`](mips-elf.md): MIPS ELF: relocations, load adapter, BE and 64-bit decode, `e_flags` refusal (wave 1 item 6)
 - [`ppc64.md`](ppc64.md): PowerPC 64, little and big endian ELF: decode and load (wave 1 item 7)
 - [`riscv.md`](riscv.md): RISC-V ELF: relocations, load adapter and decode (wave 1 item 8)
+- [`elf-loader.md`](elf-loader.md): the shared ELF loader: permissions of the segments, `segment_<n>` blocks, PT_GNU_RELRO, dynamic table labels (wave 2, queued first, item 1)

@@ -113,27 +113,21 @@ Each cell is Java / ghidra-rs / in both.
 
 | input | memory blocks | blocks that differ in their flags | symbols | functions of the loader | bytes at an address both have | differing bytes |
 |---|---|---|---|---|---|---|
-| mipsel | 29 / 28 / 28 | 18 | 141 / 129 / 129 | 314 / 314 / 314 | 156,142 | 0 |
-| mips64el | 29 / 27 / 27 | 17 | 142 / 130 / 130 | 315 / 315 / 315 | 165,741 | 0 |
-| mips | 29 / 28 / 28 | 18 | 147 / 135 / 135 | 323 / 323 / 323 | 141,384 | 0 |
-| clang | 14 / 13 / 13 | 0 | 20 / 14 / 14 | 4 / 4 / 4 | 1,166 | 0 |
-| clang64 | 14 / 13 / 13 | 0 | 18 / 13 / 13 | 4 / 4 / 4 | 1,510 | 0 |
-| exe | 20 / 19 / 19 | 1 | 18 / 9 / 9 | 3 / 3 / 3 | 707 | 0 |
+| mipsel | 29 / 29 / 29 | 0 | 141 / 141 / 141 | 314 / 314 / 314 | 156,578 | 0 |
+| mips64el | 29 / 29 / 29 | 0 | 142 / 142 / 142 | 315 / 315 / 315 | 178,765 | 0 |
+| mips | 29 / 29 / 29 | 0 | 147 / 147 / 147 | 323 / 323 / 323 | 141,820 | 0 |
+| clang | 14 / 14 / 14 | 0 | 20 / 19 / 19 | 4 / 4 / 4 | 1,510 | 0 |
+| clang64 | 14 / 14 / 14 | 0 | 18 / 18 / 18 | 4 / 4 / 4 | 2,078 | 0 |
+| exe | 20 / 20 / 20 | 1 | 18 / 18 / 18 | 3 / 3 / 3 | 1,079 | 0 |
 
-ghidra-rs has no block, no symbol and no function that Java lacks. What only Java has is the
-shared loader's (`Image::from_elf`), not the MIPS machine's:
+ghidra-rs has no block, no symbol and no function that Java lacks. What only Java has:
 
-- **Blocks**: the `segment_<n>.<m>` blocks, the parts of a segment no section covers: the ELF
-  header and the program headers (`segment_4.1` of mipsel, 436 bytes), and on mips64el also
-  `segment_3.15`, the 12,400 bytes between `.rel.dyn` and `.init`. Those bytes are the only
-  ones Java has and ghidra-rs has not.
-- **Flags**: on the Debian files Java gives the 15 read-only sections of the first segment
-  (`.interp` to `.rel.dyn`, `.rodata`, `.eh_frame_hdr`, `.eh_frame`) the execute flag of that
-  segment, and makes `.init_array`, `.fini_array` and `.data.rel.ro` read-only (`PT_GNU_RELRO`);
-  ghidra-rs goes by the flags of each section. On exe, Java made `.bss` initialized, where the
-  `R_MIPS_COPY` is.
-- **Symbols**: `_DYNAMIC` and the `__DT_*` labels of the dynamic table (12 on each `ls`), and
-  on clang `_gp_disp`, which Java has at address 0.
+- **Flags**: on exe, Java made `.bss` initialized, where the `R_MIPS_COPY` is (4 bytes).
+- **Symbols**: on clang `_gp_disp`, which Java has at address 0.
+
+Superseded (2026-12-22, [elf-loader.md](elf-loader.md)): 18, 17 and 18 blocks of the Debian files
+with other flags, the missing `segment_<n>.<m>` blocks (`segment_4.1` of mipsel, 436 bytes;
+`segment_3.15` of mips64el, 12,400 bytes) and the missing `_DYNAMIC` and `__DT_*` labels.
 
 `_mips_gp0_value` is in both, at the gp of the file where it is linked (0x285b0 on clang, not
 moved with the image: Java pins it there).
@@ -232,8 +226,6 @@ prints. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` are 
 - `tools/aarch64-ref.sh` leaves a MIPS stub thunk out with the EXTERNAL block's functions (it
   is a thunk of an `EXTERNAL:` address directly); `tools/mips-elf-ref.sh` compares the
   functions itself.
-- The block flags and the `segment_<n>.<m>` blocks above are differences of the shared loader
-  on every ELF with one read and execute segment, not only on MIPS.
 
 ## Decided
 

@@ -43,9 +43,10 @@ pub fn prelude(img: &Image, an: &Analysis, fid: &BTreeMap<u64, crate::fid::Appli
         let _ = writeln!(s, "adjust vma 0x{:x}", img.elf_adjust);
     }
     // ELF: bfd marks the sections without SHF_WRITE read-only itself (LoadImageBfd::getReadonly,
-    // loadimage_bfd.cc:286-301); `.got` and `.got.plt` are read-only in ghidra-rs's image too
+    // loadimage_bfd.cc:286-301), not `.got` nor what is read-only by its segment or by
+    // PT_GNU_RELRO: every read-only block of ghidra-rs's image is marked
     let marked = |sec: &crate::analysis::Section| match img.is_elf() {
-        true => sec.name.starts_with(".got") || (img.elf_adjust != 0 && sec.readonly),
+        true => sec.readonly,
         false => sec.name == ".rdata",
     };
     for sec in img.sections.iter().filter(|s| marked(s)) {

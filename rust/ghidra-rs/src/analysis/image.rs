@@ -9,8 +9,9 @@ use std::collections::{HashMap, HashSet};
 
 pub struct Section {
     pub name: String,
+    /// holds code: of an ELF its SHF_EXECINSTR, not its segment's flag (`Image::block_exec`)
     pub exec: bool,
-    /// not writable (no `IMAGE_SCN_MEM_WRITE`): bfd's `SEC_READONLY`, which the decompiler reads as constant
+    /// not writable (no `IMAGE_SCN_MEM_WRITE`; of an ELF by its segment and PT_GNU_RELRO): bfd's `SEC_READONLY`, which the decompiler reads as constant
     pub readonly: bool,
     /// how many bytes at the end of `data` lie past the section as bfd loads it (its `size`: the
     /// raw size when that is smaller than the virtual size, else the virtual size), which the
@@ -72,6 +73,12 @@ pub struct Image {
     /// ELF: what the image base was moved by (ElfHeader.findImageBase: 0x100000 for a PIE linked
     /// at 0); bfd loads the file where it is linked, so the prelude moves it (`adjust vma`)
     pub elf_adjust: u64,
+    /// ELF: whether the segment a block lies in is executable, by the block's start; no entry for
+    /// a section in no PT_LOAD. Java's execute flag of the block (`block_exec`)
+    // lean: for reports and comparisons with Java only: the analyzers read `Section::exec`, the
+    // section's own flag, and move to this one at a time (docs/plans/breadth.md, wave 2 items 1
+    // and 4)
+    pub segment_exec: HashMap<u64, bool>,
     /// ELF: `e_flags` of the file header, for the rules of its machine (PowerPC64: the ABI version)
     pub elf_flags: u32,
     /// ELF: Java's EXTERNAL block, first and last address (ElfProgramBuilder.createExternalBlock,
@@ -175,6 +182,12 @@ impl Image {
 
     pub fn section(&self, name: &str) -> Option<&Section> {
         self.sections.iter().find(|s| s.name == name)
+    }
+
+    /// Java's execute flag of the block `s`: the one of its segment in an ELF (`segment_exec`),
+    /// else `Section::exec`.
+    pub fn block_exec(&self, s: &Section) -> bool {
+        self.segment_exec.get(&s.addr).copied().unwrap_or(s.exec)
     }
 
     pub fn block_of(&self, a: u64) -> Option<&Section> {

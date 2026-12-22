@@ -111,6 +111,12 @@ pub trait ElfMachine: Sync {
         a
     }
 
+    /// ElfDynamicValueType.ADDRESS of the machine's own dynamic tags (the ElfDynamicType fields of
+    /// its ElfExtension): the tags whose value is an address, and their names.
+    fn address_tags(&self) -> &[(u64, &str)] {
+        &[]
+    }
+
     /// ElfExtension.processGotPlt, after the relocations: the machine's fixes of the GOT and of
     /// the PLT, and the pointers it makes of their entries (`Image::elf_pointers`).
     fn process_got_plt(&self, _cx: &mut RelocCx) -> Result<(), String> {
@@ -250,7 +256,12 @@ impl Image {
     /// (ElfProgramBuilder.load), for the language its header names in the processor registry
     /// (`lang::for_elf`: machine, class and byte order):
     /// - a memory block per allocated section (processSectionHeaders; `.tbss` left out, it
-    ///   overlaps the next section), the `.got` blocks read-only (processGOTSections);
+    ///   overlaps the next section), with the permissions of the segment that holds it, the
+    ///   `.got` blocks read-only (processGOTSections), and those of PT_GNU_RELRO after the
+    ///   relocations (`protect_relro`);
+    /// - a block `segment_<n>` or `segment_<n>.<k>` of the bytes of a PT_LOAD that no section
+    ///   holds (`segment_gaps`): the file's headers are one;
+    /// - the labels of the dynamic table, `_DYNAMIC` and `__DT_<tag>` (markupDynamicTable);
     /// - the image base of a shared object linked at 0: 0x100000, 0x10000 for a 32-bit file
     ///   (ElfLoaderOptionsFactory.IMAGE64_BASE_DEFAULT, ElfLoadAdapter.getDefaultImageBase),
     ///   kept in `elf_adjust`;
@@ -273,6 +284,75 @@ impl Image {
             Some((_, true)) => load::<elf::FileHeader64<Endianness>>(bytes, lang, machine),
             _ => load::<elf::FileHeader32<Endianness>>(bytes, lang, machine),
         }
+    }
+}
+
+/// The dynamic tags of every machine whose value is an address (ElfDynamicType.java:40-220).
+const ADDRESS_TAGS: &[(u64, &str)] = &[
+    (3, "DT_PLTGOT"),
+    (4, "DT_HASH"),
+    (5, "DT_STRTAB"),
+    (6, "DT_SYMTAB"),
+    (7, "DT_RELA"),
+    (12, "DT_INIT"),
+    (13, "DT_FINI"),
+    (17, "DT_REL"),
+    (23, "DT_JMPREL"),
+    (25, "DT_INIT_ARRAY"),
+    (26, "DT_FINI_ARRAY"),
+    (32, "DT_PREINIT_ARRAY"),
+    (36, "DT_RELR"),
+    (0x6000_000f, "DT_ANDROID_REL"),
+    (0x6000_0011, "DT_ANDROID_RELA"),
+    (0x6fff_e000, "DT_ANDROID_RELR"),
+    (0x6fff_fef4, "DT_GNU_XHASH"),
+    (0x6fff_fef5, "DT_GNU_HASH"),
+    (0x6fff_fef8, "DT_GNU_CONFLICT"),
+    (0x6fff_fefe, "DT_MOVETAB"),
+    (0x6fff_feff, "DT_SYMINFO"),
+    (0x6fff_fff0, "DT_VERSYM"),
+    (0x6fff_fffc, "DT_VERDEF"),
+    (0x6fff_fffe, "DT_VERNEED"),
+];
+
+/// The largest gap between the sections of a segment that is dropped where it is all zeros
+/// (ElfLoaderOptionsFactory.DEFAULT_DISCARDABLE_SEGMENT_SIZE)
+const MAX_FILLER: usize = 0xff;
+
+/// The ranges of the segment `seg` that none of `blocks` holds, each with its number among the
+/// ranges the segment falls into: from 1, a range a block holds counted as well. 0, no number,
+/// where no block cuts the segment (MemorySectionResolver.allocateSectionMemory and
+/// processSectionRanges). Every range is (start, end), the end not in it.
+fn segment_gaps(seg: (u64, u64), blocks: &[(u64, u64)]) -> Vec<(usize, u64, u64)> {
+    let mut held: Vec<_> = blocks.iter().filter(|b| b.0 < seg.1 && b.1 > seg.0).collect();
+    if held.is_empty() {
+        return vec![(0, seg.0, seg.1)];
+    }
+    held.sort_unstable();
+    let (mut at, mut n, mut gaps) = (seg.0, 0, Vec::new());
+    for &&(lo, hi) in &held {
+        if at < lo {
+            n += 1;
+            gaps.push((n, at, lo));
+        }
+        n += 1;
+        at = at.max(hi);
+    }
+    if at < seg.1 {
+        gaps.push((n + 1, at, seg.1));
+    }
+    gaps
+}
+
+/// ElfProgramBuilder.setReadOnlyMemory on the range from `lo` up to `hi` of a PT_GNU_RELRO: each
+/// initialized block it overlaps becomes read-only, from the block's start even where the range
+/// starts inside it (setReadOnlyBlockRange compares the block's start with itself).
+// lean: a writable block the end of the range cuts stays writable; Java splits it there. No
+// sample has one (docs/ports/elf-loader.md). Upgrade: the split, with a file that has one
+fn protect_relro(img: &mut Image, lo: u64, hi: u64) {
+    for s in img.sections.iter_mut().filter(|s| s.zero_tail == 0) {
+        let end = s.addr + s.data.len() as u64;
+        s.readonly |= s.addr < hi && end > lo && end <= hi;
     }
 }
 
@@ -303,6 +383,15 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
     let moved = |a: u64| moved_by(adj, a);
     let mut img = Image { lang, format: Format::Elf, elf_adjust: adj, elf_flags: hdr.e_flags(e), ..Image::default() };
     let sections = hdr.sections(e, bytes).map_err(|e| e.to_string())?;
+    // a block must lie below 4 GiB as a whole (the loader and its handlers keep 32-bit
+    // addresses: `moved_by`): its address in the image. The one place that checks it
+    let place = |name: &str, at: u64, size: u64| -> Result<u64, String> {
+        let addr = u64::from(moved(at)?);
+        if size > (1 << 32) - addr {
+            return Err(format!("section {name} at {addr:#x}, {size:#x} bytes, ends past 32 bits"));
+        }
+        Ok(addr)
+    };
     for s in sections.iter() {
         let (flags, size) = (u(s.sh_flags(e)), u(s.sh_size(e)));
         let name = String::from_utf8_lossy(sections.section_name(e, s).unwrap_or_default()).into_owned();
@@ -313,22 +402,59 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
             continue;
         }
         let nobits = s.sh_type(e) == elf::SHT_NOBITS;
-        // the whole section must lie below 4 GiB (the loader and its handlers keep 32-bit addresses: `moved_by`), checked
-        // before a `.bss` is allocated
-        let addr = moved(u(s.sh_addr(e)))?;
-        if u64::from(addr) + size > 1 << 32 {
-            return Err(format!("section {name} at {addr:#x}, {size:#x} bytes, ends past 32 bits"));
-        }
+        // checked before a `.bss` is allocated
+        let at = u(s.sh_addr(e));
+        let addr = place(&name, at, size)?;
         let size = size as usize;
         let data = if nobits { vec![0; size] } else { s.data(e, bytes).map_err(|e| e.to_string())?.to_vec() };
+        // ElfProgramBuilder.processSectionHeader (3508, 3551-3562): the permissions are those of
+        // the first PT_LOAD that holds the section's start, the section's own where none does
+        let holds = |p: &&Elf::ProgramHeader| {
+            p.p_type(e) == elf::PT_LOAD && at.checked_sub(u(p.p_vaddr(e))).is_some_and(|o| o < u(p.p_memsz(e)))
+        };
+        let segment = segs.iter().find(holds).map(|p| p.p_flags(e));
+        if let Some(f) = segment {
+            img.segment_exec.insert(addr, f & elf::PF_X != 0);
+        }
+        let writable = segment.map_or(flags & u64::from(elf::SHF_WRITE) != 0, |f| f & elf::PF_W != 0);
         img.sections.push(Section {
             exec: flags & u64::from(elf::SHF_EXECINSTR) != 0,
-            readonly: flags & u64::from(elf::SHF_WRITE) == 0 || name.starts_with(".got"),
+            readonly: !writable || name.starts_with(".got"),
             zero_tail: if nobits { size as u32 } else { 0 },
-            addr: addr.into(),
+            addr,
             data,
             name,
         });
+    }
+    // the bytes of a PT_LOAD that no section holds (the file's headers, what lies between two
+    // sections) are blocks too, the last segment first, as MemorySectionResolver.resolve takes
+    // them (processProgramHeader, 3276-3333); a short one of zeros is dropped
+    // (isDiscardableFillerSegment, 318-342)
+    // lean: of a file without section headers the zeros past `p_filesz` are no part of the block
+    // (expandProgramHeaderBlocks). Upgrade: extend it, with the analysis of such a file
+    for (n, p) in segs.iter().enumerate().rev().filter(|(_, p)| p.p_type(e) == elf::PT_LOAD) {
+        let file = usize::try_from(u(p.p_offset(e))).ok().and_then(|o| bytes.get(o..)).unwrap_or_default();
+        let file = &file[..file.len().min(usize::try_from(u(p.p_filesz(e))).unwrap_or(usize::MAX))];
+        if file.is_empty() || u(p.p_memsz(e)) == 0 {
+            continue;
+        }
+        let start = place(&format!("segment_{n}"), u(p.p_vaddr(e)), file.len() as u64)?;
+        let held: Vec<_> = img.sections.iter().map(|s| (s.addr, s.addr + s.data.len() as u64)).collect();
+        for (k, lo, hi) in segment_gaps((start, start + file.len() as u64), &held) {
+            let data = &file[(lo - start) as usize..(hi - start) as usize];
+            if !sections.is_empty() && data.len() <= MAX_FILLER && data.iter().all(|&b| b == 0) {
+                continue;
+            }
+            img.segment_exec.insert(lo, p.p_flags(e) & elf::PF_X != 0);
+            img.sections.push(Section {
+                exec: false,
+                readonly: p.p_flags(e) & elf::PF_W == 0,
+                zero_tail: 0,
+                addr: lo,
+                data: data.to_vec(),
+                name: if k == 0 { format!("segment_{n}") } else { format!("segment_{n}.{k}") },
+            });
+        }
     }
     let exec_at = |img: &Image, a: u32| img.block_of(a.into()).is_some_and(|s| s.exec);
     // the symbol tables, .symtab first as the section order has it
@@ -538,6 +664,42 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
         }
     }
     machine.process_got_plt(&mut cx)?;
+    // adjustReadOnlyMemoryRegions (570-590)
+    for p in segs.iter().filter(|p| p.p_type(e) == elf::PT_GNU_RELRO) {
+        let lo = u(p.p_vaddr(e)).wrapping_add(adj);
+        protect_relro(&mut img, lo, lo.saturating_add(u(p.p_memsz(e))));
+    }
+    // markupDynamicTable (2713-2812): `_DYNAMIC` at the dynamic table (ElfHeader.parseDynamicTable:
+    // of the one PT_DYNAMIC, else of the one SHT_DYNAMIC section) and `__DT_<tag>` at each
+    // address its entries hold, in a block or not. Java makes them before it reads the symbol
+    // tables, so only another of these labels keeps one from being made; here they come last,
+    // as Ppc64Elf moves the symbols of `.opd` and Java leaves these where they are
+    let heads: Vec<_> = segs.iter().filter(|p| p.p_type(e) == elf::PT_DYNAMIC).collect();
+    let tables: Vec<_> = sections.iter().filter(|s| s.sh_type(e) == elf::SHT_DYNAMIC).collect();
+    let table = match (&heads[..], &tables[..]) {
+        ([p], _) => p.dynamic(e, bytes).ok().flatten().map(|ds| {
+            let entries: Vec<(u64, u64)> = ds.iter().map(|x| (u(x.d_tag(e)), u(x.d_val(e)))).collect();
+            (u(p.p_vaddr(e)), entries)
+        }),
+        (_, [s]) => Some((u(s.sh_addr(e)), dynamic.clone())),
+        _ => None,
+    };
+    if let Some((at, entries)) = table {
+        let tag_name = |tag: u64| ADDRESS_TAGS.iter().chain(machine.address_tags()).find(|t| t.0 == tag);
+        let tagged = entries.iter().take_while(|x| x.0 != u64::from(elf::DT_NULL)).filter(|x| x.1 != 0);
+        let tagged = tagged.filter_map(|&(tag, v)| Some((v, format!("__{}", tag_name(tag)?.1))));
+        let mut labeled = HashSet::new();
+        for (v, name) in std::iter::once((at, "_DYNAMIC".to_string())).chain(tagged) {
+            let Ok(a) = moved(v).map(u64::from) else { continue };
+            if !labeled.insert(a) {
+                continue;
+            }
+            img.elf_named.insert(a);
+            if !img.elf_symbols.iter().any(|s| s.0 == a && s.1 == name) {
+                img.elf_symbols.push((a, name));
+            }
+        }
+    }
     img.unapplied_relocs = other;
     // the entry point (ElfProgramBuilder.processEntryPoints; of an executable or a shared
     // object it is a function, `entry`), then the dynamic table's DT_INIT, DT_FINI and arrays
@@ -587,4 +749,38 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
         }
     }
     Ok(img)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The numbers of MemorySectionResolver: none for a segment in one range; else every range
+    /// counts, those of the blocks too, a block that reaches past the segment among them.
+    #[test]
+    fn segment_gap_numbers() {
+        assert_eq!(segment_gaps((0x100, 0x200), &[(0x200, 0x300)]), [(0, 0x100, 0x200)]);
+        let blocks = [(0x180, 0x240), (0x110, 0x120), (0x120, 0x130)];
+        assert_eq!(segment_gaps((0x100, 0x200), &blocks), [(1, 0x100, 0x110), (4, 0x130, 0x180)]);
+        assert_eq!(segment_gaps((0x100, 0x200), &[(0x100, 0x1f0)]), [(2, 0x1f0, 0x200)]);
+        assert_eq!(segment_gaps((0x100, 0x200), &[(0x100, 0x200)]), []);
+    }
+
+    /// PT_GNU_RELRO from the middle of the first block to the middle of the fourth: a block is
+    /// marked from its start, not a `.bss`, and not one the end of the range cuts.
+    #[test]
+    fn relro_blocks() {
+        let block = |addr, zero_tail| Section {
+            name: String::new(),
+            exec: false,
+            readonly: false,
+            zero_tail,
+            addr,
+            data: vec![0; 0x10],
+        };
+        let sections = vec![block(0x100, 0), block(0x110, 0), block(0x120, 0x10), block(0x130, 0)];
+        let mut img = Image { sections, ..Image::default() };
+        protect_relro(&mut img, 0x108, 0x138);
+        assert_eq!(img.sections.iter().map(|s| s.readonly).collect::<Vec<_>>(), [true, true, false, false]);
+    }
 }

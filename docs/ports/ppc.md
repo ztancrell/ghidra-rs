@@ -137,6 +137,11 @@ OUT=$PWD/target/ppc-ref PROCESSOR=PowerPC:BE:32:default tools/aarch64-ref.sh tar
 `ls: java 433, ghidra-rs 424, entries in both 414, only java 19, only ghidra-rs 10, identical
 lines 159; instructions: java 31630, ghidra-rs 31613`.
 
+Superseded (2026-12-22, [elf-loader.md](elf-loader.md), which has the cause): since `.plt` is
+read-only as in Java, 421 functions, 414 in both, 7 only ghidra-rs (0x16a10, 0x31020 and 0x31f90
+are gone), 31,174 instructions; and `print C` over every function 408 of the 416 of 419 the
+reference finishes.
+
 The 19 only Java has:
 
 | count | what | cause |
