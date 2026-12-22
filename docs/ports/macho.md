@@ -49,12 +49,98 @@ row above.
 - `-buildvcs=false` keeps the commit of this repository out of the build info, which Go stamps
   by default. Two builds without it, from two directories of this worktree, were not the same
   file.
-- No sample has chained fixups, an export trie, absolute symbols, a lazy pointer section or
+- No sample of this table has chained fixups or an export trie (those of "Chained fixups" have both). None has absolute symbols, a lazy pointer section or
   an entry of `LC_DYSYMTAB`'s relocation lists.
+
+## Chained fixups
+
+Branch `w2-macho-fixups`, 2026-12-22 (`../plans/breadth.md`, section 4.2, "Queued first", item 2).
+Current linkers write the pointers of a file's data as links of chains, which dyld replaces with
+addresses. `rust/ghidra-rs/src/analysis/macho/chained.rs` ports how Java does that at import:
+
+| ghidra-rs | Java | what |
+|---|---|---|
+| `Chained::parse` | `DyldChainedFixupHeader`, `DyldChainedStartsInImage`, `DyldChainedStartsInSegment`, `DyldChainedImport(s)` | the tables of `LC_DYLD_CHAINED_FIXUPS`; the import formats 1 (plain), 2 (addend), 3 (64-bit addend) |
+| `Format::of`, `Format::link` | `DyldChainedPtr` | the 13 pointer formats |
+| `Walk::chain`, `Walk::command` | `DyldChainedFixups.getChainedFixups`, `DyldChainedFixupsCommand.getChainedFixups` | the links of a page, what each will hold |
+| `Builder::chain_starts`, `thread_starts`, `Walk::thread_chain` | `MachoProgramBuilder.processChainedFixups` (808-868), `DyldChainedStartsOffsets`, `processPointerChain` | the chains of `__TEXT,__chain_starts` and `__TEXT,__thread_starts`, for a file without the command |
+| `Builder::apply` | `DyldChainedFixups.fixupChainedPointers` | the bytes, the relocation table (type 0x8888), the symbols the symbol table lacks |
+| `hash_order` | `java.util.HashSet`, `DyldFixup.hashCode` | the order of the fixups, which picks the addresses of those symbols |
+
+What Java does, kept as it is:
+
+- **A bound slot holds a small number**, as with the bind tables ("What Java does", 2), plus the
+  addend of the link. The addend of the import table (formats 2 and 3) is read and not added.
+- **A weak import is bound like any other.**
+- **A symbol the symbol table lacks** gets 8 bytes at the end of the EXTERNAL block per bind, with a
+  label and a thunk. Java moves its external location to the library of the bind, so a second bind
+  of the name makes a second location.
+- **`DYLD_CHAINED_PTR_START_MULTI` is not known to Java**: the start of such a page is taken as an
+  offset, which here as there finds no chain or a wrong one. Only 32-bit formats need more than one
+  chain in a page.
+- **Compressed names are not decompressed**: they are read as they are. Here a note says so.
+- **A chain that runs out of memory** is dropped, with the later pages of its segment.
+- An ordinal past the import table leaves the link as it is, status UNSUPPORTED.
+
+Where this port differs, for files no linker writes:
+
+- A pointer format Java does not know (`DYLD_CHAINED_PTR_TYPE_UNKNOWN`) makes its loop go on a byte
+  at a time without an end (read in the code, not run). Here its chains are left out, with a note.
+- A second `LC_DYLD_CHAINED_FIXUPS` is a corrupt command. Tables that overlap to more page starts or
+  names than the file has bytes for make the command corrupt. Chains with more links than there are
+  bytes, and more than 256 MiB of names of missing symbols, fail the load.
+- `hash_order` does not follow Java's tree buckets (8 entries or more in one), which can change the
+  order of missing symbols.
+
+In `Image::from_macho`:
+
+- An image moved down has the pointers of its chained rebases moved with it, so they point into the
+  moved image. Java has no such move at import, and its `setImageBase` changes no byte.
+- A bound entry of `__got` is an import (`Image::imports`). Without that the number in the slot, 1
+  or 2, is an address of a library linked at 0, and was disassembled.
+- No code is disassembled in the block of the header and the load commands, where Java has
+  structures. On `hello-amd64` this takes away one instruction, at the header itself (0x1000000).
+
+### Its samples
+
+`rust/tools/corpus/macho/build-fixups.sh` builds them with clang and `ld64.lld` 23.1.7, without a
+macOS SDK (`libext.tbd` stands in for the library). `cargo test --release --test macho --
+--ignored` writes the hand-made ones, `hand-*`. `llvm-objdump --macho --chained-fixups` shows the
+tables of the `fx` files.
+
+| files | what | identical to Java's import |
+|---|---|---|
+| `fx-`, `fx32-`, `fx64-` `x86_64`, `arm64` | executables, import formats 1, 2 and 3; rebases over up to 7 pages, an addend, a weak import, an export trie | all rows; 118 or 119 fixups each |
+| `fx-x86_64.dylib`, `fx-arm64.dylib` | the same code linked at 0 | all rows; 118 fixups each |
+| `fx-x86_64-gone`, `fx-arm64-gone` | `fx-` with 20 names changed in the import table only | all rows; 40 of the 118 fixups make their symbol |
+| `cs-1`, `2`, `4`, `6`, `8`, `9`, `10`, `12`, `13` `.dylib` | `__chain_starts` with hand-written links, one pointer format each | all rows |
+| `ts.dylib` | `__thread_starts` with hand-written links | all rows |
+| `hand-1`, `2`, `6`, `7`, `9`, `11`, `12` | hand-made commands: signed pointers, binds, addends, an ordinal out of range | all rows |
+| `hand-multi`, `hand-leaves` | a page with the multi-start flag; a chain that leaves the memory | all rows |
+
+"All rows" are the rows of the table at the top and every byte of the initialized blocks.
+
+After auto-analysis, on the `fx` executables and libraries, the addresses of the instructions are
+Java's (compared on `fx-` and its libraries: 94 on x86-64, 109 on arm64). The functions:
+
+| | Java | ghidra-rs | not found |
+|---|---|---|---|
+| x86-64 | 6 | 5 | `_twice` |
+| arm64 | 6 | 4 | `_twice`, `_thrice` |
+| `-gone` | 46 | 5 and 4 | the same, and the 40 thunks in the EXTERNAL block, which `Image` does not have |
+
+- Only pointers in data lead to `_twice` and `_thrice`. The code is disassembled here; no function
+  is made of it. Which of Java's analyzers makes them was not traced.
+- The purge of the `printf` stub is 0 in Java and unknown here.
+
+lld writes `DYLD_CHAINED_PTR_64` only: the other formats are measured on hand-written links. The
+formats 3 (`PTR_32`) and 5 (`PTR_32_FIRMWARE`) have a unit test and no run of Java. No file linked
+by Apple's linker was there to load.
 
 ## What was ported
 
-All of it is `rust/ghidra-rs/src/analysis/macho.rs`. The Java sources are
+All of it is `rust/ghidra-rs/src/analysis/macho.rs`, but for the chained fixups (above). The
+Java sources are
 `Ghidra/Features/Base/src/main/java/ghidra/app/util/opinion/` (`MachoLoader`,
 `MachoProgramBuilder`), `.../util/bin/format/macho/` and `.../util/bin/format/ubi/FatHeader`,
 and the two relocation handlers in `Ghidra/Processors/x86` and `Ghidra/Processors/AARCH64`
@@ -130,7 +216,8 @@ by the same amount, no byte changed. The new base is 0x10000000 (`macho::REBASED
 amount is in `Image::macho_rebase` and in a warning of `analyze`.
 
 - The limit: a pointer in the data of a moved image still holds the address of the file,
-  which is no address of the moved image. Code references are relative on both machines and
+  which is no address of the moved image, unless a chained rebase wrote it: those are moved too
+  (2026-12-22). Code references are relative on both machines and
   stay right.
 - `Macho::load` is not moved: it has the file's own 64-bit addresses, and that is what is
   compared with Java.
@@ -229,10 +316,9 @@ diff rs.txt ref.txt
 
 Refused with an error that names it:
 
-- chained fixups (`LC_DYLD_CHAINED_FIXUPS`, `__TEXT,__chain_starts`, `__TEXT,__thread_starts`)
-  and the threaded bindings of arm64e. The pointers of such a file are chain entries until
-  they are rewritten, so loading it without them would be silently wrong. This is the next
-  step: a current clang executable for macOS has them.
+- the threaded bindings of arm64e (`BIND_OPCODE_THREADED` in `LC_DYLD_INFO`). Superseded (2026-12-22):
+  "chained fixups (`LC_DYLD_CHAINED_FIXUPS`, `__TEXT,__chain_starts`, `__TEXT,__thread_starts`)", now
+  ported ("Chained fixups").
 - a file of another CPU type (x86, ARM, PowerPC, ARM64_32): no language of the registry has
   its `macho_cpu`.
 - a prelinked kernel or a file set (`MachoPrelinkProgramBuilder`). Told by the file type
@@ -259,20 +345,21 @@ Left out, the load goes on:
 - Java's checks of a symbol's name beyond the replaced characters.
 - the dyld cache, the Objective-C, Swift and Golang analyzers, `LC_FUNCTION_STARTS` as
   function starts: later waves (`../plans/breadth.md`, waves 5 and 7).
-- in `Image`: the import names (`Image::imports` is empty), the labels (only the entry points
+- in `Image`: the import names (`Image::imports` has the chained binds of `__got` only), the labels (only the entry points
   and the loader's functions are kept), the EXTERNAL block. `--facts`, `--store`,
   `--abi-callers` and `--decomp-prelude` refuse a Mach-O file. The console and the MCP server
   load none.
 
 ## Not run
 
-- Ported from the Java text and applied by no sample: the export trie; the ABSOLUTE block;
+- Ported from the Java text and applied by no sample: the ABSOLUTE block (Superseded, 2026-12-22: "the export trie", which
+  the lld-linked files have);
   `X86_64_RELOC_GOT_LOAD`, `GOT` and `SIGNED_2`, `ARM64_RELOC_GOT_LOAD_PAGE21`,
   `GOT_LOAD_PAGEOFF12`, `POINTER_TO_GOT` and `AUTHENTICATED_POINTER` on a defined symbol;
   scattered relocations; the relocation lists of `LC_DYSYMTAB`; the lazy and weak bind
   tables apart from what the Go linker writes; a binding to an import without a stub;
   `LC_THREAD`; a big-endian or 32-bit header (read, then refused for its CPU type).
-- An executable linked by ld64 or lld: none was built. `ld64.lld` is on this machine.
+- An executable linked by ld64. Superseded (2026-12-22): "or lld: none was built" ("Chained fixups").
 - The decompiler on a Mach-O file, and every analyzer of the two languages against Java on
   one: the columns of the analysis are those measured on ELF files.
 - `disasm` against `sleigh_ref` on the objects.

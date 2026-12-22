@@ -12,6 +12,9 @@ use super::{Format, Image, Section};
 use crate::lang::Language;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
+use std::rc::Rc;
+
+pub mod chained;
 
 // mach-o/loader.h, nlist.h and reloc.h: the values this slice reads
 const MH_MAGIC: u32 = 0xfeed_face;
@@ -469,7 +472,7 @@ pub enum Command {
     },
     DyldInfo(DyldInfo),
     ExportsTrie(Vec<Export>),
-    ChainedFixups,
+    ChainedFixups(chained::Chained),
     Encryption {
         offset: u32,
         size: u32,
@@ -502,10 +505,20 @@ pub fn parse_commands(bytes: &[u8], hdr: &Header) -> Result<Vec<Command>, String
         }
         at += u64::from(size);
     }
+    let mut chained = 0;
     let mut cmds: Vec<Command> = segments
         .into_iter()
         .chain(others)
-        .map(|(at, cmd)| parse_command(rd, hdr, at).unwrap_or_else(|why| Command::Corrupt { cmd, why }))
+        .map(|(at, cmd)| {
+            chained += u32::from(cmd == LC_DYLD_CHAINED_FIXUPS);
+            // Java would take the fixups of each; no linker writes a second one, and thousands of
+            // them over the same tables would take that much memory
+            let command = match cmd == LC_DYLD_CHAINED_FIXUPS && chained > 1 {
+                true => Err("a second LC_DYLD_CHAINED_FIXUPS".into()),
+                false => parse_command(rd, hdr, at),
+            };
+            command.unwrap_or_else(|why| Command::Corrupt { cmd, why })
+        })
         .collect();
     // MachHeader.sanitizeSegmentSectionNames (MachHeader.java:475-496)
     let fix = |name: &mut String, fallback: String| {
@@ -612,7 +625,11 @@ fn parse_command(rd: Rd, hdr: &Header, at: u64) -> Result<Command, String> {
             let (off, size) = (c.u32()?, c.u32()?);
             Command::ExportsTrie(if off > 0 && size > 0 { export_trie(rd, off.into())? } else { Vec::new() })
         }
-        LC_DYLD_CHAINED_FIXUPS => rd.bytes(at, size.into()).map(|_| Command::ChainedFixups)?,
+        LC_DYLD_CHAINED_FIXUPS => {
+            let off = c.u32()?;
+            c.u32()?;
+            Command::ChainedFixups(chained::Chained::parse(rd, off.into())?)
+        }
         LC_ENCRYPTION_INFO | LC_ENCRYPTION_INFO_64 => {
             Command::Encryption { offset: c.u32()?, size: c.u32()?, id: c.u32()? }
         }
@@ -851,12 +868,13 @@ impl fmt::Display for Status {
 pub struct Fixup {
     pub addr: u64,
     pub status: Status,
-    /// the relocation type (of a pair: the first entry's), or the bind type
+    /// the relocation type (of a pair: the first entry's), the bind type, or of a chained fixup
+    /// `chained::RELOCATION_TYPE`
     pub kind: u32,
     /// the bytes written
     pub len: u32,
-    /// the bound symbol, or the description of the relocation's target
-    pub symbol: String,
+    /// the bound symbol, or the description of the relocation's target; None of a chained rebase
+    pub symbol: Option<Rc<str>>,
 }
 
 /// A Mach-O file as Java's import leaves it before auto-analysis.
@@ -1009,6 +1027,12 @@ impl Macho {
         Ok(b.m)
     }
 
+    /// Where the pointers are that a chained rebase wrote, 8 bytes each.
+    fn chained_rebases(&self) -> BTreeSet<u64> {
+        let rebase = |f: &&Fixup| f.kind == chained::RELOCATION_TYPE && f.symbol.is_none() && f.len == 8;
+        self.fixups.iter().filter(rebase).filter(|f| f.status == Status::Applied).map(|f| f.addr).collect()
+    }
+
     /// The default-space block an address lies in.
     pub fn block_at(&self, addr: u64) -> Option<&Block> {
         self.blocks.iter().find(|b| b.space.is_none() && b.start <= addr && addr <= b.end())
@@ -1157,11 +1181,18 @@ impl Builder<'_> {
     }
 
     fn block_index(&self, addr: u64) -> Option<usize> {
-        self.m.blocks.iter().position(|b| b.space.is_none() && b.start <= addr && addr <= b.end())
+        // the blocks of the default space come first, by address, and do not overlap
+        let after = self.m.blocks.partition_point(|b| b.space.is_none() && b.start <= addr);
+        after.checked_sub(1).filter(|&i| addr <= self.m.blocks[i].end())
     }
 
     /// Bytes of initialized memory, as `Memory.getBytes`: None where one of them is not.
     fn read(&self, addr: u64, len: usize) -> Option<Vec<u8>> {
+        let first = &self.m.blocks[self.block_index(addr)?];
+        let at = (addr - first.start) as usize;
+        if let Some(whole) = first.data.as_ref()?.get(at..at.checked_add(len)?) {
+            return Some(whole.to_vec());
+        }
         (0..len as u64)
             .map(|i| {
                 let a = addr.checked_add(i)?;
@@ -1246,20 +1277,21 @@ impl Builder<'_> {
     fn external_location(&mut self, name: &str, function: bool) {
         match self.symbols_named(name).iter().find(|&&i| self.m.symbols[i].external) {
             Some(&i) => self.m.symbols[i].function |= function,
-            None => {
-                self.externals += 1;
-                let addr = self.externals;
-                self.add_symbol(Symbol {
-                    space: None,
-                    addr,
-                    name: name.into(),
-                    function,
-                    primary: true,
-                    external: true,
-                    imported: true,
-                });
-            }
+            None => self.new_external_location(name, function),
         }
+    }
+
+    fn new_external_location(&mut self, name: &str, function: bool) {
+        self.externals += 1;
+        self.add_symbol(Symbol {
+            space: None,
+            addr: self.externals,
+            name: name.into(),
+            function,
+            primary: true,
+            external: true,
+            imported: true,
+        });
     }
 
     /// MachoProgramBuilder.createOneByteFunction (MachoProgramBuilder.java:1641-1658): the
@@ -1487,21 +1519,6 @@ impl Builder<'_> {
         }
     }
 
-    /// processChainedFixups (MachoProgramBuilder.java:808-868) is not ported: a file that has
-    /// them is refused, since its pointers would stay chain entries.
-    fn chained_fixups(&self) -> Result<(), String> {
-        let command = self.cmds.iter().any(|c| matches!(c, Command::ChainedFixups));
-        let section = segments(self.cmds)
-            .filter(|seg| seg.name == "__TEXT")
-            .flat_map(|seg| &seg.sections)
-            .find(|s| ["__chain_starts", "__thread_starts"].contains(&s.name.as_str()) && s.addr() != 0 && s.size != 0);
-        match (command, section) {
-            (true, _) => Err("LC_DYLD_CHAINED_FIXUPS: chained fixups are not ported (docs/ports/macho.md)".into()),
-            (_, Some(s)) => Err(format!("__TEXT,{}: chained fixups are not ported (docs/ports/macho.md)", s.name)),
-            _ => Ok(()),
-        }
-    }
-
     /// processDyldInfo and processBindings (MachoProgramBuilder.java:870-976): each binding
     /// writes the address of the first symbol of its name (`first_named`). In Java 12.3 that is
     /// the external location of the import, whose address is its number in the EXTERNAL space,
@@ -1537,7 +1554,13 @@ impl Builder<'_> {
                         self.m.notes.push(format!("Relocation failure at address {addr:#x}: error accessing memory."));
                     }
                     let status = if ok { Status::Applied } else { Status::Failure };
-                    self.m.fixups.push(Fixup { addr, status, kind: b.kind, len: ptr as u32, symbol: name.into() });
+                    self.m.fixups.push(Fixup {
+                        addr,
+                        status,
+                        kind: b.kind,
+                        len: ptr as u32,
+                        symbol: Some(name.into()),
+                    });
                 }
             }
         }
@@ -1609,7 +1632,7 @@ impl Builder<'_> {
             if let Some((_, t)) = &extra {
                 symbol = format!("{symbol} / {}", self.describe(t));
             }
-            self.m.fixups.push(Fixup { addr, status, kind: info.kind.into(), len, symbol });
+            self.m.fixups.push(Fixup { addr, status, kind: info.kind.into(), len, symbol: Some(symbol.into()) });
         }
         Ok(())
     }
@@ -1813,9 +1836,9 @@ impl Image {
         let top = blocks().map(Block::end).max().unwrap_or(0);
         // lean: `Image` keeps u32 addresses, and an arm64 or clang x86-64 executable is linked
         // at 4 GiB. Such an image is moved down as Java's `Program.setImageBase` moves one:
-        // every address by the same amount, no byte changed, so a pointer in its data still
-        // holds the address of the file. Upgrade: 64-bit addresses in `Image` (wave 1 item 2),
-        // then no move
+        // every address by the same amount. The pointers of its chained rebases move with it (Java
+        // changes no byte); any other pointer in its data still holds the address of the file.
+        // Upgrade: 64-bit addresses in `Image` (wave 1 item 2), then no move
         let rebase = match top > u64::from(u32::MAX) {
             true => m.image_base.checked_sub(REBASED).ok_or("an image past 4 GiB with a base below 0x10000000")?,
             false => 0,
@@ -1836,16 +1859,57 @@ impl Image {
                 data: b.data.clone().unwrap_or_else(|| vec![0; b.size as usize]),
             });
         }
+        let pointers = if rebase == 0 { BTreeSet::new() } else { m.chained_rebases() };
+        for at in pointers.iter().filter_map(|&a| moved(a)) {
+            let after = img.sections.partition_point(|s| s.addr <= at);
+            let Some(s) = after.checked_sub(1).map(|i| &mut img.sections[i]) else { continue };
+            let Some(bytes) = s.data.get_mut((at - s.addr) as usize..).and_then(|d| d.first_chunk_mut::<8>()) else {
+                continue;
+            };
+            let target = u64::from_le_bytes(*bytes);
+            if (m.image_base..=top).contains(&target) {
+                *bytes = (target - rebase).to_le_bytes();
+            }
+        }
         img.entry = m.entry.and_then(moved);
         let primary = |a: u64| m.symbols.iter().find(|s| !s.external && s.space.is_none() && s.addr == a && s.primary);
-        img.exports = m.entry_points.iter().filter_map(|&a| Some((moved(a)?, primary(a)?.name.clone()))).collect();
-        img.elf_funcs = m.functions.iter().filter_map(|f| Some((moved(f.addr)?, f.name.clone()))).collect();
+        // Java has the structures of the header and the load commands at the start of `__TEXT`, so no
+        // code is disassembled there, neither at the export `__mh_execute_header` nor where a
+        // pointer happens to lead
+        let header = m.symbols.iter().find(|s| s.name == "MACH_HEADER" && s.space.is_none()).map(|s| s.addr);
+        let commands = m.header.commands_at + u64::from(m.header.sizeofcmds);
+        let in_header = |a: u64| header.and_then(|h| a.checked_sub(h)).is_some_and(|o| o < commands);
+        if let Some(h) = header.and_then(moved) {
+            img.elf_headers.push((h, h + commands));
+            for s in img.sections.iter_mut().filter(|s| s.addr == h && s.exec) {
+                img.segment_exec.insert(h, true);
+                s.exec = false;
+            }
+        }
+        let entry_points = m.entry_points.iter().filter(|&&a| !in_header(a));
+        img.exports = entry_points.filter_map(|&a| Some((moved(a)?, primary(a)?.name.clone()))).collect();
+        // a bound entry of the `__got` is an import: its value is the number of an external
+        // location, which a library linked at 0 has an address for
+        for f in m.fixups.iter().filter(|f| f.kind == chained::RELOCATION_TYPE && f.status == Status::Applied) {
+            let got = || m.block_at(f.addr).is_some_and(|b| ["__got", "__auth_got"].contains(&b.name.as_str()));
+            if let (Some(name), Some(at)) = (f.symbol.as_deref().filter(|_| got()), moved(f.addr)) {
+                img.imports.insert(at, ("<EXTERNAL>".into(), name.into()));
+            }
+        }
+        // a function of the EXTERNAL block is no part of the image
+        let in_file = |a: u64| m.block_at(a).is_some_and(|b| !b.artificial);
+        let functions = m.functions.iter().filter(|f| in_file(f.addr));
+        img.elf_funcs = functions.filter_map(|f| Some((moved(f.addr)?, f.name.clone()))).collect();
         img.macho_notes = m.notes;
         if rebase != 0 {
             img.macho_notes.push(format!(
                 "the image is moved down by {rebase:#x}, from {:#x} to {REBASED:#x} (addresses are 32 bits here): \
-                 the pointers in its data still hold the addresses of the file",
-                m.image_base
+                 {}",
+                m.image_base,
+                match pointers.is_empty() {
+                    true => "the pointers in its data still hold the addresses of the file",
+                    false => "the pointers of its chained rebases are moved with it",
+                }
             ));
         }
         Ok(img)

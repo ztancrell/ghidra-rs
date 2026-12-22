@@ -99,7 +99,7 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
   `../docs/ports/raw-hex.md`).
 - `ghidra-rs/src/analysis/macho.rs`: the Mach-O loader, first slice: an x86-64 or arm64
   executable or object as Java's import leaves it (`Macho::load`), and that as an `Image`
-  (`Image::from_macho`): [docs/ports/macho.md](../docs/ports/macho.md).
+  (`Image::from_macho`); `macho/chained.rs`: its chained fixups: [docs/ports/macho.md](../docs/ports/macho.md).
 - `ghidra-rs/src/analysis/hooks.rs`: the analysis hooks the registry names (the switch idioms,
   the AArch64 PLT thunks), for what the modules of `analysis/` have ported.
 - `ghidra-rs/src/scripts.rs`: writers for the ExportFunctions and ExportGaps CSV files, plus

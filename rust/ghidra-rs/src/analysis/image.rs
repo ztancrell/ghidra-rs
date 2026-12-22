@@ -86,7 +86,7 @@ pub struct Image {
     /// analyzers see no block there. The facts writer reads it, and the decompiler, which finds no
     /// instruction there (decomp/flow.rs)
     pub external_block: Option<(u64, u64)>,
-    /// ELF: where the file header, the program headers and the section headers are loaded, as
+    /// ELF and Mach-O: where the file header and the program and section headers (the load commands) are loaded, as
     /// (start, end); Java defines their structures there (`pointer_data`)
     pub elf_headers: Vec<(u64, u64)>,
     /// ELF: what the loader leaves out on this file
