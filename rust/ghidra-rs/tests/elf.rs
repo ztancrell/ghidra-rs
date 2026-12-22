@@ -1,7 +1,7 @@
 //! The ELF loader's blocks and labels (analysis/elf.rs, docs/ports/elf-loader.md) on a hand-made
 //! x86-64 shared object.
 
-use ghidra_rs::analysis::Image;
+use ghidra_rs::analysis::{Analysis, Image};
 use object::elf;
 
 fn words(v: &[u64]) -> Vec<u8> {
@@ -112,4 +112,46 @@ fn load_elf_segments() {
     ];
     assert_eq!(labels, want);
     assert!(want.iter().all(|l| img.elf_named.contains(&l.0)));
+}
+
+/// `file` with the bytes at `at` replaced.
+fn patched(mut file: Vec<u8>, at: usize, with: &[u8]) -> Vec<u8> {
+    file[at..at + with.len()].copy_from_slice(with);
+    file
+}
+
+/// A program header's `p_vaddr` next to its `p_paddr` is no table of code pointers: Java has
+/// structures at the headers. The same bytes past the program headers are searched, as every
+/// other byte of the block is.
+#[test]
+fn elf_headers_are_no_pointers() {
+    // an ET_EXEC stays where it is linked, so the words are addresses in `.text`; the fourth
+    // program header becomes a PT_NOTE at 0x148
+    let file = patched(shared_object(), 16, &[elf::ET_EXEC as u8]);
+    let fourth = 64 + 3 * 56;
+    let file = patched(file, fourth, &words(&[elf::PT_NOTE.into(), 0x148, 0x148, 0x148]));
+    let scan = |file: &[u8]| {
+        let img = Image::from_elf(file).unwrap();
+        let sl = img.lang.load_sleigh(&img.lang.sla_path()).unwrap();
+        let an = Analysis::run(&img, &sl, &[], false).unwrap();
+        let first = img.pointer_data().into_iter().map(|(a, d)| (a, d.len())).min();
+        (first, an.insns.contains_key(&0x148))
+    };
+    assert_eq!(scan(&file), (Some((0x120, 0x10)), false));
+    // e_phnum 3: the fourth is no header any more
+    assert_eq!(scan(&patched(file, 56, &[3])), (Some((fourth as u64, 56)), true));
+}
+
+/// A PT_LOAD past 32 bits that no section lies in is left out with a note, a section there is an
+/// error.
+#[test]
+fn elf_segment_past_32_bits() {
+    let high = words(&[u64::from(elf::PF_R) << 32 | u64::from(elf::PT_LOAD), 0, 2 << 32, 2 << 32, 0x10, 0x10]);
+    let img = Image::from_elf(&patched(shared_object(), 64 + 3 * 56, &high)).unwrap();
+    assert_eq!(img.sections.len(), 8);
+    assert_eq!(img.elf_notes.len(), 1);
+    assert!(img.elf_notes[0].starts_with("segment 3 is not loaded: "), "{}", img.elf_notes[0]);
+    assert!(Image::from_elf(&shared_object()).unwrap().elf_notes.is_empty());
+    // the address of `.data`, the fifth section
+    assert!(Image::from_elf(&patched(shared_object(), 0x270 + 5 * 64 + 16, &words(&[2 << 32]))).is_err());
 }

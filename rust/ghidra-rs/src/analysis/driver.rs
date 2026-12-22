@@ -130,6 +130,7 @@ impl Analysis {
         if img.format == Format::Elf && img.unapplied_relocs > 0 {
             an.warnings.push(format!("not ported: {} ELF dynamic relocations not applied", img.unapplied_relocs));
         }
+        an.warnings.extend(img.elf_notes.iter().map(|n| format!("ELF loader: {n}")));
         an.warnings.extend(img.psp_notes.iter().map(|n| format!("PSP module tables: {n}")));
         an.warnings.extend(img.macho_notes.iter().map(|n| format!("Mach-O loader: {n}")));
         // not on a PRX: Java reads no import of one, so no stub is no-return there by its name
@@ -192,10 +193,10 @@ impl Analysis {
         // everything else, without making functions. (Making functions of lone pointers or of
         // referenced tables matched Ghidra worse: more extra functions than found ones.)
         let w = img.ptr_size() as usize;
-        for sec in img.sections.iter().filter(|s| !s.exec && s.name != "Headers") {
+        for (_, data) in img.pointer_data() {
             let mut run = Vec::new();
-            for o in (0..sec.data.len().saturating_sub(w - 1) + w).step_by(w) {
-                let word = sec.data.get(o..o + w);
+            for o in (0..data.len().saturating_sub(w - 1) + w).step_by(w) {
+                let word = data.get(o..o + w);
                 // in the byte order of the language (a PowerPC image's words are big endian)
                 let t = word.and_then(|b| ptr_value(b, lang.big_endian)).filter(|&t| img.in_reach(t));
                 let t = t.unwrap_or(0);

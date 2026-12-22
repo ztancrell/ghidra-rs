@@ -25,6 +25,14 @@ All in `rust/ghidra-rs/src/analysis/elf.rs`:
   (`ElfMachine::address_tags`: MIPS, PowerPC 32 and 64). Java makes them before it reads the
   symbol tables, so they stand beside a symbol of the same address (`_init` and `__DT_INIT`);
   only a label of the dynamic table made before keeps one out.
+- **The headers** (`Image::elf_headers`, `Image::pointer_data`; markupElfHeader,
+  markupProgramHeaders, markupSectionHeaders, 1156-1340): Java defines structures where the file
+  header, the program headers and the section headers are loaded, so the searches for pointers in
+  data (`driver.rs`, `repair.rs`, `abi.rs`) leave these bytes out, as they leave out the "Headers"
+  block of a PE. The other bytes of the same block and the other `segment_<n>.<k>` blocks are
+  undefined in Java too, and are searched.
+- **A segment past 32 bits** that no section lies in is left out, with a warning
+  (`Image::elf_notes`); a section there is still an error. Java loads both.
 
 The execute flag of the segment is kept apart (`Image::segment_exec`, `Image::block_exec`) for
 reports and comparisons. The analyzers still take a section's own `SHF_EXECINSTR` for code: they
@@ -71,8 +79,9 @@ What is left of the import, none of it new:
 
 **Analysis.** The function and instruction counts of arm64, armhf, ppc64el, ppc64, riscv64,
 `hello-go`, `t64.so`, `t32.so`, the six MIPS files and the six x86-64 files are the ones before.
-PowerPC 32 changes: 421 functions (424), 414 of Java's 433 as before, 7 extra (10), and 31,174
-instructions (31,613; Java 31,630), 439 fewer. The decompiler, which recovers the switch tables,
+PowerPC 32 changes: 421 functions (424), 414 of Java's 433 as before, 7 extra (10), and 31,172
+instructions (31,613; Java 31,630; Superseded: 31,174, while `p_vaddr` and `p_paddr` of
+PT_GNU_EH_FRAME, 0x2a674 twice, counted as a table), 441 fewer. The decompiler, which recovers the switch tables,
 now gives none for the code at 0x13f20: "Unable to load 512 bytes at 0x52028". 0x52028 is a
 function's entry in the EXTERNAL block, which this image has no bytes or block for. With `.plt`
 read-only (as in Java) the pointer a PLT call stub loads is a constant, and its `bctr` is followed

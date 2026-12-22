@@ -139,7 +139,7 @@ lines 159; instructions: java 31630, ghidra-rs 31613`.
 
 Superseded (2026-12-22, [elf-loader.md](elf-loader.md), which has the cause): since `.plt` is
 read-only as in Java, 421 functions, 414 in both, 7 only ghidra-rs (0x16a10, 0x31020 and 0x31f90
-are gone), 31,174 instructions; and `print C` over every function 408 of the 416 of 419 the
+are gone), 31,172 instructions; and `print C` over every function 408 of the 416 of 419 the
 reference finishes.
 
 The 19 only Java has:

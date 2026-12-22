@@ -85,6 +85,11 @@ pub struct Image {
     /// ElfProgramBuilder.java:1546-1568: uninitialized, writable). Not a section here: only the
     /// facts writer reads it, the analysis and the decompiler see no block there
     pub external_block: Option<(u64, u64)>,
+    /// ELF: where the file header, the program headers and the section headers are loaded, as
+    /// (start, end); Java defines their structures there (`pointer_data`)
+    pub elf_headers: Vec<(u64, u64)>,
+    /// ELF: what the loader leaves out on this file
+    pub elf_notes: Vec<String>,
     /// ELF: the entries of the EXTERNAL block, in allocation order
     pub externals: Vec<External>,
     /// ELF: GOT slots a GLOB_DAT or JUMP_SLOT relocation binds to an EXTERNAL entry, and the
@@ -188,6 +193,31 @@ impl Image {
     /// else `Section::exec`.
     pub fn block_exec(&self, s: &Section) -> bool {
         self.segment_exec.get(&s.addr).copied().unwrap_or(s.exec)
+    }
+
+    /// The bytes of the image that may hold pointers no analyzer has defined yet, as (address,
+    /// bytes): the sections without code, less the file's headers, where Java has structures (the
+    /// "Headers" block of a PE; `elf_headers`, not the rest of their block, in an ELF).
+    /// A piece starts at a whole number of words from its section's start.
+    pub fn pointer_data(&self) -> Vec<(u64, &[u8])> {
+        let word = u64::from(self.ptr_size());
+        let mut headers = self.elf_headers.clone();
+        headers.sort_unstable();
+        let mut out = Vec::new();
+        for s in self.sections.iter().filter(|s| !s.exec && s.name != "Headers") {
+            let (mut at, end) = (0, s.data.len() as u64);
+            for &(lo, hi) in headers.iter().filter(|h| h.0 < s.addr + end && h.1 > s.addr) {
+                let lo = lo.saturating_sub(s.addr);
+                if lo > at {
+                    out.push((s.addr + at, &s.data[at as usize..lo as usize]));
+                }
+                at = at.max((hi - s.addr).next_multiple_of(word));
+            }
+            if at < end {
+                out.push((s.addr + at, &s.data[at as usize..]));
+            }
+        }
+        out
     }
 
     pub fn block_of(&self, a: u64) -> Option<&Section> {

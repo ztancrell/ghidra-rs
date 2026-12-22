@@ -585,9 +585,9 @@ impl<'a> Checker<'a> {
         // Tables). With `data_pointers`, every aligned word equal to an entry.
         let referenced: FxSet<u64> = an.insns.values().flat_map(|i| i.refs.iter().copied()).collect();
         let (ed, en) = self.img.export_dir;
-        for s in self.img.sections.iter().filter(|s| !s.exec && s.name != "Headers") {
-            for (o, c) in s.data.as_chunks::<4>().0.iter().enumerate() {
-                let at = s.addr + 4 * o as u64;
+        for (start, data) in self.img.pointer_data() {
+            for (o, c) in data.as_chunks::<4>().0.iter().enumerate() {
+                let at = start + 4 * o as u64;
                 if (self.data_pointers || referenced.contains(&at))
                     && !an.table_slots.contains_key(&at)
                     && !an.vf_slots.contains_key(&at)

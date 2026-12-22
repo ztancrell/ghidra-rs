@@ -178,10 +178,10 @@ impl Analysis {
     /// Java refers from them where it made pointer data there; this listing has no reference.
     fn data_ptr_targets(&self, img: &Image) -> HashSet<u64> {
         let mut out = HashSet::new();
-        for sec in img.sections.iter().filter(|s| !s.exec && s.name != "Headers") {
-            for (o, b) in sec.data.as_chunks::<4>().0.iter().enumerate() {
+        for (start, data) in img.pointer_data() {
+            for (o, b) in data.as_chunks::<4>().0.iter().enumerate() {
                 let t = u64::from(if img.lang.big_endian { u32::from_be_bytes(*b) } else { u32::from_le_bytes(*b) });
-                if self.is_code(img, t) && !self.table_slots.contains_key(&(sec.addr + 4 * o as u64)) {
+                if self.is_code(img, t) && !self.table_slots.contains_key(&(start + 4 * o as u64)) {
                     out.insert(t);
                 }
             }

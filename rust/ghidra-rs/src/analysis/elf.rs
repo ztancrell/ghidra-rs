@@ -438,7 +438,15 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
         if file.is_empty() || u(p.p_memsz(e)) == 0 {
             continue;
         }
-        let start = place(&format!("segment_{n}"), u(p.p_vaddr(e)), file.len() as u64)?;
+        // lean: a segment past 32 bits is left out, with a note, where Java loads it (a section there
+        // is refused above). Upgrade: load it, with the ELF addresses past 32 bits (`place`)
+        let start = match place(&format!("segment_{n}"), u(p.p_vaddr(e)), file.len() as u64) {
+            Ok(start) => start,
+            Err(why) => {
+                img.elf_notes.push(format!("segment {n} is not loaded: {why}"));
+                continue;
+            }
+        };
         let held: Vec<_> = img.sections.iter().map(|s| (s.addr, s.addr + s.data.len() as u64)).collect();
         for (k, lo, hi) in segment_gaps((start, start + file.len() as u64), &held) {
             let data = &file[(lo - start) as usize..(hi - start) as usize];
@@ -454,6 +462,28 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
                 data: data.to_vec(),
                 name: if k == 0 { format!("segment_{n}") } else { format!("segment_{n}.{k}") },
             });
+        }
+    }
+    // the file's headers, where they are loaded: Java defines their structures there
+    // (markupElfHeader, markupProgramHeaders, markupSectionHeaders, 1156-1340), in a section that
+    // holds the whole table in the file, else in a PT_LOAD (findLoadAddress, 3060-3100)
+    let tables = [
+        (0, size_of::<Elf>()),
+        (u(hdr.e_phoff(e)), size_of_val(segs)),
+        (u(hdr.e_shoff(e)), sections.len() * size_of::<Elf::SectionHeader>()),
+    ];
+    for (off, size) in tables.map(|(off, size)| (off, size as u64)).into_iter().filter(|t| t.1 != 0) {
+        let within = |start: u64, len: u64| off.checked_sub(start).filter(|&o| o < len && size <= len - o);
+        let section = sections.iter().find_map(|s| {
+            let loaded = u(s.sh_flags(e)) & u64::from(elf::SHF_ALLOC) != 0 && s.sh_type(e) != elf::SHT_NOBITS;
+            let o = within(u(s.sh_offset(e)), u(s.sh_size(e))).filter(|_| loaded)?;
+            u(s.sh_addr(e)).checked_add(o)
+        });
+        let segment = segs.iter().filter(|p| p.p_type(e) == elf::PT_LOAD);
+        let mut segment =
+            segment.filter_map(|p| u(p.p_vaddr(e)).checked_add(within(u(p.p_offset(e)), u(p.p_filesz(e)))?));
+        if let Some(Ok(a)) = section.or_else(|| segment.next()).map(moved) {
+            img.elf_headers.push((a.into(), u64::from(a) + size));
         }
     }
     let exec_at = |img: &Image, a: u32| img.block_of(a.into()).is_some_and(|s| s.exec);
