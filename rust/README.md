@@ -74,7 +74,7 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
   - `noreturn.rs`: non-returning functions. `shared_returns.rs`: Shared Return Calls.
     `purge.rs`: stack purges (X86 Function Callee Purge). `constprop.rs`: Constant
     Propagation on x86, x86-64 and AArch64. `propagate.rs`: the older walk, for the other
-    processors and for the facts.
+    processors and for the stack slots and access sizes of the facts.
   - `repair.rs`: Repair Flow Damage. `arm.rs`: what is ARM's and Thumb's own (the start search
     with TMode, the constants, the `tbb`/`tbh` switch).
 
@@ -810,8 +810,8 @@ ghidra-rs instead of a Ghidra project:
   `constant_references` of `analysis/constprop.rs` there, a port of `SymbolicPropogator`,
   `VarnodeContext` and the evaluator with its bounds, which also walks the code outside every
   function, follows conditions and call fixups and makes the references of parameters, returned
-  values and `LEA`. The walk above still serves ARM, MIPS, PowerPC and RISC-V, and the facts on
-  every processor. See [`docs/ports/constprop.md`](../docs/ports/constprop.md).
+  values and `LEA`. The walk above still serves ARM, MIPS, PowerPC and RISC-V, and the stack
+  slots and access sizes of the facts on every processor. See [`docs/ports/constprop.md`](../docs/ports/constprop.md).
 - `analyze --references <txt>` writes one `<from> <to> <RW|DATA|CALL|JUMP>` line for each reference
   that is no direct flow; `tools/refs-diff.sh` compares it with `tools/ghidra/DumpReferences.java`.
 - `CALL ESI` counts as an import call when the nearest write of ESI before it in the function
@@ -8594,6 +8594,8 @@ was not traced (it needs a trace of Java's analysis of mercs2). The other 8 of t
 Java has and master does not: the record is there now, without the size (`undefined` where Java
 has `undefined1` or `undefined2`). Writing the size and the data from the facts' side was
 tried and changed no record (the facts of both builds are byte-identical), so it is not in.
+The rule holds in `analysis/constprop.rs` too (2026-12-22): measured again there, see
+[`docs/ports/constprop.md`](../docs/ports/constprop.md), "The facts".
 
 Dropped, with the reason:
 

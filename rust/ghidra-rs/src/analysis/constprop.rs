@@ -43,6 +43,8 @@ pub struct ConstRef {
     pub kind: RefKind,
     /// `to` is an import slot, and the target the external function bound to it
     pub external: bool,
+    /// the bytes of a LOAD through an address, 0 for any other reference
+    pub load: u32,
 }
 
 /// The address space of a value (VarnodeContext's `OffsetAddressFactory`).
@@ -234,7 +236,7 @@ impl Evaluator for X86 {
         let Some(v) = walk.value(reg, false, false).and_then(Val::constant_value) else { return };
         let to = walk.truncate(v);
         if !(0..=4096).contains(&(v as i64)) && walk.mapped(to) && !walk.refs.iter().any(|r| r.from == at) {
-            walk.refs.push(ConstRef { from: at, to, kind: RefKind::Data, external: false });
+            walk.refs.push(ConstRef { from: at, to, kind: RefKind::Data, external: false, load: 0 });
         }
     }
 
@@ -1130,7 +1132,8 @@ impl<'a> Walk<'a> {
                 return;
             }
         }
-        let r = ConstRef { from: at, to: t, kind, external };
+        let load = if opc == 2 && kind == RefKind::Read { to.size } else { 0 };
+        let r = ConstRef { from: at, to: t, kind, external, load };
         if !self.refs.iter().rev().take_while(|r| r.from == at).any(|x| *x == r) {
             self.refs.push(r);
         }
@@ -1156,7 +1159,7 @@ impl<'a> Walk<'a> {
 
 impl Analysis {
     /// ConstantPropagationAnalyzer.added over the whole program: a walk from every function over
-    /// its body, then over the code outside every function, from the targets of calls and the
+    /// its body, then over the code none of these walks reached, from the targets of calls and the
     /// first instruction of each range (findLocationsRemoveFunctionBodies), then from whatever
     /// instruction is left (analyzeSet). The references the walks make are added to the ones the
     /// operands of each instruction make by themselves, in place of the local fold's.
@@ -1182,6 +1185,7 @@ impl Analysis {
             }
         }
         let funcs: Vec<u64> = self.bodies.keys().copied().collect();
+        let mut reached: FxSet<u64> = FxSet::default();
         for chunk in funcs.chunks(1 << 14) {
             let (this, held) = (&*self, &held);
             let found = parallel(threads, chunk, |part| {
@@ -1189,16 +1193,19 @@ impl Analysis {
                     let body = &this.bodies[&f];
                     // "don't override flow set if only one address"
                     let whole = this.body_size(f) > 1;
-                    Walk::new(this, img, sl, conv, held).run(f, |a| !whole || body.binary_search(&a).is_ok()).0
+                    Walk::new(this, img, sl, conv, held).run(f, |a| !whole || body.binary_search(&a).is_ok())
                 };
                 part.iter().map(walk).collect()
             });
-            for r in found.into_iter().flatten() {
-                self.add_const_ref(img, r);
+            for (refs, visited) in found {
+                refs.into_iter().for_each(|r| self.add_const_ref(img, r));
+                reached.extend(visited);
             }
         }
-        // the code outside every function
-        let mut left: BTreeSet<u64> = starts.into_iter().filter(|&a| !held.contains(&a)).collect();
+        // The code no walk reached: outside every function, or in a body past a flow the walk does
+        // not follow (a jump into a thunk that comes back by a computed jump). Java walks only the
+        // first, but the function has the smaller body there, so the rest is outside it.
+        let mut left: BTreeSet<u64> = starts.into_iter().filter(|a| !reached.contains(a)).collect();
         let called: BTreeSet<u64> =
             self.insns.values().filter(|i| i.flow == Flow::Call).filter_map(|i| i.target).collect();
         let mut end = None;
@@ -1215,13 +1222,18 @@ impl Analysis {
             if left.contains(&a) {
                 let (refs, visited) = Walk::new(self, img, sl, conv, &held).run(a, |_| true);
                 refs.into_iter().for_each(|r| self.add_const_ref(img, r));
-                left.retain(|x| !visited.contains(x));
+                visited.iter().for_each(|x| {
+                    left.remove(x);
+                });
             }
         }
         while let Some(&a) = left.first() {
             let (refs, visited) = Walk::new(self, img, sl, conv, &held).run(a, |x| left.contains(&x));
             refs.into_iter().for_each(|r| self.add_const_ref(img, r));
-            left.retain(|x| *x != a && !visited.contains(x));
+            left.remove(&a);
+            visited.iter().for_each(|x| {
+                left.remove(x);
+            });
         }
     }
 
@@ -1239,6 +1251,13 @@ impl Analysis {
             }
         };
         match r.kind {
+            // as `decode_ops`: a LOAD of another size than a pointer is no data reference of the
+            // listing, only a memory access. The facts' Reference analyzer reads `refs`, and Java's
+            // does not see these (rust/README.md, "Not kept from change 1")
+            RefKind::Read if r.load != 0 && r.load != self.width => {
+                add(&mut i.rw);
+                i.load = i.load.max(r.load.min(255) as u8);
+            }
             RefKind::Read | RefKind::Write => {
                 add(&mut i.refs);
                 add(&mut i.rw);
@@ -1318,8 +1337,48 @@ mod tests {
         let held = an.bodies[&0x401000].iter().copied().collect();
         let conv = an.conventions.as_deref().unwrap();
         let (refs, visited) = Walk::new(&an, &img, &sl, conv, &held).run(0x401000, |a| held.contains(&a));
-        let made = |from, kind| ConstRef { from, to: 0x402000, kind, external: false };
-        assert_eq!(refs, [made(0x40100a, RefKind::Read), made(0x40100c, RefKind::Data), made(0x401005, RefKind::Data)]);
+        let made = |from, kind, load| ConstRef { from, to: 0x402000, kind, external: false, load };
+        assert_eq!(
+            refs,
+            [made(0x40100a, RefKind::Read, 4), made(0x40100c, RefKind::Data, 0), made(0x401005, RefKind::Data, 0)]
+        );
         assert_eq!(visited, held);
+    }
+
+    /// An instruction a body holds and the walk from its entry does not reach has the references of
+    /// a walk of its own: the READ, and the target of the computed call.
+    #[test]
+    fn references_in_a_body_past_the_walk() {
+        let text = vec![
+            0xc3, // 401000 RET
+            0xb8, 0x00, 0x20, 0x00, 0x00, // 401001 MOV EAX,0x2000
+            0x05, 0x00, 0x00, 0x40, 0x00, // 401006 ADD EAX,0x400000
+            0x8b, 0x08, // 40100b MOV ECX,dword ptr [EAX]
+            0xff, 0xd1, // 40100d CALL ECX
+            0xc3, // 40100f RET
+        ];
+        let section = |name: &str, exec, addr, data| Section {
+            name: name.into(),
+            exec,
+            readonly: true,
+            zero_tail: 0,
+            addr,
+            data,
+        };
+        let img = Image {
+            sections: vec![
+                section(".text", true, 0x401000, text),
+                section(".rdata", false, 0x402000, vec![0x00, 0x10, 0x40, 0]),
+            ],
+            ..Image::default()
+        };
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let mut an = Analysis::run(&img, &sl, &[0x401000, 0x401001], true).unwrap();
+        let rest = an.bodies.remove(&0x401001).unwrap();
+        an.funcs.remove(&0x401001);
+        an.bodies.get_mut(&0x401000).unwrap().extend(rest);
+        an.propagate(&img, &sl);
+        assert_eq!(an.insns[&0x40100b].refs, [0x402000]);
+        assert_eq!(an.insns[&0x40100d].computed, Some(0x401000));
     }
 }
