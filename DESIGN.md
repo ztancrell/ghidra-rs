@@ -365,6 +365,10 @@ Ghidra 1:1", the idea until 2026-12-05.
   "Breadth is picked by real work" (2026-11-13) and "(b) more processors and file formats, when
   a second game asks for them" (2026-11-14). Superseded (same day): the bar as first written
   here, decoding and analysis without the decompiler.
+- 2026-12-22: `Image::in_reach` stays as it is for now: a flow or a pointer past 32 bits that
+  leaves the image is refused, where Java keeps a reference outside memory. It is measured
+  against Java's rule once a loader can produce an image above 4 GiB (the ELF follow-up in
+  `docs/plans/breadth.md`, section 4.2). User's decision.
 
 ## Milestones
 

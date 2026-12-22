@@ -541,7 +541,8 @@ Ground rules proposed for every wave:
 - **Shared lines.** Items 3 and 4 each add format sniffing to `main.rs`; items 6 to 8 each
   register a handler with the ELF loader. A line or two each, for the merger to join.
 - **Items 2 and 5 were open decisions 1 and 2; both are decided (2026-12-14).** Item 5 is done
-  by `../ports/ppc.md`; item 2 is in progress on branch `w1-split`. Superseded: "If the user
+  by `../ports/ppc.md`; item 2 is done (below). Superseded: "item 2 is in progress on
+  branch `w1-split`"; "If the user
   drops either, wave 2's items 7 and 8 move up in its place (Sparc and PA-RISC; Loongarch,
   SuperH4 and 68000)."
 - **Item 4 is the one item that will not finish in a run.** Its rest is in later waves: the
@@ -579,6 +580,9 @@ Queued first (2026-12-14, the user's decision), before item 1:
 1. Shared ELF loader: block permissions from `PT_LOAD` segments, `PT_GNU_RELRO` read-only, the
    `segment_N` header block, `_DYNAMIC`/`__DT_*` labels (Java's `ElfProgramBuilder`); re-measure
    every ELF processor after.
+   Then, as its own commit (2026-12-22, the user's decision): load an ELF file with addresses past
+   32 bits (`Image::from_elf`, `RelocCx`, `Reloc` and the handlers of `lang/`; section 4.1, "Left
+   as it was"). It can move measured numbers, so it is measured apart from the change before it.
 2. Mach-O chained fixups (`LC_DYLD_CHAINED_FIXUPS`), measured on an lld-linked executable.
 
 | # | Item | Needs | Owns | Check and input | Java lines |
