@@ -673,14 +673,20 @@ impl Analysis {
             if !matches!(task, Task::Purge) {
                 let known = std::mem::replace(&mut an.noreturn, std::mem::take(&mut body_noreturn));
                 let mut defined = BTreeSet::new();
-                // EntryPointAnalyzer makes the functions at its entries itself. Every other
+                // EntryPointAnalyzer makes the functions at its entries itself, in address order (an
+                // AddressSet), and RttiAnalyzer those of the vftables (createFunctionIfNeeded). Every other
                 // function of the task is made after the no-return analyzer has had the task's
                 // instructions: FindNoReturnFunctionsAnalyzer runs at DISASSEMBLY + 2, ahead of
                 // Subroutine References and of a search's CreateFunctionCmd (CODE_ANALYSIS). So
                 // a call it looks at is in no function yet, and any read or write of the code
                 // behind it is evidence (hasInconsistentRefsTo, "Data Reference after call")
-                if matches!(task, Task::EntryPoints) {
-                    for &f in &seeds {
+                {
+                    let own: Vec<u64> = match task {
+                        Task::EntryPoints => seeds.iter().copied().collect::<BTreeSet<u64>>().into_iter().collect(),
+                        Task::Rtti => rtti.clone(),
+                        _ => Vec::new(),
+                    };
+                    for f in own {
                         if an.create_function(f, allowed.as_ref(), &mut Vec::new(), &mut defined)
                             && !pattern_sets.is_empty()
                         {
@@ -691,7 +697,9 @@ impl Analysis {
                 // CreateThunkAnalyzer ("Create Thunks", BLOCK_ANALYSIS + 2; FunctionAnalyzer with
                 // createOnlyThunks): the target of a call that getThunkedAddr takes for a thunk
                 // is made a function ahead of the no-return analyzer, and with it the function
-                // it is a thunk of. A call of its own fallthrough is left out (fallthroughCall).
+                // it is a thunk of. An entry instruction without p-code is stepped over, as in
+                // `thunked_addr` (the ENDBR64 of `.plt.sec`). A call of its own fallthrough is left
+                // out (fallthroughCall).
                 // lean: the targets of every call, where Java reads the calls of the
                 // instructions added; a jump through a slot is a thunk here only at an import.
                 // Upgrade: the task's instructions, and the references of a slot
@@ -706,7 +714,11 @@ impl Analysis {
                         let import = |i: &super::Ins| {
                             i.flow == Flow::JumpInd && i.slot.is_some_and(|s| img.imports.contains_key(&s))
                         };
-                        an.thunked_addr(f).is_some() || an.insns.get(&f).is_some_and(import)
+                        let first = an.insns.get(&f).and_then(|i| match i.nop {
+                            true => an.insns.get(&(f + i.len as u64)),
+                            false => Some(i),
+                        });
+                        an.thunked_addr(f).is_some() || first.is_some_and(import)
                     };
                     let early: Vec<u64> = an
                         .funcs

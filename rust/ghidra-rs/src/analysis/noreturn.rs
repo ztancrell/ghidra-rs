@@ -90,8 +90,10 @@ impl Analysis {
             // hasInconsistentRefsTo asks for a read or a write, not a DATA reference: the
             // operands' own addresses (DEFAULT references), and once Constant Propagation has
             // had the instruction, the ones it found. Before that a folded address is no
-            // reference in Java
-            let known = |k: &usize| i.own_refs || i.direct >> k.min(&7) & 1 == 1 && *k < 8;
+            // reference in Java. Where Constant Propagation is not ported no walk sets `own_refs`:
+            // the fold stands in for it
+            let all = i.own_refs || self.conventions.is_none();
+            let known = |k: &usize| all || i.direct >> k.min(&7) & 1 == 1 && *k < 8;
             data_to.extend(i.rw.iter().enumerate().filter(|(k, _)| known(k)).map(|(_, &t)| (t, a)));
         }
         let (calls_to, data_to) = (RefsTo::new(calls_to), RefsTo::new(data_to));
@@ -417,6 +419,8 @@ mod tests {
     /// Constant Propagation has had the instruction.
     #[test]
     fn a_read_behind_a_call_is_evidence_outside_a_function() {
+        use crate::analysis::{Analysis, Image, Section};
+        use crate::sleigh::Sleigh;
         // three calls of 0x40; 0x80, 0x81 and 0x82 refer to the instruction behind each
         let code = [
             (0x10, Flow::Call, Some(0x40)),
@@ -431,8 +435,14 @@ mod tests {
             (0x82, Flow::Return, None),
         ];
         // kind: 0 a DATA reference, 1 a folded read, 2 a read of the operand's own address
-        let run = |funcs: &[u64], kind: u8| {
+        let text =
+            Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x1000, data: vec![0xc3] };
+        let img = Image { sections: vec![text], ..Image::default() };
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let conventions = Analysis::run(&img, &sl, &[0x1000], false).unwrap().conventions;
+        let run_as = |ported: bool, funcs: &[u64], kind: u8| {
             let (mut an, mut changed) = bare(&code, funcs);
+            an.conventions = conventions.clone().filter(|_| ported);
             for (from, to) in [(0x80, 0x11), (0x81, 0x21), (0x82, 0x31)] {
                 let i = an.insns.get_mut(&from).unwrap();
                 i.refs.push(to);
@@ -444,11 +454,14 @@ mod tests {
             an.find_noreturn(&mut changed, &mut HashSet::new(), &|_| false);
             an.noreturn.contains(&0x40)
         };
+        let run = |funcs: &[u64], kind: u8| run_as(true, funcs, kind);
         assert!(run(&[0x40], 2));
         assert!(!run(&[0x40], 1));
         assert!(!run(&[0x40], 0));
         // the calls are in functions, the reads in another one
         assert!(!run(&[0x40, 0x10, 0x20, 0x30, 0x80], 2));
+        // a language whose Constant Propagation is not ported: no walk will confirm the fold
+        assert!(run_as(false, &[0x40], 1) && !run_as(false, &[0x40], 0));
     }
 
     /// A marked function that became a thunk of an unmarked one: the calls seen before keep their

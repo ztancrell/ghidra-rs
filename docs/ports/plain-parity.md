@@ -177,11 +177,14 @@ others.
   (`setProtectedLocations(codeLocations)`), which Repair Flow Damage does not clear.
 
 **The port** (`rust/ghidra-rs/src/analysis/driver.rs`, the block after a task): the functions at
-the entries (Disassemble Entry Points makes them itself), then Create Thunks, then
+the entries (Disassemble Entry Points makes them itself, in address order) or of the vftables
+(the RTTI analyzer, `EHDataTypeUtilities.createFunctionIfNeeded`), then Create Thunks (an entry
+instruction without p-code is stepped over, as the ENDBR64 of `.plt.sec`), then
 `find_noreturn` and the repair, then the task's other functions. Before, every function of the
 task was made first. `find_noreturn` reads `Ins::rw` in place of `Ins::refs`, and of those only
 the operands' own (`Ins::direct`, set at decode time) until Constant Propagation has had the
-instruction. `noreturn_reason` returns Java's explanation, and
+instruction; on a language whose Constant Propagation is not ported (`Analysis::conventions` is
+None) every folded one counts, as no walk will confirm it. `noreturn_reason` returns Java's explanation, and
 `GHIDRA_RS_NORETURN_DEBUG=<hex target>` prints the evidence against one function.
 `listed_noreturn` reads `PEFunctionsThatDoNotReturn`, as the ELF path reads its file; the
 hand-written list of nine names is gone. `Analysis::protected` holds the start search's function
