@@ -60,7 +60,15 @@ fn run() -> Result<(), String> {
         let _ = writeln!(text, "F {:x} {} {}", f.addr, f.thunk.as_deref().unwrap_or("-"), f.name);
     }
     for r in &m.fixups {
-        let _ = writeln!(text, "R {:x} {} {} {} {}", r.addr, r.status, r.kind, r.len, r.symbol);
+        let _ = writeln!(
+            text,
+            "R {:x} {} {} {} {}",
+            r.addr,
+            r.status,
+            r.kind,
+            r.len,
+            r.symbol.as_deref().unwrap_or("null")
+        );
     }
     m.notes.iter().for_each(|n| eprintln!("note: {n}"));
     std::fs::write(out, text).map_err(|e| format!("{out}: {e}"))?;

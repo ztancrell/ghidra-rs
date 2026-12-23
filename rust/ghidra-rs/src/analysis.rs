@@ -252,7 +252,7 @@ impl Analysis {
     }
 
     fn is_code(&self, img: &Image, a: u64) -> bool {
-        a >= self.code_lo && a < self.code_hi && img.block_of(a).is_some_and(|s| s.exec)
+        a >= self.code_lo && a < self.code_hi && img.block_of(a).is_some_and(|s| s.exec) && !img.in_header(a)
     }
 }
 
