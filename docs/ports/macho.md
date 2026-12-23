@@ -97,7 +97,9 @@ In `Image::from_macho`:
 - An image moved down has the pointers its chained fixups wrote moved with it where they lead into
   the file: rebases, and binds to a symbol the file defines (a weak definition), with their addends.
   The top byte a rebase carries (`high8`) is set aside for that and written back unchanged; before
-  (2026-12-22) such a pointer was not moved. The closing note counts the pointers that were not moved.
+  (2026-12-22) such a pointer was not moved. In a chain of `__thread_starts` the top byte of a
+  negative address, as a kernel's, is a part of the address and is not set aside (2026-12-23).
+  The closing note counts the pointers that were not moved.
   The number of an external location stays. Java has no such move at import, and its `setImageBase`
   changes no byte. Superseded (2026-12-22): "the pointers of its chained rebases" only.
 - A bound entry of `__got` that does not lead into the file is an import (`Image::imports`).

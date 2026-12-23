@@ -432,8 +432,9 @@ impl Walk<'_, '_, '_> {
                 1 => (self.base.wrapping_add(v & 0xffff_ffff), 0),
                 _ => {
                     let sign = if v & 0x400_0000_0000 != 0 { 0x00ff_fc00_0000_0000 } else { 0 };
-                    let high8 = v << 13 & 0xff00_0000_0000_0000;
-                    (high8 | v & 0x7ff_ffff_ffff | sign, high8)
+                    let top = v << 13 & 0xff00_0000_0000_0000;
+                    // the top byte of a negative address is part of it, not a tag
+                    (top | v & 0x7ff_ffff_ffff | sign, if sign == 0 { top } else { 0 })
                 }
             };
             out.push(Pending { offset, value: Some(value), size: 8, external: false, high8, import: None });

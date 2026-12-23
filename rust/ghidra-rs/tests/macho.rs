@@ -484,3 +484,28 @@ fn rebases_with_a_top_byte() {
         assert!(note.contains("2 pointers of its chained fixups are moved with it, 1 still hold"), "{note}");
     }
 }
+
+// The same for the chains of `__TEXT,__thread_starts`, in an arm64e file without
+// `LC_DYLD_CHAINED_FIXUPS`: a tag on a low address is kept, and the top byte of a kernel's address,
+// which is negative, is a part of the address.
+#[test]
+fn thread_starts_with_a_top_byte() {
+    for (base, tag, moved) in [(BASE, 0x12 << 56, 0x1200_0000_1000_1018), (0xffff_fff0_0700_4000, 0, 0x1000_1018)] {
+        let pointer: u64 = tag | (base + 0x1018);
+        // bits 0 to 42 of the pointer, then its top byte
+        let link = pointer >> 56 << 43 | pointer & 0x7ff_ffff_ffff;
+        let starts = section("__thread_starts", "__TEXT", base + 0x800, 12, 0x800, 0);
+        let mut file = linked((base, CPU_TYPE_ARM64), [&[starts], &[]], &[(0, link)], &fixups(2, &[0]), &[]);
+        file[8] = 2; // arm64e
+        let end = 32 + u32::from_le_bytes(file[20..24].try_into().unwrap()) as usize;
+        // LC_DYLD_CHAINED_FIXUPS, of 16 bytes, is before LC_SYMTAB, of 24
+        assert_eq!(file[end - 40..end - 36], LC_DYLD_CHAINED_FIXUPS.to_le_bytes());
+        file[end - 40..end - 36].copy_from_slice(&LC_UUID.to_le_bytes());
+        file[0x800..0x80c].copy_from_slice(&words(&[0, DATA as u32, u32::MAX]));
+        let img = Image::from_macho(&file).unwrap();
+        let value = u64::from_le_bytes(img.section("__DATA").unwrap().data[..8].try_into().unwrap());
+        assert_eq!(value, moved, "{base:#x}: {value:#x}, not {moved:#x}");
+        let note = img.macho_notes.last().unwrap();
+        assert!(note.contains("the pointers of its chained fixups are moved with it"), "{note}");
+    }
+}
