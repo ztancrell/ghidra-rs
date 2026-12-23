@@ -426,7 +426,7 @@ fn a_symbol_named_mach_header() {
 // neither goes past the first section.
 #[test]
 fn a_last_command_with_a_wrong_size() {
-    let text = section("__text", "__TEXT", BASE + 0x700, 0x200, 0x700, 0x8000_0400);
+    let text = |at: u64| section("__text", "__TEXT", BASE + at, 0x200, 0x700, 0x8000_0400);
     let early = [("_early", Some(0x800))];
     let check = |sections: &[Vec<u8>], size: u32, total: Option<u32>, header: &dyn Fn(u64) -> u64| {
         let mut file = linked((BASE, CPU_TYPE_X86_64), [sections, &[]], &[(0, BASE)], &fixups(2, &[0]), &early);
@@ -453,8 +453,10 @@ fn a_last_command_with_a_wrong_size() {
     check(&[], 0x7fff_fff0, Some(u32::MAX), &|end| end - 24);
     // inside the file
     check(&[], 0xc00, None, &|end| end);
-    // both wrong: the first section is the limit
-    check(&[text], 0xc00, Some(0x1000), &|_| 0x700);
+    // both wrong: the first section is the limit, by its offset in the file, also where its address
+    // is further on and the block of the header does not end there
+    check(&[text(0x700)], 0xc00, Some(0x1000), &|_| 0x700);
+    check(&[text(0x900)], 0xc00, Some(0x1000), &|_| 0x700);
 }
 
 // The top byte a rebase carries (`high8`) is no part of its address: the pointer moves with the
