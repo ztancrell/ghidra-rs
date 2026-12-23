@@ -64,6 +64,95 @@ pub struct Ins {
     pub load: u8,              // bytes of a LOAD, not a pointer's size, through a folded address: READ in `rw` only
     pub own_refs: bool, // constprop.rs: `refs`, `rw`, `code_imms` and `computed` are its operands' and the walks', not the local fold's
     pub walked: bool,   // Constant Propagation has had it (a walk, or its turn in the analyzer's set)
+    pub regs: RegUse,   // what a thunk may hold of it (CreateThunkFunctionCmd.getThunkedAddr); x86 only
+}
+
+/// The registers an instruction's p-code reads and writes, as CreateThunkFunctionCmd's
+/// getThunkedAddr asks them of each instruction it walks (addRegisterUsage,
+/// CreateThunkFunctionCmd.java:865-913): up to three events in p-code order, packed in 21
+/// bits each (kind, offset, size). A register of one byte is left out: a flag
+/// (`allow8bitNonUse`).
+// lean: an instruction with more than three events, or with a register past 31 bytes or past
+// 16383 in the register space, is `BAD` as one with a STORE or a COPY into memory is: no
+// thunk holds it. Upgrade: a list of events
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct RegUse(u64);
+
+impl RegUse {
+    /// No thunk holds the instruction; also where its p-code is not known.
+    pub const BAD: RegUse = RegUse(1 << 63);
+    const READ: u64 = 1; // read by an op with a smaller output: the value does not count as used
+    const USE: u64 = 2;
+    const WRITE: u64 = 3;
+
+    /// `ops`: the instruction's p-code as decoded (`Instruction.getPcode(false)`); `reg`,
+    /// `ram`: the register space and the default one.
+    pub fn of(ops: &[crate::sleigh::PcodeOp], reg: u32, ram: u32) -> RegUse {
+        let mut events: Vec<(u64, u64)> = Vec::new(); // the register (offset and size), the kind
+        let wide = |v: &crate::sleigh::Varnode| v.space == reg && v.size > 1;
+        let key =
+            |v: &crate::sleigh::Varnode| (v.size <= 31 && v.offset < 1 << 14).then_some(v.offset << 5 | v.size as u64);
+        for op in ops {
+            match (op.opc, op.out) {
+                (3, _) => return Self::BAD,                                 // a STORE
+                (1, Some(out)) if out.space == ram => return Self::BAD,     // a COPY into memory
+                (1, Some(out)) if op.ins.first() == Some(&out) => continue, // a COPY onto itself
+                _ => {}
+            }
+            for v in op.ins.iter().filter(|v| wide(v)) {
+                let Some(k) = key(v) else { return Self::BAD };
+                let kind = if op.out.is_none_or(|o| o.size >= v.size) { Self::USE } else { Self::READ };
+                // a read after a read of the same register is that read: the set only grows
+                match events.iter_mut().rev().find(|e| e.0 == k) {
+                    Some(e) if e.1 != Self::WRITE => e.1 = e.1.max(kind),
+                    _ => events.push((k, kind)),
+                }
+            }
+            if let Some(out) = op.out.filter(wide) {
+                let Some(k) = key(&out) else { return Self::BAD };
+                if events.iter().rev().find(|e| e.0 == k).is_none_or(|e| e.1 != Self::WRITE) {
+                    events.push((k, Self::WRITE));
+                }
+            }
+        }
+        if events.len() > 3 {
+            return Self::BAD;
+        }
+        RegUse(events.iter().enumerate().fold(0, |x, (n, e)| x | (e.1 << 19 | e.0) << (21 * n)))
+    }
+
+    /// addRegisterUsage with the registers `set` and `used` so far (offset, size). False where
+    /// the instruction reads a register that nothing set, or is `BAD`.
+    pub fn apply(self, set: &mut Vec<(u64, u64)>, used: &mut Vec<(u64, u64)>) -> bool {
+        if self == Self::BAD {
+            return false;
+        }
+        for n in 0..3 {
+            let e = self.0 >> (21 * n) & 0x1f_ffff;
+            let (kind, v) = (e >> 19, (e >> 5 & 0x3fff, e & 31));
+            match kind {
+                0 => break,
+                Self::WRITE => {
+                    // "we set it, now it needs a new use"
+                    if !set.contains(&v) {
+                        set.push(v);
+                    }
+                    used.retain(|u| *u != v);
+                }
+                _ => {
+                    // containsRegister: the register, or its parent, is set.
+                    // lean: any set register that holds it, where Java asks the parent alone
+                    if !set.iter().any(|s| s.0 <= v.0 && v.0 + v.1 <= s.0 + s.1) {
+                        return false;
+                    }
+                    if kind == Self::USE && !used.contains(&v) {
+                        used.push(v);
+                    }
+                }
+            }
+        }
+        true
+    }
 }
 
 /// The references `Analysis::disassemble` goes by: every destination, and the destinations in
@@ -293,6 +382,7 @@ mod tests {
                 load: 0,
                 own_refs: false,
                 walked: false,
+                regs: super::RegUse::BAD,
             };
             (a, i)
         };

@@ -91,3 +91,50 @@ set by hand: the tools need GNU `awk` (`facts-diff.sh` calls `asort`), and there
 analysis names no library function (0 from 0 databases; the desktop names 1,562 from 5) and the
 fair row reads 360 / 408. With them the facts file of `87652961f2` is the desktop's byte for byte
 (md5 `eab68e6e…`) and the rows are equal. Speed figures are the desktop's only.
+
+## Cause 1: thunks of more than one instruction (fixed)
+
+**Cause.** SecuROM moved the first instruction of some functions away: `0x54ecc0: JMP 0x416076`,
+`0x416076: CMP byte ptr [0x1213844],0; JMP 0x54ecc7`, and the function goes on at 0x54ecc7. Java
+makes 0x416076 a thunk of `FUN_0054ecc7`, so 0x54ecc0 is `thunk_FUN_0054ecc7` and a caller prints
+that name. ghidra-rs took only a jump at the entry for a thunk: 0x416076 was the plain
+`FUN_00416076` and its thunks were `thunk_FUN_00416076`. On the whole program 63 of Java's thunks
+were plain functions here, and 26 thunks had another name.
+
+**Java's rule.** `CreateFunctionCmd.resolveThunk` asks `CreateThunkFunctionCmd.getThunkedAddr`
+(`Ghidra/Features/Base/src/main/java/ghidra/app/cmd/function/CreateThunkFunctionCmd.java:548-649`).
+A direct jump at the entry is a thunk (`getSimpleFlow`). Otherwise it walks up to eight
+instructions while they fall through and reads their p-code (`addRegisterUsage`, java:865-913): a
+STORE or a COPY into memory ends it, and so does a read of a register wider than one byte that
+none of them set. A jump of at most 8 bytes is walked through (`isLocalBranch`). At the direct jump
+that ends the walk, every register set must have been used (`getFlowingAddrFromFinalState`). A
+compare only writes flags of one byte, so `CMP [mem],0; JMP f` is a thunk of `f`; `MOV ECX,1; JMP f`
+is not.
+
+**The port.** `Ins::regs` (`RegUse`, `rust/ghidra-rs/src/analysis.rs`) packs what the walk needs
+of an instruction's p-code, made at decode time (`disasm.rs`). `Analysis::thunked_addr`
+(`analysis/functions.rs`) is the walk; `resolve_thunk` and `fixup_body` ask it. The facts name such
+a thunk by `thunk_of` (`factsout.rs`, `name_functions`), and the jump that ends it keeps its
+CALL_RETURN override, as in Java; the jump that is a thunk's whole body has none, as before.
+Limits (`lean:` in the code): x86 only, where no register wider than a flag has a value at a
+function's entry; a walk that ends at a jump through a pointer or a register is no thunk here;
+an instruction with more than three register events counts as one that cannot be in a thunk.
+
+**Test.** `a_thunk_may_compare_before_its_jump` (`analysis/functions.rs`).
+
+**Rows** (MacBook, `rust/target/plain/{base2,thunk2}` there; copies of the lists in the
+worktree's `rust/target/plain/thunk`).
+
+| | before `a25103c01b` | after |
+|---|---|---|
+| fair row, M500 | 362 / 408 (5, 41) | 373 / 408 (5, 30) |
+| fair row, M8 | 6 / 7 (0, 1) | 6 / 7 (0, 1) |
+| `func` equal / different | 28,710 / 1,736 | 28,786 / 1,661 |
+| `label` equal / different | 205,388 / 917 | 205,440 / 865 |
+| `override` equal / missing | 4,359 / 1,093 | 4,360 / 1,092 |
+| `undef` equal / different | 55,204 / 577 | 55,203 / 578 |
+| functions both / Java only / ghidra-rs only | 30,446 / 185 / 179 | 30,447 / 184 / 179 |
+
+Gained: 0x4296b0, 0x433830, 0x437dd0, 0x4c0070, 0x54ecc0, 0x5e1190, 0x72f360, 0x72fcc0, 0x730a80,
+0x731795, 0x755e20. Lost: none. One `undef` record went from equal to different; not traced.
+Thunks after the fix, functions in both: 2,203 agree, 40 are Java's only, 27 ghidra-rs's only.

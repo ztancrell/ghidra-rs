@@ -854,6 +854,8 @@ impl Analysis {
             });
             let one_jump = target.is_some_and(|t| t != f && an.funcs.contains(&t));
             match (an.thunk_of.contains_key(&f), one_jump) {
+                // a thunk of more than one instruction is the facts' too (`thunked_addr`)
+                (true, false) if an.thunked_addr(f) == an.thunk_of.get(&f).copied() => (m, o),
                 (true, false) => (m + 1, o),
                 (false, true) => (m, o + 1),
                 _ => (m, o),

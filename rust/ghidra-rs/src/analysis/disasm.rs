@@ -150,6 +150,12 @@ impl Analysis {
             return None;
         }
         let ops = sl.pcode(p).ok()?;
+        // lean: x86 alone, where no register wider than a flag has a value at a function's entry
+        // (CreateThunkFunctionCmd.addSetRegisters). Upgrade: the program context's registers
+        let regs = match img.lang.id.starts_with("x86:") {
+            true => super::RegUse::of(&ops, self.reg_space, sl.code_space()),
+            false => super::RegUse::BAD,
+        };
         let single = ops.len() == 1; // `Instruction.getPcode`, before any call fixup
         let code = sl.code_space();
         // MIPS: a branch-likely's (and `bc1t`'s) `if (!cond) goto inst_next`
@@ -596,6 +602,7 @@ impl Analysis {
             load: loaded,
             own_refs: false,
             walked: false,
+            regs,
         })
     }
 

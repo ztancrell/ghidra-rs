@@ -1269,6 +1269,10 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u64, Applied>, prot
                 }
                 _ => {}
             }
+        } else if let Some(&t) = an.thunk_of.get(&f).filter(|t| **t != f && an.funcs.contains(t)) {
+            // a thunk of more than one instruction, as CreateFunctionCmd made it
+            // (Analysis::thunked_addr: a compare before the jump)
+            func.thunked = Some(t);
         }
         // the label of a labelled start pattern is the primary symbol, ahead of Function ID's
         // name (`analysis::start_label`); a symbol that has the label in its name keeps it
@@ -1312,10 +1316,13 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u64, Applied>, prot
 }
 
 /// Java's CALL_RETURN flow override at the instruction `i` of function `f`: a jump to another
-/// function is a call followed by a return (Ghidra's Shared Return Calls analyzer; a thunk's
-/// jump is not), and so is a call of a function that does not return (the no-return analyzers).
+/// function is a call followed by a return (Ghidra's Shared Return Calls analyzer; the jump
+/// that is a thunk's whole body is not, the jump that ends a longer thunk is:
+/// `Analysis::thunked_addr`), and so is a call of a function that does not return (the
+/// no-return analyzers).
 fn call_return(an: &Analysis, funcs: &BTreeMap<u64, Func>, f: Option<u64>, i: &Ins) -> bool {
-    if f.and_then(|f| funcs.get(&f)).is_some_and(|x| x.thunked.is_some() || x.import.is_some()) {
+    let one_jump = |f: u64| an.bodies.get(&f).is_some_and(|b| an.thunk_jump(f, b).is_some());
+    if f.is_some_and(|f| funcs.get(&f).is_some_and(|x| x.thunked.is_some() || x.import.is_some()) && one_jump(f)) {
         return false;
     }
     match i.flow {

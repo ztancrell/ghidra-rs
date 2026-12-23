@@ -79,8 +79,8 @@ impl Analysis {
         body
     }
 
-    /// CreateFunctionCmd.resolveThunk with CreateThunkFunctionCmd: a function whose first
-    /// instruction is a direct JMP (getSimpleFlow) is a thunk of the function at the target,
+    /// CreateFunctionCmd.resolveThunk with CreateThunkFunctionCmd: a function that
+    /// getThunkedAddr takes for a thunk (`thunked_addr`) is a thunk of the function at the target,
     /// made first where there is none (getReferencedFunction), but not where the target lies in
     /// another function's body, has no instruction, or is a thunk on the way. The thunk's body
     /// is `body` less the target's body; where `body` held the target, that must leave one
@@ -93,7 +93,7 @@ impl Analysis {
         referring: &mut Vec<u64>,
         changed: &mut BTreeSet<u64>,
     ) -> Option<Vec<u64>> {
-        let t = self.thunk_insn(f).filter(|i| i.flow == Flow::Jump)?.target.filter(|&t| t != f)?;
+        let t = self.thunked_addr(f).filter(|&t| t != f)?;
         if referring.contains(&f) {
             return None;
         }
@@ -219,10 +219,8 @@ impl Analysis {
         let new = self.walk(f, |a| self.bodies.contains_key(&a));
         let overlaps = new.iter().any(|a| self.body_owner.get(a).is_some_and(|&g| g != f));
         if !self.thunk_of.contains_key(&f) && !overlaps {
-            if let Some(t) = self
-                .thunk_insn(f)
-                .and_then(|i| i.target.filter(|_| i.flow == Flow::Jump))
-                .filter(|t| *t != f && self.bodies.contains_key(t) && self.thunked_end(*t) != f)
+            if let Some(t) =
+                self.thunked_addr(f).filter(|t| *t != f && self.bodies.contains_key(t) && self.thunked_end(*t) != f)
             {
                 self.thunk_of.insert(f, t);
                 if self.bodies.get(&f) != Some(&new) {
@@ -238,16 +236,43 @@ impl Analysis {
         self.set_body(f, new, changed);
     }
 
-    /// The instruction getThunkedAddr tests first: the entry's, or, where that has no p-code
-    /// (`ENDBR64`, `NOP`), the next instruction in address order (getInstructionAfter,
-    /// CreateThunkFunctionCmd.java:565-572).
-    fn thunk_insn(&self, f: u64) -> Option<&Ins> {
-        let i = self.insns.get(&f)?;
-        if i.nop {
-            self.insns.range(f + 1..).next().map(|(_, i)| i)
-        } else {
-            Some(i)
+    /// CreateThunkFunctionCmd.getThunkedAddr with its check for side effects
+    /// (CreateThunkFunctionCmd.java:548-649): the address the function at `f` would be a thunk
+    /// of. The first instruction is the entry's, or, where that has no p-code (`ENDBR64`,
+    /// `NOP`), the next in address order (getInstructionAfter, java:565-572). A direct jump
+    /// there is a thunk (getSimpleFlow). Else up to eight instructions are walked while they
+    /// fall through: none may store, or read a register that none of them set (`RegUse`); a
+    /// jump of at most 8 bytes is walked through (isLocalBranch); the walk ends at a direct
+    /// jump, and its target is the thunked address where every register set on the way was
+    /// used (getFlowingAddrFromFinalState). So `CMP [mem],0; JMP f` is a thunk of `f`, and
+    /// `MOV ECX,1; JMP f` is not.
+    // lean: a walk that ends at a jump through a pointer or a register is no thunk here
+    // (getFlowingAddress over the references of the instruction; `slot_jumps` has the body of
+    // one such jump), nor is one that ends at a call that does not return. Upgrade: the
+    // references of the last instruction
+    pub(super) fn thunked_addr(&self, f: u64) -> Option<u64> {
+        let mut a = match self.insns.get(&f)?.nop {
+            true => *self.insns.range(f + 1..).next()?.0,
+            false => f,
+        };
+        let first = &self.insns[&a];
+        if first.flow == Flow::Jump {
+            return first.target;
         }
+        let (mut set, mut used) = (Vec::new(), Vec::new());
+        for _ in 0..8 {
+            let i = self.insns.get(&a)?;
+            if !i.regs.apply(&mut set, &mut used) {
+                return None;
+            }
+            match (i.flow, i.target) {
+                (Flow::Fall, _) => a += i.len as u64,
+                (Flow::Jump, Some(t)) if t.abs_diff(a) <= 8 => a = t,
+                (Flow::Jump, Some(t)) => return set.iter().all(|v| used.contains(v)).then_some(t),
+                _ => return None,
+            }
+        }
+        None
     }
 
     /// The jump of a body that is one jump, or one jump after an entry instruction without
@@ -394,5 +419,69 @@ mod tests {
         assert_eq!(an.bodies[&0x11], [0x11]);
         assert_eq!(an.thunk_of.get(&0x10), Some(&0x12));
         assert_eq!(an.thunk_of.get(&0x12), Some(&0x11));
+    }
+
+    #[test]
+    fn a_thunk_may_compare_before_its_jump() {
+        use crate::analysis::RegUse;
+        use crate::sleigh::{PcodeOp, Varnode};
+        let (reg, ram, uniq, cons) = (1, 2, 3, 0);
+        let v = |space, offset, size| Varnode { space, offset, size };
+        let op = |opc, out, ins: &[Varnode]| PcodeOp { opc, out, ins: ins.to_vec() };
+        // CMP byte ptr [0x1000],0: a read of memory and flags of one byte
+        let cmp = [op(22, Some(v(reg, 0x200, 1)), &[v(ram, 0x1000, 1), v(cons, 0, 1)])];
+        // MOV ECX,1: a register set
+        let mov = [op(1, Some(v(reg, 4, 4)), &[v(cons, 1, 4)])];
+        // JMP ECX: the register used
+        let jmp_reg = [op(6, None, &[v(reg, 4, 4)])];
+        // MOV EAX,[ESP + 4]: ESP read, which nothing set
+        let load = [
+            op(19, Some(v(uniq, 0x100, 4)), &[v(reg, 0x10, 4), v(cons, 4, 4)]),
+            op(2, Some(v(reg, 0, 4)), &[v(cons, ram as u64, 4), v(uniq, 0x100, 4)]),
+        ];
+        // MOV [0x1000],EAX: a COPY into memory; PUSH: a STORE; MOV EDI,EDI: a COPY onto itself
+        let to_mem = [op(1, Some(v(ram, 0x1000, 4)), &[v(reg, 0, 4)])];
+        let store = [op(3, None, &[v(cons, ram as u64, 4), v(reg, 0x10, 4), v(reg, 0, 4)])];
+        let same = [op(1, Some(v(reg, 0x1c, 4)), &[v(reg, 0x1c, 4)])];
+        let of = |ops: &[PcodeOp]| RegUse::of(ops, reg, ram);
+        assert_eq!(of(&cmp), RegUse::default());
+        assert_eq!(of(&same), RegUse::default());
+        assert_eq!(of(&to_mem), RegUse::BAD);
+        assert_eq!(of(&store), RegUse::BAD);
+        let (mut set, mut used) = (Vec::new(), Vec::new());
+        assert!(!of(&load).apply(&mut set, &mut used));
+        assert!(of(&mov).apply(&mut set, &mut used) && set == [(4, 4)] && used.is_empty());
+        assert!(of(&jmp_reg).apply(&mut set, &mut used) && used == [(4, 4)]);
+
+        // 0x10 CMP; 0x11 JMP 0x40 is a thunk of 0x40. 0x20 MOV ECX,1; 0x21 JMP 0x40 leaves ECX
+        // set and is none; 0x30 reads ESP and is none; 0x50 walks a short jump
+        let (mut an, _) = bare(
+            &[
+                (0x10, Flow::Fall, None),
+                (0x11, Flow::Jump, Some(0x40)),
+                (0x20, Flow::Fall, None),
+                (0x21, Flow::Jump, Some(0x40)),
+                (0x30, Flow::Fall, None),
+                (0x31, Flow::Jump, Some(0x40)),
+                (0x40, Flow::Return, None),
+                (0x50, Flow::Fall, None),
+                (0x51, Flow::Jump, Some(0x54)),
+                (0x54, Flow::Jump, Some(0x40)),
+            ],
+            &[0x40],
+        );
+        let mut put = |a: u64, ops: &[PcodeOp]| an.insns.get_mut(&a).unwrap().regs = of(ops);
+        [0x10, 0x50].iter().for_each(|&a| put(a, &cmp));
+        [0x11, 0x21, 0x31, 0x51, 0x54].iter().for_each(|&a| put(a, &[]));
+        put(0x20, &mov);
+        put(0x30, &load);
+        assert_eq!([0x10, 0x20, 0x30, 0x50].map(|f| an.thunked_addr(f)), [Some(0x40), None, None, Some(0x40)]);
+        // CreateFunctionCmd makes the thunk, with the compare in its body
+        let mut changed = Default::default();
+        assert!(an.create_function(0x10, None, &mut Vec::new(), &mut changed));
+        assert_eq!((an.thunk_of.get(&0x10), &an.bodies[&0x10][..]), (Some(&0x40), &[0x10, 0x11][..]));
+        // an instruction whose p-code is not known ends the walk
+        an.insns.get_mut(&0x50).unwrap().regs = RegUse::BAD;
+        assert_eq!(an.thunked_addr(0x50), None);
     }
 }
