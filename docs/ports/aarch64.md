@@ -193,7 +193,7 @@ AARCH64:LE:64:v8A").
 - Decoding: the whole `.text` of the sample against `rust/tools/sleigh_ref.cc`, text and p-code,
   with the commands of "AArch64, step 1": 23,973 words, 0 differing lines of 102,391.
 - The x86 decompiler: `CORPORA=m8 tools/bars.sh` with this branch's binary and with a build of
-  master `6c1caf1317`, the same reference: 57 of 57 summary lines equal, and both binaries write
+  master `a677e2449d`, the same reference: 57 of 57 summary lines equal, and both binaries write
   the same prelude of `Mercenaries2.analysis.exe` (`cmp`). Summaries:
   `rust/target/bars/s4-master/summary.out` and `s4-mine/summary.out` of the branch's worktree.
 - `cargo test --release`: 256 passed, 0 failed (254 before; new:

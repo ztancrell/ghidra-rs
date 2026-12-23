@@ -192,7 +192,7 @@ fn is_cold(name: &str) -> bool {
 }
 
 /// A pointer of 4 or 8 bytes in the byte order given.
-fn ptr_value(b: &[u8], big_endian: bool) -> Option<u64> {
+pub(crate) fn ptr_value(b: &[u8], big_endian: bool) -> Option<u64> {
     match (b.len(), big_endian) {
         (4, false) => Some(u32::from_le_bytes(b.try_into().ok()?).into()),
         (4, true) => Some(u32::from_be_bytes(b.try_into().ok()?).into()),

@@ -297,7 +297,8 @@ file (as `PowerPC:BE:32:default`) was not run.
 - `R_PPC64_TOC`, `R_PPC64_GLOB_DAT` and an ELFv1 `JMP_SLOT` of a defined symbol are in no
   sample: the hand-made files of `tests/ppc64.rs` have them (`load_elf_ppc64le_elfv2`,
   `load_elf_ppc64be_elfv1`), and nothing compared those with Java.
-- Addresses above 4 GiB: none met (both samples load at 0x100000). The loader refuses a
+- Addresses above 4 GiB: none met (both samples load at 0x100000). The loader and this handler take
+  them since 2026-12-22 (`elf-loader.md`), not tried on a PowerPC file. Superseded: the loader refuses a
   file with a section past 32 bits. Superseded: "`Image` keeps `u32` addresses": `u64` ones since
   wave 1 item 2; the ELF loader and this handler keep 32-bit ones of their own.
 - Java's import of the samples as the `default` languages: run once before the A2ALT ids were

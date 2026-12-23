@@ -516,15 +516,10 @@ impl Arch {
     /// `None` when `addr` itself is not loaded (`DataUnavailError`).
     pub(crate) fn fill_bytes(&self, addr: u64, buf: &mut [u8]) -> Option<()> {
         let byte = |a: u64| {
-            let a = u32::try_from(a).ok()?;
             // ELF: bfd reads a section without contents (`.bss`) as zeros (LoadImageBfd::loadFill)
             let len = |s: &crate::analysis::Section| if self.image.is_elf() { s.data.len() } else { loaded_len(s) };
-            let s = self
-                .image
-                .sections
-                .iter()
-                .find(|s| s.addr <= a.into() && ((u64::from(a) - s.addr) as usize) < len(s))?;
-            s.data.get((u64::from(a) - s.addr) as usize).copied()
+            let s = self.image.sections.iter().find(|s| s.addr <= a && ((a - s.addr) as usize) < len(s))?;
+            s.data.get((a - s.addr) as usize).copied()
         };
         buf[0] = byte(addr)?;
         for (i, b) in buf.iter_mut().enumerate().skip(1) {
@@ -535,9 +530,8 @@ impl Arch {
 
     /// The bytes of the loaded image from `addr` on, as the instruction decoder reads them.
     pub(crate) fn bytes_at(&self, addr: u64) -> Option<&[u8]> {
-        let a = u32::try_from(addr).ok()?;
-        let sec = self.image.block_of(a.into())?;
-        sec.data.get((u64::from(a) - sec.addr) as usize..)
+        let sec = self.image.block_of(addr)?;
+        sec.data.get((addr - sec.addr) as usize..)
     }
 }
 

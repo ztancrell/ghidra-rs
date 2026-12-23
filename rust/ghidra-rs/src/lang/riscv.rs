@@ -103,7 +103,7 @@ impl ElfMachine for RiscvElf {
         }
         // symbolValue + addend, and (int) (addend + symbolValue - offset)
         let sa = sym.wrapping_add(addend);
-        let pc = u64::from(sa.wrapping_sub(u64::from(at)) as u32);
+        let pc = u64::from(sa.wrapping_sub(at) as u32);
         let img = &mut *cx.img;
         Ok(match r.kind {
             elf::R_RISCV_32 => patch(img, at, 4, |_| sa),
@@ -157,7 +157,7 @@ impl ElfMachine for RiscvElf {
         let dynamic = cx.img.sections.iter().find(|s| s.name == ".dynamic").map(|s| s.addr);
         let Some(dynamic) = dynamic.filter(|_| cx.adjust != 0) else { return Ok(()) };
         let gots = cx.img.sections.iter().filter(|s| s.name.starts_with(".got") && s.zero_tail == 0);
-        for at in gots.filter_map(|s| u32::try_from(s.addr).ok()).collect::<Vec<_>>() {
+        for at in gots.map(|s| s.addr).collect::<Vec<_>>() {
             if cx.word(at).is_some_and(|v| v.wrapping_add(cx.adjust) == dynamic) {
                 cx.put(at, dynamic);
             }
@@ -173,7 +173,7 @@ impl ElfMachine for RiscvElf {
 /// Java, the search takes the table to be in the order of its offsets.
 // lean: a label that is no defined symbol finds nothing; Java searches with its st_value, 0
 fn hi20_target(cx: &RelocCx, r: &Reloc, table: &[Reloc]) -> Option<u64> {
-    let label = cx.moved(cx.defined(r)?.value).ok()?;
+    let label = cx.moved(cx.defined(r)?.value);
     let first = table.partition_point(|t| t.at < label);
     let hi = table[first..]
         .iter()
@@ -181,19 +181,16 @@ fn hi20_target(cx: &RelocCx, r: &Reloc, table: &[Reloc]) -> Option<u64> {
         .find(|t| matches!(t.kind, elf::R_RISCV_PCREL_HI20 | elf::R_RISCV_GOT_HI20))?;
     // getSymbolValue: 0 for a symbol with no address
     let sym = cx.symbol_value(hi).unwrap_or(0);
-    let target = sym.wrapping_add(hi.addend.unwrap_or(0) as u64).wrapping_sub(u64::from(hi.at)) as u32;
+    let target = sym.wrapping_add(hi.addend.unwrap_or(0) as u64).wrapping_sub(hi.at) as u32;
     (target != 0).then_some(u64::from(target))
 }
 
 /// Memory's getInt and setInt and their kin: the `n` bytes at `at`, little endian, become `f`
 /// of what they are. False where no block holds them all (Java's accessors throw, and the
 /// relocation fails).
-fn patch(img: &mut Image, at: u32, n: usize, f: impl FnOnce(u64) -> u64) -> bool {
-    let holds = |s: &&mut crate::analysis::Section| {
-        u64::from(at) >= s.addr && (u64::from(at) - s.addr) as usize + n <= s.data.len()
-    };
-    let Some(s) = img.sections.iter_mut().find(holds) else { return false };
-    let (o, mut b) = ((u64::from(at) - s.addr) as usize, [0u8; 8]);
+fn patch(img: &mut Image, at: u64, n: usize, f: impl FnOnce(u64) -> u64) -> bool {
+    let Some((i, o)) = img.span(at, n) else { return false };
+    let (s, mut b) = (&mut img.sections[i], [0u8; 8]);
     b[..n].copy_from_slice(&s.data[o..o + n]);
     let v = f(u64::from_le_bytes(b));
     s.data[o..o + n].copy_from_slice(&v.to_le_bytes()[..n]);

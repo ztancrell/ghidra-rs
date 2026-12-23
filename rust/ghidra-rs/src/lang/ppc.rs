@@ -84,22 +84,21 @@ impl ElfMachine for Ppc32Elf {
     // Upgrade: in the loader, for every machine, measured on their samples
     fn process_got_plt(&self, cx: &mut RelocCx) -> Result<(), String> {
         if let Some(got) = cx.dynamic(DT_PPC_GOT) {
-            let at = cx.moved(got)?;
-            if let Some(v) = cx.img.read_u32(at.into()) {
+            let at = cx.moved(got);
+            if let Some(v) = cx.img.read_u32(at) {
                 cx.put(at, u64::from(v).wrapping_add(cx.adjust));
             }
         }
         let img = &mut *cx.img;
-        let in_image = |img: &Image, v: u32| {
-            img.sections.iter().any(|s| u64::from(v) >= s.addr && ((u64::from(v) - s.addr) as usize) < s.data.len())
-                || img.external_block.is_some_and(|(lo, hi)| (lo..=hi).contains(&u64::from(v)))
+        let in_image = |img: &Image, v: u64| {
+            img.block_of(v).is_some() || img.external_block.is_some_and(|(lo, hi)| (lo..=hi).contains(&v))
         };
         let mut pointers = Vec::new();
         for s in img.sections.iter().filter(|s| s.name.starts_with(".got") && s.zero_tail == 0) {
             for (i, w) in s.data.as_chunks::<4>().0.iter().enumerate() {
-                let v = u32::from_be_bytes(*w);
+                let v = u64::from(u32::from_be_bytes(*w));
                 if in_image(img, v) {
-                    pointers.push((s.addr + 4 * i as u64, v.into()));
+                    pointers.push((s.addr + 4 * i as u64, v));
                 }
             }
         }
@@ -171,27 +170,23 @@ fn abi_version(img: &Image) -> u32 {
 
 /// The address of the symbol TOC_BASE, PowerPC64_ElfExtension.findTocBase (213-243): the start
 /// of `.toc`, else 0x8000 past the start of `.got`.
-fn toc_base(img: &Image) -> Option<u32> {
-    let base = match img.section(".toc") {
+fn toc_base(img: &Image) -> Option<u64> {
+    match img.section(".toc") {
         Some(toc) => Some(toc.addr),
         None => img.section(".got").and_then(|got| got.addr.checked_add(0x8000)),
-    };
-    base.and_then(|a| u32::try_from(a).ok())
+    }
 }
 
 /// The 8 bytes at `a`, in the byte order of the image.
-fn word64(img: &Image, a: u32) -> Option<u64> {
-    let s = img.block_of(a.into())?;
-    let o = (u64::from(a) - s.addr) as usize;
-    let b: [u8; 8] = s.data.get(o..o + 8)?.try_into().ok()?;
+fn word64(img: &Image, a: u64) -> Option<u64> {
+    let (i, o) = img.span(a, 8)?;
+    let b: [u8; 8] = img.sections[i].data[o..o + 8].try_into().ok()?;
     Some(if img.lang.big_endian { u64::from_be_bytes(b) } else { u64::from_le_bytes(b) })
 }
 
 /// `v` where it is an address of a block: of a section or of the EXTERNAL block.
-fn in_image(img: &Image, v: u64) -> Option<u32> {
-    let v = u32::try_from(v).ok()?;
-    (img.block_of(v.into()).is_some() || img.external_block.is_some_and(|(lo, hi)| (lo..=hi).contains(&u64::from(v))))
-        .then_some(v)
+fn in_image(img: &Image, v: u64) -> Option<u64> {
+    (img.block_of(v).is_some() || img.external_block.is_some_and(|(lo, hi)| (lo..=hi).contains(&v))).then_some(v)
 }
 
 /// The data of PowerPC64_ElfExtension.markupDescriptorEntry (587-647): the two or three words
@@ -199,12 +194,12 @@ fn in_image(img: &Image, v: u64) -> Option<u32> {
 /// the descriptor names code in a block and a TOC.
 // lean: a pointer is kept where its value is an address of the image, as the `.got*` ones;
 // Java's createData keeps the reference of any value. Upgrade: with a use for the others
-fn descriptor(img: &Image, a: u32, three: bool, pointers: &mut Vec<(u64, u64)>) -> Option<u32> {
+fn descriptor(img: &Image, a: u64, three: bool, pointers: &mut Vec<(u64, u64)>) -> Option<u64> {
     let toc_at = a.checked_add(8)?;
     let (code, toc) = (word64(img, a)?, word64(img, toc_at)?);
     let env = if three { a.checked_add(16).and_then(|e| Some((e, word64(img, e)?))) } else { None };
     for (slot, v) in [(a, code), (toc_at, toc)].into_iter().chain(env) {
-        pointers.extend(in_image(img, v).map(|v| (slot.into(), v.into())));
+        pointers.extend(in_image(img, v).map(|v| (slot, v)));
     }
     let code = in_image(img, code).filter(|&c| c != 0)?;
     (toc != 0).then_some(code)
@@ -228,8 +223,8 @@ fn opd_section(img: &mut Image, pointers: &mut Vec<(u64, u64)>) -> Option<bool> 
         return None;
     }
     img.sections[i].readonly = true;
-    let toc = word64(img, u32::try_from(start.checked_add(8)?).ok()?)?;
-    let three = start.checked_add(24).and_then(|a| word64(img, u32::try_from(a).ok()?)) != Some(toc);
+    let toc = word64(img, start.checked_add(8)?)?;
+    let three = start.checked_add(24).and_then(|a| word64(img, a)) != Some(toc);
     let entry = if three { 24 } else { 16 };
     let mut funcs: HashMap<u64, usize> = HashMap::new();
     for (k, f) in img.elf_funcs.iter().enumerate() {
@@ -239,10 +234,7 @@ fn opd_section(img: &mut Image, pointers: &mut Vec<(u64, u64)>) -> Option<bool> 
     // (Java: while the address is below the last one of the block)
     for off in (0..len.saturating_sub(1)).step_by(entry) {
         let opd = start + off;
-        let Some(code) = u32::try_from(opd).ok().and_then(|o| descriptor(img, o, three, pointers)).map(u64::from)
-        else {
-            continue;
-        };
+        let Some(code) = descriptor(img, opd, three, pointers) else { continue };
         match (funcs.remove(&opd), funcs.contains_key(&code)) {
             (Some(k), true) => {
                 moves.insert(opd, code);
@@ -303,32 +295,24 @@ impl ElfMachine for Ppc64Elf {
         // ElfProgramBuilder.java:1023-1030, before the handler is asked: the block of a
         // relocation becomes an initialized one, of zeros. ELFv2's `.plt` is SHT_NOBITS.
         // lean: here and not in the loader, so on this machine only. Upgrade: in `RelocCx`
-        if let Some(s) = cx
-            .img
-            .sections
-            .iter_mut()
-            .find(|s| u64::from(r.at) >= s.addr && ((u64::from(r.at) - s.addr) as usize) < s.data.len())
+        if let Some(s) =
+            cx.img.sections.iter_mut().find(|s| r.at >= s.addr && ((r.at - s.addr) as usize) < s.data.len())
         {
             s.zero_tail = 0;
         }
         let addend = r.addend.unwrap_or(0) as u64;
         Ok(match r.kind {
             elf::R_PPC64_RELATIVE => cx.put(r.at, cx.adjust.wrapping_add(addend)),
-            elf::R_PPC64_TOC => toc_base(cx.img).is_some_and(|toc| cx.put(r.at, u64::from(toc))),
+            elf::R_PPC64_TOC => toc_base(cx.img).is_some_and(|toc| cx.put(r.at, toc)),
             elf::R_PPC64_ADDR64 | elf::R_PPC64_UADDR64 => cx.bind(r, addend, false, 0)?,
             elf::R_PPC64_GLOB_DAT => cx.bind(r, addend, true, 0)?,
             elf::R_PPC64_JMP_SLOT => match cx.defined(r).map(|d| d.addr) {
                 // ELFv1 (227-236): the slot is a function descriptor, a copy of the symbol's
                 Some(desc) if abi_version(cx.img) == 1 => {
-                    let words = u32::try_from(desc).ok().and_then(|d| {
-                        Some([
-                            word64(cx.img, d)?,
-                            word64(cx.img, d.checked_add(8)?)?,
-                            word64(cx.img, d.checked_add(16)?)?,
-                        ])
-                    });
-                    let Some(words) = words else { return Ok(false) };
-                    (0u32..).zip(words).all(|(i, w)| cx.put(r.at.wrapping_add(8 * i), w))
+                    let word = |o| word64(cx.img, desc.checked_add(o)?);
+                    let words = [0, 8, 16].map(word);
+                    let [Some(a), Some(b), Some(c)] = words else { return Ok(false) };
+                    (0..).zip([a, b, c]).all(|(i, w)| cx.put(r.at.wrapping_add(8 * i), w))
                 }
                 _ => cx.bind(r, 0, true, 0)?,
             },
@@ -343,20 +327,15 @@ impl ElfMachine for Ppc64Elf {
     // lean: Java makes the global entry a thunk of the local one; the image keeps no thunk of
     // the loader. The search for a function made before is linear. Upgrade: a thunk list on
     // `Image`, and the loader's set of the functions it made
-    fn evaluate_symbol(
-        &self,
-        img: &mut Image,
-        s: &ElfSym,
-        moved: &dyn Fn(u64) -> Result<u32, String>,
-    ) -> Result<Option<u64>, String> {
+    fn evaluate_symbol(&self, img: &mut Image, s: &ElfSym, moved: &dyn Fn(u64) -> u64) -> Result<Option<u64>, String> {
         if s.kind == elf::STT_FUNC && abi_version(img) == 2 {
             let insns = [0u64, 0, 1, 2, 4, 8, 16, 0][usize::from(s.other >> 5)];
             if insns != 0 {
-                let local = moved(s.value.wrapping_add(4 * insns))?;
-                if img.elf_funcs.iter().all(|f| f.0 != local.into()) {
+                let local = moved(s.value.wrapping_add(4 * insns));
+                if img.elf_funcs.iter().all(|f| f.0 != local) {
                     let name = if s.name.trim().is_empty() { String::new() } else { format!(".{}", s.name) };
-                    img.elf_named.insert(local.into());
-                    img.elf_funcs.push((local.into(), name));
+                    img.elf_named.insert(local);
+                    img.elf_funcs.push((local, name));
                 }
             }
         }
@@ -375,8 +354,8 @@ impl ElfMachine for Ppc64Elf {
         let adjust = cx.adjust;
         let img = &mut *cx.img;
         if let Some(toc) = toc_base(img) {
-            img.elf_named.insert(toc.into());
-            img.elf_symbols.push((toc.into(), "TOC_BASE".to_string()));
+            img.elf_named.insert(toc);
+            img.elf_symbols.push((toc, "TOC_BASE".to_string()));
         }
         let v2 = abi_version(img) == 2;
         let mut pointers = Vec::new();
@@ -384,7 +363,7 @@ impl ElfMachine for Ppc64Elf {
         for s in img.sections.iter().filter(|s| s.name.starts_with(".got") && s.zero_tail == 0) {
             for (i, w) in s.data.as_chunks::<8>().0.iter().enumerate() {
                 let v = if img.lang.big_endian { u64::from_be_bytes(*w) } else { u64::from_le_bytes(*w) };
-                pointers.extend(in_image(img, v).map(|v| (s.addr + 8 * i as u64, v.into())));
+                pointers.extend(in_image(img, v).map(|v| (s.addr + 8 * i as u64, v)));
             }
         }
         // processPpc64DynamicPltPointerTable (262-302): the table DT_PLTGOT names, with an entry
@@ -392,26 +371,25 @@ impl ElfMachine for Ppc64Elf {
         // processPpc64PltSectionPointerTable (245-260): all of a `.plt` that is no code, which
         // is read-only from then on (the count 0: by the size of the block).
         let by_dynamic = match dynamic {
-            [Some(at), Some(size), Some(kind)] => u32::try_from(at.wrapping_add(adjust))
-                .ok()
-                .filter(|&at| img.block_of(at.into()).is_some_and(|b| !b.exec))
+            [Some(at), Some(size), Some(kind)] => Some(at.wrapping_add(adjust))
+                .filter(|&at| img.block_of(at).is_some_and(|b| !b.exec))
                 .map(|at| (at, size / if kind == u64::from(elf::DT_RELA) { 24 } else { 16 })),
             _ => None,
         };
         let table = by_dynamic.or_else(|| {
             let plt = img.sections.iter_mut().find(|s| s.name == ".plt").filter(|s| !s.exec)?;
             plt.readonly = true;
-            Some((u32::try_from(plt.addr).ok()?, 0))
+            Some((plt.addr, 0))
         });
         if let Some((at, count)) = table {
-            let size = img.block_of(at.into()).map_or(0, |b| b.data.len() as u64);
+            let size = img.block_of(at).map_or(0, |b| b.data.len() as u64);
             if v2 {
                 // markupELFv2PltGot (304-334): past a head of 16 bytes, a pointer per entry
                 let count = if count == 0 { size.saturating_sub(16) / 8 } else { count };
                 for i in 0..count {
-                    let slot = u32::try_from(u64::from(at) + 16 + 8 * i).ok();
-                    let Some((slot, v)) = slot.and_then(|s| Some((s, word64(img, s)?))) else { break };
-                    pointers.extend(in_image(img, v).map(|v| (slot.into(), v.into())));
+                    let slot = at + 16 + 8 * i;
+                    let Some(v) = word64(img, slot) else { break };
+                    pointers.extend(in_image(img, v).map(|v| (slot, v)));
                 }
             } else if let Some(three) = three {
                 // markupELFv1PltPointerTable (336-402): past the first entry, a function
@@ -420,11 +398,13 @@ impl ElfMachine for Ppc64Elf {
                 let count = if count == 0 { size / entry } else { count };
                 let mut funcs: HashSet<u64> = img.elf_funcs.iter().map(|f| f.0).collect();
                 for i in 1..=count {
-                    let a = u32::try_from(u64::from(at) + entry * i).ok().filter(|&a| img.block_of(a.into()).is_some());
-                    let Some(a) = a else { break };
+                    let a = at + entry * i;
+                    if img.block_of(a).is_none() {
+                        break;
+                    }
                     let code = descriptor(img, a, three, &mut pointers);
-                    let code = code.filter(|&c| img.block_of(c.into()).is_some() && funcs.insert(c.into()));
-                    img.elf_funcs.extend(code.map(|c| (c.into(), format!(".plt.FUN_{c:08x}"))));
+                    let code = code.filter(|&c| img.block_of(c).is_some() && funcs.insert(c));
+                    img.elf_funcs.extend(code.map(|c| (c, format!(".plt.FUN_{c:08x}"))));
                 }
             }
         }

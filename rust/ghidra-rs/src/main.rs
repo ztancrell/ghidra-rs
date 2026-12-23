@@ -62,6 +62,7 @@ fn run() -> Result<(), String> {
     if args.len() == 3 && args[0] == "elf-xml" {
         let data = std::fs::read(&args[1]).map_err(|e| format!("{}: {e}", args[1]))?;
         let image = ghidra_rs::analysis::Image::from_elf(&data).map_err(|e| format!("{}: {e}", args[1]))?;
+        image.elf_notes.iter().for_each(|n| eprintln!("warning: ELF loader: {n}"));
         let arch = ghidra_rs::console::binaryimage_arch(image.lang)
             .ok_or(format!("{}: the console reads no <binaryimage> of {}", args[1], image.lang.id))?;
         return std::fs::write(&args[2], image_xml(&image, arch)).map_err(|e| format!("{}: {e}", args[2]));
@@ -561,7 +562,7 @@ fn read_seeds(path: &str) -> Result<Vec<u64>, String> {
     let lines = text.lines().filter(|l| l.starts_with("0x"));
     let entry = |l: &str| {
         let a = l.split(',').next().unwrap_or("");
-        u32::from_str_radix(&a[2..], 16).map(u64::from).map_err(|e| format!("{path}: {a}: {e}"))
+        u64::from_str_radix(&a[2..], 16).map_err(|e| format!("{path}: {a}: {e}"))
     };
     lines.map(entry).collect()
 }
@@ -846,7 +847,7 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
             .into_iter()
             .filter_map(|f| {
                 // the import adds the image base adjustment itself (programBaseAddressFixup)
-                let a = u64::from(u32::try_from(f.addr).ok()?);
+                let a = f.addr;
                 let facts = protos.remove(&f.addr)?;
                 Some((
                     a,

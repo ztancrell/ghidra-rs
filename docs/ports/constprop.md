@@ -1,7 +1,7 @@
 # Constant propagation (ConstantPropagationAnalyzer): x86, x86-64 and AArch64
 
 Branch `w2-constprop`, 2026-12-22: wave 2 item 2 of `../plans/breadth.md` (section 4.2), first
-slice, on master since `295fcdad1c`; second slice on `w2-constprop-queue`, the run in the task queue.
+slice, on master since `44f9ab39aa`; second slice on `w2-constprop-queue`, the run in the task queue.
 The analyzer follows the constants of a function over its flows and makes the references
 they form. `analyze --references` writes ghidra-rs's references, to compare with Java's.
 
@@ -83,7 +83,7 @@ no walk had (`walk_new`).
 `tools/ghidra/DumpReferences.java` writes Java's references of every instruction but the direct
 flows; `tools/refs-diff.sh <java> <ghidra-rs>` compares source, target and class (RW, DATA, CALL,
 JUMP; a PARAM counts as DATA). ghidra-rs got Java's function list with `--functions-from`.
-"Before" is master `32bf6ca49b` with only the dump added.
+"Before" is master `37ba02980a` with only the dump added.
 
 ```sh
 ghidra-rs analyze <file> --sla <x86.sla> --functions-from <java entries> --references out.refs
@@ -151,7 +151,7 @@ analysis decodes 2,526,871 instructions, 2,507,425 before.
 
 ### The run in the queue, against Java 12.3
 
-The tables above are the first slice's. "Before" is that slice, master `295fcdad1c`.
+The tables above are the first slice's. "Before" is that slice, master `44f9ab39aa`.
 ghidra-rs's own discovery (no function list), entries of functions and starts of instructions:
 
 | sample | Java | both, before | both, after | only Java, before | after | only ghidra-rs, before | after |

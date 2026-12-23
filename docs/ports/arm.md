@@ -219,9 +219,9 @@ its C, where ghidra-rs printed `(char *)0x8`.
   (`analysis/arm.rs`), `plt_slot_of_a_stub` (`lang/arm.rs`); `decomp::inject::tests::errors`
   now asks for the kept error; `default_symbols_of_a_processor_spec` (`sleigh.rs`) reads the
   `<symbol>` attributes.
-- x86 decompiler gate: `CORPORA=m8 tools/bars.sh` with this branch's binary and with a build of master `6c1caf1317`, the same scripts, reference and prelude: 57 of 57 summary lines equal.
+- x86 decompiler gate: `CORPORA=m8 tools/bars.sh` with this branch's binary and with a build of master `a677e2449d`, the same scripts, reference and prelude: 57 of 57 summary lines equal.
 - The `<default_symbols>` of the processor specs of the languages the console takes, by `<symbol>` count: x86.pspec 0 (0 volatile), x86-64.pspec 0 (0 volatile), allegrex.pspec 0 (0 volatile), ARMt.pspec 16 (0 volatile). The x86 gate above was run again with them read (57 of 57 equal); the PSP sample was not rerun.
 - The other targets' analysis, `analyze --purges` with this branch's binary and with a build of master
-  `6c1caf1317`: the same functions and warnings on Debian's arm64 `ls` (436 functions, 22,691
+  `a677e2449d`: the same functions and warnings on Debian's arm64 `ls` (436 functions, 22,691
   instructions) and on Debian ports' powerpc `ls` (413, 26,771), the same 30,504 lines on
   `Mercenaries2.analysis.exe`. The PSP sample was not rerun.

@@ -178,10 +178,12 @@ impl Analysis {
     /// Java refers from them where it made pointer data there; this listing has no reference.
     fn data_ptr_targets(&self, img: &Image) -> HashSet<u64> {
         let mut out = HashSet::new();
+        let w = img.ptr_size() as usize;
         for (start, data) in img.pointer_data() {
-            for (o, b) in data.as_chunks::<4>().0.iter().enumerate() {
-                let t = u64::from(if img.lang.big_endian { u32::from_be_bytes(*b) } else { u32::from_le_bytes(*b) });
-                if self.is_code(img, t) && !self.table_slots.contains_key(&(start + 4 * o as u64)) {
+            // a pointer of the program's size, at any multiple of 4 (`pointer_data`)
+            for o in (0..data.len()).step_by(4) {
+                let Some(t) = data.get(o..o + w).and_then(|b| super::ptr_value(b, img.lang.big_endian)) else { break };
+                if self.is_code(img, t) && !self.table_slots.contains_key(&(start + o as u64)) {
                     out.insert(t);
                 }
             }
@@ -854,6 +856,31 @@ mod tests {
             Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0, data: vec![0x90; 0x80] };
         let sl = crate::sleigh::Sleigh::load(&crate::sleigh::Sleigh::sla_path("x86")).unwrap();
         (Image { sections: vec![text], ..Image::default() }, sl, owner)
+    }
+
+    #[test]
+    fn code_pointers_in_data_are_whole() {
+        let base = 0xffff_ffff_8100_0000u64;
+        let (mut an, _) = bare(&[], &[]);
+        (an.code_lo, an.code_hi) = (base, base + 0x10);
+        let section = |name: &str, exec, addr, data| Section {
+            name: name.into(),
+            exec,
+            readonly: true,
+            zero_tail: 0,
+            addr,
+            data,
+        };
+        let words = [base + 4, 0x8100_0008, 0].map(u64::to_le_bytes).concat();
+        let img = Image {
+            sections: vec![
+                section(".text", true, base, vec![0x90; 0x10]),
+                section(".data", false, base + 0x1000, words),
+            ],
+            lang: &crate::lang::x86::X86_64,
+            ..Image::default()
+        };
+        assert_eq!(an.data_ptr_targets(&img), [base + 4].into());
     }
 
     #[test]

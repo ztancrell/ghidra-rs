@@ -4,7 +4,8 @@
 //! store: each edit through it changes both, and `Project::finish` proves that the store alone
 //! gives the same program again. See rust/README.md "Project store".
 //!
-//! One record per line, fields separated by one space, addresses as `0x%08x`. The first line
+//! One record per line, fields separated by one space, addresses as `0x%08x`: 8 hex
+//! digits, or more (up to 16) for an address past 32 bits; a stack offset has 8. The first line
 //! names the binary and the seed set the store was made on (FNV-1a 64 hashes, `Basis`). The
 //! records that change what disassembly decodes or reads (`clear`, `noreturn`, `code`,
 //! `switch`, `override`) follow in the order the edits made them, since their order matters;
@@ -172,7 +173,10 @@ impl Store {
         for (n, line) in lines {
             let err = |why: &str| format!("line {}: {why}: {line}", n + 1);
             let addr = |t: &str| {
-                let hex = t.strip_prefix("0x").filter(|h| h.len() == 8);
+                // as Display writes it: 8 digits, or more past 32 bits and then no leading zero
+                let one_spelling = |h: &&str| h.len() == 8 || (9..=16).contains(&h.len()) && !h.starts_with('0');
+                let digits = |h: &&str| h.bytes().all(|b| b.is_ascii_hexdigit());
+                let hex = t.strip_prefix("0x").filter(one_spelling).filter(digits);
                 hex.and_then(|h| u64::from_str_radix(h, 16).ok()).ok_or_else(|| err("bad address"))
             };
             let range = |t: &str| -> Result<(u64, u64), String> {
@@ -216,7 +220,8 @@ impl Store {
                 }
                 ["proto", a, d @ ..] if !d.is_empty() => s.protos.insert(addr(a)?, d.join(" ")).is_none(),
                 ["local", a, off, d @ ..] if !d.is_empty() => {
-                    s.locals.insert((addr(a)?, addr(off)? as u32), d.join(" ")).is_none()
+                    let off = u32::try_from(addr(off)?).map_err(|_| err("a stack offset past 32 bits"))?;
+                    s.locals.insert((addr(a)?, off), d.join(" ")).is_none()
                 }
                 ["comment", a, t @ ..] if !t.is_empty() => s.comments.insert(addr(a)?, t.join(" ")).is_none(),
                 _ => return Err(err("unknown record")),
