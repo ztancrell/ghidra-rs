@@ -96,12 +96,18 @@ In `Image::from_macho`:
 
 - An image moved down has the pointers its chained fixups wrote moved with it where they lead into
   the file: rebases, and binds to a symbol the file defines (a weak definition), with their addends.
+  The top byte a rebase carries (`high8`) is set aside for that and written back unchanged; before
+  (2026-12-22) such a pointer was not moved. The closing note counts the pointers that were not moved.
   The number of an external location stays. Java has no such move at import, and its `setImageBase`
   changes no byte. Superseded (2026-12-22): "the pointers of its chained rebases" only.
 - A bound entry of `__got` that does not lead into the file is an import (`Image::imports`).
   Superseded (2026-12-22): every bound entry of `__got`.
 - No code is disassembled in the bytes of the header and the load commands (`Image::in_header`),
-  where Java has structures; they end where the last command walked ends, whatever `sizeofcmds` says.
+  where Java has structures. The header is at the segment that starts the file, whatever symbol is
+  named `MACH_HEADER`. The range ends at the smallest of three: the end of the last command walked
+  whose bytes are in the file, `sizeofcmds`, and the offset of the first section with bytes in the
+  file. So one wrong size does not hide code. Superseded (2026-12-22): the end of the last command
+  walked alone, whatever `sizeofcmds` says. Which commands are read, and which are corrupt, is Java's.
   The padding after them is searched for code. On `hello-amd64` this takes away one instruction, at
   the header itself (0x1000000). Superseded (2026-12-22): the whole block up to the first section.
 - **The number of an external location is an address in a library linked at 0**, and Java looks for
@@ -237,7 +243,7 @@ amount is in `Image::macho_rebase` and in a warning of `analyze`.
 
 - The limit: a pointer in the data of a moved image still holds the address of the file,
   which is no address of the moved image, unless a chained rebase wrote it: those are moved too
-  (2026-12-22). Code references are relative on both machines and
+  where they lead into the image (2026-12-22). Code references are relative on both machines and
   stay right.
 - `Macho::load` is not moved: it has the file's own 64-bit addresses, and that is what is
   compared with Java.

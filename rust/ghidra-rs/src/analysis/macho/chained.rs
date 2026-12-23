@@ -183,6 +183,8 @@ struct Link {
     /// a signed pointer of arm64e: its target counts from the image base
     auth: bool,
     target: u64,
+    /// the top byte of the target, where the format has one (`high8`), in bits 56 to 63
+    high8: u64,
     next: u64,
 }
 
@@ -222,10 +224,10 @@ impl Format {
         use Layout::*;
         let bit = |n: u32| v >> n & 1 != 0;
         // the top byte of a target; 0x80 is a pointer tag to Java, and dropped
-        let tagged = |at: u32| match v >> at & 0xff {
-            0x80 => 0,
-            top => top << 56,
-        } | v & ((1 << at) - 1);
+        let tagged = |at: u32| {
+            let top = v >> at & 0xff;
+            (v & ((1 << at) - 1), if top == 0x80 { 0 } else { top << 56 })
+        };
         let auth = matches!(self.layout, Arm64e | Arm64eKernel | Arm64eFirmware | Arm64eCache | KernelCache) && bit(63);
         let bound = match self.layout {
             Arm64e | Arm64eKernel => bit(62),
@@ -240,14 +242,14 @@ impl Format {
             Ptr32 => v >> 20 & 0x3f,
             _ => 0,
         };
-        let target = match self.layout {
-            Arm64e | Arm64eKernel if auth => v & 0xffff_ffff,
+        let (low, high8) = match self.layout {
+            Arm64e | Arm64eKernel if auth => (v & 0xffff_ffff, 0),
             Arm64e | Arm64eKernel => tagged(43),
-            Arm64eFirmware => 0,
-            Arm64eCache => v & 0x3_ffff_ffff,
+            Arm64eFirmware => (0, 0),
+            Arm64eCache => (v & 0x3_ffff_ffff, 0),
             Ptr64 => tagged(36),
-            KernelCache | Ptr32Cache => v & 0x3fff_ffff,
-            Ptr32 | Ptr32Firmware => v & 0x3f_ffff,
+            KernelCache | Ptr32Cache => (v & 0x3fff_ffff, 0),
+            Ptr32 | Ptr32Firmware => (v & 0x3f_ffff, 0),
         };
         let next = match self.layout {
             Arm64e | Arm64eKernel => v >> 51 & 0x7ff,
@@ -258,12 +260,12 @@ impl Format {
             Ptr32Cache => v >> 30 & 3,
             Ptr32Firmware => v >> 26 & 0x3f,
         };
-        Link { bind: bound.then_some((v & self.ordinal, addend)), auth, target, next }
+        Link { bind: bound.then_some((v & self.ordinal, addend)), auth, target: low | high8, high8, next }
     }
 }
 
 /// A fixup to make (DyldFixup.java).
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy)]
 struct Pending {
     /// from the image base
     offset: u64,
@@ -272,6 +274,8 @@ struct Pending {
     size: u32,
     /// the value is the number of an external location
     external: bool,
+    /// of a rebase: the `high8` in the value
+    high8: u64,
     /// the import a bind names
     import: Option<usize>,
 }
@@ -294,7 +298,8 @@ impl Pending {
 /// its entries. Upgrade: the tree's root, as `HashMap.treeifyBin` moves it to the front
 fn hash_order(added: Vec<Pending>, chained: Option<&Chained>) -> Vec<Pending> {
     let mut seen = HashSet::new();
-    let mut set: Vec<Pending> = added.into_iter().filter(|f| seen.insert(*f)).collect();
+    let mut set: Vec<Pending> =
+        added.into_iter().filter(|f| seen.insert((f.offset, f.value, f.size, f.import))).collect();
     let mut buckets = 16usize;
     while set.len() > buckets / 4 * 3 {
         buckets *= 2;
@@ -338,7 +343,7 @@ impl Walk<'_, '_, '_> {
         let (mut out, mut offset) = (Vec::new(), start);
         loop {
             let link = f.link(self.take(offset, f.size())?);
-            let mut fixup = Pending { offset, value: None, size: f.size(), external: false, import: None };
+            let mut fixup = Pending { offset, value: None, size: f.size(), external: false, high8: 0, import: None };
             match (link.bind, self.chained) {
                 (Some(_), None) => {
                     self.notes.push(format!(
@@ -367,6 +372,7 @@ impl Walk<'_, '_, '_> {
                 (None, _) => {
                     let base = if link.auth || f.relative { self.base } else { 0 };
                     fixup.value = Some(link.target.wrapping_add(base));
+                    fixup.high8 = link.high8;
                 }
             }
             out.push(fixup);
@@ -422,14 +428,15 @@ impl Walk<'_, '_, '_> {
         let (mut out, mut offset) = (Vec::new(), start);
         loop {
             let v = self.take(offset, 8)?;
-            let value = match v >> 63 {
-                1 => self.base.wrapping_add(v & 0xffff_ffff),
+            let (value, high8) = match v >> 63 {
+                1 => (self.base.wrapping_add(v & 0xffff_ffff), 0),
                 _ => {
                     let sign = if v & 0x400_0000_0000 != 0 { 0x00ff_fc00_0000_0000 } else { 0 };
-                    v << 13 & 0xff00_0000_0000_0000 | v & 0x7ff_ffff_ffff | sign
+                    let high8 = v << 13 & 0xff00_0000_0000_0000;
+                    (high8 | v & 0x7ff_ffff_ffff | sign, high8)
                 }
             };
-            out.push(Pending { offset, value: Some(value), size: 8, external: false, import: None });
+            out.push(Pending { offset, value: Some(value), size: 8, external: false, high8, import: None });
             match (v >> 51 & 0x7ff) * step {
                 0 => return Ok(out),
                 next => offset += next,
@@ -595,7 +602,8 @@ impl<'a> Builder<'a> {
             }
             // Java keeps the length of an applied one only
             let len = if status == Status::Applied { f.size } else { 0 };
-            self.m.fixups.push(Fixup { addr, status, kind: RELOCATION_TYPE, len, symbol, external: f.external });
+            let (kind, external, high8) = (RELOCATION_TYPE, f.external, f.high8);
+            self.m.fixups.push(Fixup { addr, status, kind, len, symbol, external, high8 });
         }
         self.m.notes.push(format!("Fixed up {applied} chained pointers."));
         Ok(())

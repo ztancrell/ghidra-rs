@@ -488,16 +488,20 @@ pub enum Command {
 }
 
 /// Where each load command starts and its type, by the number and the sizes the commands give (not
-/// `sizeofcmds`), and where the last one ends.
+/// `sizeofcmds`), and where the last one whose bytes are all in the file ends.
 fn command_heads(rd: Rd, hdr: &Header) -> Result<(Vec<(u64, u32)>, u64), String> {
-    let (mut at, mut heads) = (hdr.commands_at, Vec::new());
+    let (mut at, mut end, mut heads) = (hdr.commands_at, hdr.commands_at, Vec::new());
     for i in 0..hdr.ncmds {
         let head = rd.u32(at).and_then(|cmd| Ok((cmd, rd.u32(at + 4)?)));
         let (cmd, size) = head.map_err(|e| format!("load command {i}: {e}"))?;
         heads.push((at, cmd));
+        let whole = rd.bytes(at, size.into()).is_ok();
         at += u64::from(size);
+        if whole {
+            end = at;
+        }
     }
-    Ok((heads, at))
+    Ok((heads, end))
 }
 
 /// The load commands, segments first as Java parses them (MachHeader.java:164-198). A command
@@ -882,6 +886,8 @@ pub struct Fixup {
     pub symbol: Option<Rc<str>>,
     /// of a chained bind: the value is the number of an external location, no address
     pub external: bool,
+    /// of a chained rebase whose format has a `high8`: that byte, in bits 56 to 63 of the value
+    pub high8: u64,
 }
 
 /// A Mach-O file as Java's import leaves it before auto-analysis.
@@ -896,8 +902,12 @@ pub struct Macho {
     pub symbols: Vec<Symbol>,
     /// the external entry points
     pub entry_points: BTreeSet<u64>,
-    /// the end of the header and of the load commands walked, as an offset in the file
+    /// the end of the header and of the load commands, as an offset in the file: the smallest of
+    /// what the commands walked, `sizeofcmds` and the first section say, so that no wrong size
+    /// alone takes code for a header
     pub commands_end: u64,
+    /// the address of the header, where a segment starts the file
+    pub header_addr: Option<u64>,
     /// the address of `entry`
     pub entry: Option<u64>,
     pub functions: Vec<Function>,
@@ -980,7 +990,11 @@ impl Macho {
             )
         })?;
         let cmds = parse_commands(bytes, &header)?;
-        let commands_end = command_heads(Rd { b: bytes, be: header.big_endian }, &header)?.1;
+        let walked = command_heads(Rd { b: bytes, be: header.big_endian }, &header)?.1;
+        let sections = segments(&cmds).flat_map(|s| &s.sections);
+        let in_file = sections.filter(|s| s.kind() != S_ZEROFILL && s.offset != 0 && s.size != 0);
+        let first = in_file.map(|s| u64::from(s.offset)).min().unwrap_or(u64::MAX);
+        let commands_end = walked.min(header.commands_at + u64::from(header.sizeofcmds)).min(first);
         // MachoLoader.load gives a prelinked kernel and a file set to MachoPrelinkProgramBuilder
         // (MachoLoader.java:126-129), which is not ported.
         // lean: told by the file type or a `__PRELINK_INFO` segment with file bytes, not by
@@ -994,6 +1008,7 @@ impl Macho {
             header,
             lang,
             commands_end,
+            header_addr: None,
             image_base,
             blocks: Vec::new(),
             symbols: Vec::new(),
@@ -1566,6 +1581,7 @@ impl Builder<'_> {
                         len: ptr as u32,
                         symbol: Some(name.into()),
                         external: true,
+                        high8: 0,
                     });
                 }
             }
@@ -1645,6 +1661,7 @@ impl Builder<'_> {
                 len,
                 symbol: Some(symbol.into()),
                 external: false,
+                high8: 0,
             });
         }
         Ok(())
@@ -1818,6 +1835,7 @@ impl Builder<'_> {
                 (0, 0) => {}
                 (0, _) => {
                     self.label(None, seg.vmaddr(), "MACH_HEADER");
+                    self.m.header_addr = Some(seg.vmaddr());
                     return Ok(());
                 }
                 (off, _) => lowest = lowest.min(off),
@@ -1872,14 +1890,14 @@ impl Image {
                 data: b.data.clone().unwrap_or_else(|| vec![0; b.size as usize]),
             });
         }
-        let moved_pointers = img.chained_pointers(&m, rebase, moved);
+        let pointers = img.chained_pointers(&m, moved);
         img.entry = m.entry.and_then(moved);
         let primary = |a: u64| m.symbols.iter().find(|s| !s.external && s.space.is_none() && s.addr == a && s.primary);
         // Java has the structures of the header and the load commands at the start of `__TEXT`, so no
         // code is disassembled there (`Image::in_header`), neither at the export
         // `__mh_execute_header` nor where a pointer happens to lead
-        let header = m.symbols.iter().find(|s| s.name == "MACH_HEADER" && s.space.is_none()).map(|s| s.addr);
-        let header = header
+        let header = m
+            .header_addr
             .and_then(|h| Some((h, h.saturating_add(m.commands_end).min(m.block_at(h)?.end().saturating_add(1)))));
         let in_header = |a: u64| header.is_some_and(|(h, end)| h <= a && a < end);
         if let Some((h, end)) = header.and_then(|(h, end)| Some((moved(h)?, end))) {
@@ -1897,9 +1915,12 @@ impl Image {
                 "the image is moved down by {rebase:#x}, from {:#x} to {REBASED:#x} (addresses are 32 bits here): \
                  {}",
                 m.image_base,
-                match moved_pointers {
-                    false => "the pointers in its data still hold the addresses of the file",
-                    true => "the pointers of its chained fixups are moved with it",
+                match pointers {
+                    (0, _) => "the pointers in its data still hold the addresses of the file".into(),
+                    (_, 0) => "the pointers of its chained fixups are moved with it".into(),
+                    (n, left) => format!(
+                        "{n} pointers of its chained fixups are moved with it, {left} still hold the address of the file"
+                    ),
                 }
             ));
         }
@@ -1907,26 +1928,31 @@ impl Image {
     }
 
     /// What the chained fixups wrote, for the analysis. One that points into the file, a rebase or
-    /// a bind to a symbol the file defines, is moved with the image: true where there is one. Any
+    /// a bind to a symbol the file defines, is moved with the image, its `high8` unchanged. Returns
+    /// how many are, and how many are not (the numbers of external locations are in neither). Any
     /// other of the `__got` is an import. The number of an external location is an address in a
     /// library linked at 0, and Java looks for code at it, but not where another pointer leads into
     /// the middle of the instruction (measured, docs/ports/macho.md).
     /// lean: that rule on the shortest instruction of the language, so it leaves x86-64 with code
     /// Java does not have. Upgrade: Data Reference on 64-bit images, which asks `valid_subroutine`
-    fn chained_pointers(&mut self, m: &Macho, rebase: u64, moved: impl Fn(u64) -> Option<u64>) -> bool {
-        let (mut done, mut any) = (HashSet::new(), false);
+    fn chained_pointers(&mut self, m: &Macho, moved: impl Fn(u64) -> Option<u64>) -> (usize, usize) {
+        let (mut done, mut pointers, mut count) = (HashSet::new(), 0, 0);
         let (mut targets, mut numbers) = (BTreeSet::new(), Vec::new());
-        let applied = |f: &&Fixup| f.kind == chained::RELOCATION_TYPE && f.status == Status::Applied && f.len == 8;
+        let applied = |f: &&Fixup| f.kind == chained::RELOCATION_TYPE && f.status == Status::Applied;
         for f in m.fixups.iter().filter(applied).filter(|f| done.insert(f.addr)) {
+            pointers += usize::from(!f.external);
+            if f.len != 8 {
+                continue;
+            }
             let Some(at) = moved(f.addr) else { continue };
             let Some(i) = self.section_at(at) else { continue };
             let offset = (at - self.sections[i].addr) as usize;
             let Some(&bytes) = self.sections[i].data.get(offset..).and_then(|d| d.first_chunk::<8>()) else { continue };
-            let value = u64::from_le_bytes(bytes);
+            let value = u64::from_le_bytes(bytes).wrapping_sub(f.high8);
             let own = moved(value).filter(|&v| !f.external && self.section_at(v).is_some());
             if let Some(v) = own {
-                self.sections[i].data[offset..offset + 8].copy_from_slice(&v.to_le_bytes());
-                any |= rebase != 0;
+                self.sections[i].data[offset..offset + 8].copy_from_slice(&(v | f.high8).to_le_bytes());
+                count += 1;
             } else if let (Some(name), "__got" | "__auth_got") = (&f.symbol, self.sections[i].name.as_str()) {
                 self.imports.insert(at, ("<EXTERNAL>".into(), name.to_string()));
             }
@@ -1939,7 +1965,7 @@ impl Image {
         let cut =
             |v: u64| targets.range(v.saturating_add(1)..v.saturating_add(shortest).max(v.saturating_add(1))).next();
         self.no_pointers = numbers.into_iter().filter(|n| cut(n.1).is_some()).map(|n| (n.0, n.0 + 8)).collect();
-        any
+        (count, pointers - count)
     }
 
     /// The section an address lies in, of an image whose sections are by address.

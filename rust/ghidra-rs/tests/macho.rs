@@ -409,3 +409,76 @@ fn numbers_of_external_locations_as_pointers() {
         assert_eq!((slot(0x1000), slot(0x1008)), (!out, true), "{cpu:#x}");
     }
 }
+
+// The header is where the segment that starts the file is, whatever symbol the file names
+// `MACH_HEADER`.
+#[test]
+fn a_symbol_named_mach_header() {
+    let symbols = [("MACH_HEADER", Some(0x800)), ("_early", Some(0x810))];
+    let file = linked((BASE, CPU_TYPE_ARM64), [&[], &[]], &[(0, BASE)], &fixups(2, &[0]), &symbols);
+    let img = Image::from_macho(&file).unwrap();
+    assert_eq!(img.elf_headers.iter().map(|h| h.0).collect::<Vec<_>>(), [0x1000_0000]);
+    assert_eq!(img.exports.iter().map(|e| e.0).collect::<Vec<_>>(), [0x1000_0800, 0x1000_0810]);
+}
+
+// A wrong size of the last load command does not make code a part of the header: a size past the
+// end of the file is not counted, of one inside it and `sizeofcmds` the smaller range is taken, and
+// neither goes past the first section.
+#[test]
+fn a_last_command_with_a_wrong_size() {
+    let text = section("__text", "__TEXT", BASE + 0x700, 0x200, 0x700, 0x8000_0400);
+    let early = [("_early", Some(0x800))];
+    let check = |sections: &[Vec<u8>], size: u32, total: Option<u32>, header: &dyn Fn(u64) -> u64| {
+        let mut file = linked((BASE, CPU_TYPE_X86_64), [sections, &[]], &[(0, BASE)], &fixups(2, &[0]), &early);
+        let end = 32 + u32::from_le_bytes(file[20..24].try_into().unwrap()) as usize;
+        file[32 + 60] = 5; // initprot: read and execute
+        file[0x800] = 0xc3;
+        // the last command is LC_SYMTAB, of 24 bytes
+        file[end - 20..end - 16].copy_from_slice(&size.to_le_bytes());
+        if let Some(total) = total {
+            file[20..24].copy_from_slice(&total.to_le_bytes());
+        }
+        let img = Image::from_macho(&file).unwrap();
+        assert_eq!(img.elf_headers, [(0x1000_0000, 0x1000_0000 + header(end as u64))], "{size:#x} {total:x?}");
+        assert_eq!(img.exports.iter().map(|e| e.0).collect::<Vec<_>>(), [0x1000_0800], "{size:#x} {total:x?}");
+        // the analysis takes no file without a `__text`
+        if !sections.is_empty() {
+            let sl = Sleigh::load(&img.lang.sla_path()).unwrap();
+            let an = Analysis::run(&img, &sl, &[], false).unwrap();
+            assert!(an.insns.contains_key(&0x1000_0800), "{size:#x} {total:x?}");
+        }
+    };
+    // past the end of the file, with the right sizeofcmds and with a wrong one
+    check(&[], 0x7fff_fff0, None, &|end| end - 24);
+    check(&[], 0x7fff_fff0, Some(u32::MAX), &|end| end - 24);
+    // inside the file
+    check(&[], 0xc00, None, &|end| end);
+    // both wrong: the first section is the limit
+    check(&[text], 0xc00, Some(0x1000), &|_| 0x700);
+}
+
+// The top byte a rebase carries (`high8`) is no part of its address: the pointer moves with the
+// image and keeps the byte. Of an image whose addresses have those bits, as a kernel's, nothing is
+// taken off. A pointer that leads out of the image is left, and the note says how many are.
+#[test]
+fn rebases_with_a_top_byte() {
+    let top = 0x12u64 << 36;
+    for (base, format, target) in [(BASE, 2, BASE), (0xffff_fe00_0000_0000, 6, 0)] {
+        let mut links =
+            vec![(0, step(8) | top | (target + 0x1018)), (8, step(8) | (target + 0x1020)), (0x10, target + 0x1028)];
+        let load = |links: &[(usize, u64)]| {
+            let file = linked((base, CPU_TYPE_ARM64), [&[], &[]], links, &fixups(format, &[0]), &[]);
+            let img = Image::from_macho(&file).unwrap();
+            let data = &img.section("__DATA").unwrap().data;
+            let at = |i: usize| u64::from_le_bytes(data[i..i + 8].try_into().unwrap());
+            ([at(0), at(8), at(0x10)], img.macho_notes.last().unwrap().clone())
+        };
+        let (values, note) = load(&links);
+        assert_eq!(values, [0x1200_0000_1000_1018, 0x1000_1020, 0x1000_1028], "{base:#x}");
+        assert!(note.contains("the pointers of its chained fixups are moved with it"), "{note}");
+        links[2].1 = target + 0x9000;
+        let (values, note) = load(&links);
+        assert_eq!(values, [0x1200_0000_1000_1018, 0x1000_1020, base + 0x9000], "{base:#x}");
+        assert!(note.contains("2 pointers of its chained fixups are moved with it, 1 still hold"), "{note}");
+    }
+}
