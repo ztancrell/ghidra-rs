@@ -278,3 +278,25 @@ fn a_mark_on_a_thunk_is_its_ends() {
     hand.apply(&mut an, &img, &sl).unwrap();
     assert_eq!(flags(&an), [true, true, false]);
 }
+
+// Function.getThunkedFunction of a thunk that compares before its jump, as CreateFunctionCmd made it,
+// while its code says so.
+#[test]
+fn a_longer_thunk_has_a_thunked_function() {
+    // 401000 CMP byte ptr [0x401040],0; JMP 0x401030
+    let mut text = vec![0x80, 0x3d, 0x40, 0x10, 0x40, 0x00, 0x00, 0xeb, 0x27];
+    text.resize(0x30, 0xcc);
+    text.push(0xc3); // 401030 RET
+    text.resize(0x48, 0);
+    let text = Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: text };
+    let img = Image { sections: vec![text], ..Image::default() };
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let base = Analysis::run(&img, &sl, &[0x401000, 0x401030], true).unwrap();
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    assert_eq!(p.thunked(0x401000), Some(0x401030));
+    p.set_thunk(0x401000, None);
+    assert_eq!(p.thunked(0x401000), None);
+    let mut p = Project::new(&img, &sl, base, Store::default());
+    p.clear(0x401007, 0x401008);
+    assert_eq!(p.thunked(0x401000), None);
+}

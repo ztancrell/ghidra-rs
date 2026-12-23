@@ -114,13 +114,16 @@ is not.
 **The port.** `Ins::regs` (`RegUse`, `rust/ghidra-rs/src/analysis.rs`) packs what the walk needs
 of an instruction's p-code, made at decode time (`disasm.rs`). `Analysis::thunked_addr`
 (`analysis/functions.rs`) is the walk; `resolve_thunk` and `fixup_body` ask it. The facts name such
-a thunk by `thunk_of` (`factsout.rs`, `name_functions`), and the jump that ends it keeps its
+a thunk by `thunk_of` (`factsout.rs`, `name_functions`) while its code still says so, and
+`Project::thunked` answers with it (`Analysis::code_thunk`); a mark of the store wins. The jump that ends it keeps its
 CALL_RETURN override, as in Java; the jump that is a thunk's whole body has none, as before.
 Limits (`lean:` in the code): x86 only, where no register wider than a flag has a value at a
 function's entry; a walk that ends at a jump through a pointer or a register is no thunk here;
 an instruction with more than three register events counts as one that cannot be in a thunk.
 
-**Test.** `a_thunk_may_compare_before_its_jump` (`analysis/functions.rs`).
+**Tests.** `a_thunk_may_compare_before_its_jump` (`analysis/functions.rs`),
+`a_thunk_of_the_facts_goes_by_the_code_and_the_store` (`factsout.rs`),
+`a_longer_thunk_has_a_thunked_function` (`tests/store.rs`).
 
 **Rows** (MacBook, `rust/target/plain/{base2,thunk2}` there; copies of the lists in the
 worktree's `rust/target/plain/thunk`).

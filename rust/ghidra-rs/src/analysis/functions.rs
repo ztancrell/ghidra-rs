@@ -300,6 +300,12 @@ impl Analysis {
         None
     }
 
+    /// The function `f` is a thunk of by its own record (`thunk_of`), while its code still says so: an
+    /// edit may have taken the jump away. This is how a thunk of more than one instruction is known.
+    pub fn code_thunk(&self, f: u64) -> Option<u64> {
+        self.thunk_of.get(&f).copied().filter(|&t| t != f && self.funcs.contains(&t) && self.thunked_addr(f) == Some(t))
+    }
+
     /// The jump of a body that is one jump, or one jump after an entry instruction without
     /// p-code (`thunk_insn`): the body the facts name a thunk by.
     pub fn thunk_jump(&self, f: u64, body: &[u64]) -> Option<&Ins> {
