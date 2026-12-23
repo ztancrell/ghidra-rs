@@ -151,8 +151,9 @@ into `Ghidra/patch` to print its reason list (`rust/target/plain-parity/ghidra12
 `dbg-import.log`; 20,739 passes). One pass finds nine functions at once, 0x401740 among them, with
 "Data Reference after call" at 0x457a8c, 0x4592f0 and 0x459688: SecuROM code at 0x232c7f5,
 0x2327e14 and 0x232cb23 reads and writes those addresses, which lie behind calls of 0x401740.
-That pass has the 6.1 million addresses of Function Start Search's disassembly, and only 2,357
-functions exist: 1,344 thunks and what they are thunks of.
+That pass is over 6.1 million addresses from 0x401000 on (by its size, the disassembly
+Function Start Search queued), and only 2,357 functions exist then: 1,344 thunks and 1,013
+others.
 
 **Java's rules.**
 
@@ -223,3 +224,72 @@ Still different after the fix, in the no-return marks of functions both have: 0x
 function when the call was disassembled. Here the import is marked, the call of its thunk
 still falls through. Nine SecuROM functions (0x1cdc4fc and others), `__break` twice and
 0x9ef1dc are Java's only as before; 0x1cdc375 is ghidra-rs's only.
+
+## The rows at the end (`d4ee02c8db`)
+
+Desktop, 2026-12-23, one `heavy-run` (`rust/target/plain/final/` of the worktree, `final.out`).
+M500 identical (loud, silent); M8 of 7.
+
+| row | reference | start `87652961f2` | end `d4ee02c8db` | M8 start, end |
+|---|---|---|---|---|
+| ceiling: Java's own facts | fair, 12.3 | 405 / 408 (3, 0) | 405 / 408 (3, 0) | 7, 7 |
+| **own facts, plain (the fair row)** | fair, 12.3 | 362 / 408 (5, 41) | **385 / 408 (6, 17)** | 6, 6 |
+| own facts, Java's list | project, 12.3 | 457 / 499 (5, 37) | 462 / 499 (5, 32) | 6, 6 |
+| own facts, plain | project, 12.3 | 270 / 499 (96, 133) | 265 / 499 (97, 137) | 2, 2 |
+| Java's facts | project, 12.3 | 496 / 499 (3, 0) | 496 / 499 (3, 0) | 7, 7 |
+| own facts, Java's list | project, 12.2 | 449 / 499 (5, 45) | 453 / 499 (5, 41) | 6, 6 |
+| own facts, plain | project, 12.2 | 266 / 499 (96, 137) | 261 / 499 (97, 141) | 2, 2 |
+| Java's facts | project, 12.2 | 487 / 499 (3, 9) | 487 / 499 (3, 9) | 7, 7 |
+
+- Fair row: 24 gained (the 11 of cause 1, the 13 of cause 2), 0x740900 lost. The gap to the
+  ceiling is 20 functions, 43 at the start.
+- Java's list (project 12.3): gained 0x446c10, 0x47f890, 0x48b8c0, 0x544cf0, 0x559790; none lost.
+  `func` equal 42,540 -> 42,840; no other kind of record gets worse. Java's facts: the same lists.
+- Plain against the project: gained 0x559790; lost 0x401630, 0x41fca0, 0x424020, 0x4615a0,
+  0x4eb450 and 0x740900. The first five call 0x401740, and each of them is gained in the fair
+  row. In the project 0x401740 returns (its `func` record has no `noreturn`): mercs2's
+  `ClearFalseNoReturn.java` cleared Java's mark there. So these five matched the project only
+  while ghidra-rs missed Java's own mark; plain Java prints what ghidra-rs prints now. 0x740900
+  is the function no longer made (cause 2).
+- `CORPORA=m8 tools/bars.sh` with the prelude of this build (`cksum` 4097712392, 1,002,251
+  bytes): the 57 result lines are those of `rust/target/constprop-ref/bars.out`, the base
+  branch's run (49 lines 8 / 8, 8 lines 7 / 7, silent 0 in all).
+- `cargo fmt --check` clean (desktop). `cargo test --release`: 334 passed, 0 failed in 22 result
+  lines, and `cargo clippy --release --all-targets -- -D warnings` clean (MacBook, the same
+  sources as the commit).
+- Time of the plain analysis with its facts on the desktop: 2 min 27 s at the start, 2 min 31 s
+  at the end; Java's import and analysis 618 s.
+
+## What is left
+
+The 20 M500 functions between the fair row and its ceiling, and the one of M8, by cause.
+
+| cause | functions | examples | Java class | state |
+|---|---|---|---|---|
+| the size of a `DAT_`, or a `_DAT_` that overlaps smaller symbols | 6 | 0x40ff50 (`DAT_0040fb97` in a code block), 0x4ceea0, 0x4ec930, 0x5c0a40, 0x5cdfe0, 0x5dce80 (both `DAT_00df8c00`) | `ConstantPropagationContextEvaluator.createData`: the order Java makes its data in | open; 0x5c0a40 and 0x4ec930 are in "The zero read from memory, and the two open groups traced" of the README |
+| the function's own stack variables, `local_` against `Stack_` | 5 | 0x40ad80, 0x4324b0, 0x53dcf0, 0x6b21e0, 0x6c3cb0 | `FunctionStackAnalysisCmd` | open; 0x4324b0 is traced in the same README section (a call through a register that holds an import's slot) |
+| a `JMP [slot]` function Java keeps plain, with the SecuROM stub in its body; here a thunk, and the stub a function | 3 | 0x48cc40, 0x4919f0 (its caller), 0x53c140 | `OperandReferenceAnalyzer` (java:293-315), `CreateThunkFunctionCmd.getReferencedFunction` | traced in part: 17 such functions at the base commit, with 16 or 32 bytes in Java (the jump and the stub; no function at the stub, checked on 0x48cc40). The Reference analyzer makes the thunk only where it has the jump among its instructions after the reference exists; the port goes by the functions added. How Java's body comes to hold the stub is not found |
+| a body of one direct jump the facts name a thunk, where Java's function is none | 1 | 0x5d58c0 (callee 0x6b3010) | `CreateThunkFunctionCmd.getReferencedFunction`: the target lay in another function's body | open: `thunk_of` agrees with Java here and the facts name by the body's shape. Of the 10 bodies the warning "thunks disagree" counted at the base commit, 0x430e40 and 0x6b3010 are plain in Java; the others were not checked, so naming by `thunk_of` alone is not shown to be the fix |
+| loud: a callee Function ID names with a C++ name | 2 | 0x75ff90, 0x7a54b0 | `FidAnalyzer`, `DemangledFunction.applyTo` | open, as before; at the base commit 502 functions both have carry another name that is no thunk's (`Swap`, `GetX`, `GRefCountBaseImpl` in Java), not all looked at |
+| a vftable symbol here, `PTR_DAT_00b5b030` in Java | 1 | 0x42c340 | `RttiAnalyzer` | not traced |
+| a callee Java has no function at (`func_0x00445750`) | 1 | 0x442c90 | `ClearFlowAndRepairCmd`: Java's listing has 0x445744-0x44586f undefined | not traced |
+| a function this build no longer makes | 1 | 0x740900 | Function Start Search's protected locations, `ClearFlowAndRepairCmd` | open, cause 2 |
+| M8: `___report_gsfailure` (0x9ef1dc) does not return in Java | 1 | 0x9eec5e | not traced: the name is not in `PEFunctionsThatDoNotReturn` | open |
+
+On the whole program the facts still differ in 1,363 `func` records (of 30,440 functions both
+have), 292 bodies, 629 overrides Java has and 147 it has not, and 191 and 126 functions only
+one side makes: 26 of the 126 are the stubs of the slot jumps above.
+
+## For the user to decide
+
+- **Java's false no-return of 0x401740 is the default now**, because it is Java's result. mercs2
+  clears it with a script; a consumer that wants the cleared state runs
+  `ghidra-rs edit … clear-false-noreturn` (the store row of the README), which had nothing to
+  clear before. mercs2's shadow check will see this change in its baseline.
+- **Which project reference the README's rows use.** The desktop's `rust/target/ghidra-ref` is
+  12.2. A 12.3 copy is in `rust/target/plain-parity/ref-project123`; `ghidra-ref` was left as it is.
+- **0x740900 and nine more functions** are lost to the rule that counts only the operands' own
+  references as evidence. The rule is Java's and moves every other count toward Java; taking it
+  back would bring the ten functions and the false mark of the import thunk 0xa74bec (133
+  overrides) back.
+- The "re-made owners" question of `DESIGN.md` was not touched.
