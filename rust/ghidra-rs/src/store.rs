@@ -351,7 +351,7 @@ impl Store {
         // Propagation, at the next `disassemble`
         moved.extend(an.purges_after_edit(img, &redo));
         touched.extend(redo);
-        an.walk_again(&touched, &moved);
+        an.walk_again(img, &touched, &moved);
         an.stack_purges(img);
         Ok(())
     }

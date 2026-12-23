@@ -710,6 +710,13 @@ impl Analysis {
                         break;
                     }
                     noreturn_seen.retain(|a| !again.contains(a));
+                    // codeDefined: every instruction analyzer has them again, also where the code is
+                    // back before the task ends
+                    for a in &again {
+                        if let Some(t) = a.checked_sub(an.code_lo).and_then(|o| told.get_mut(o as usize)) {
+                            *t = false;
+                        }
+                    }
                     let new: Vec<u64> =
                         an.funcs.difference(&before).copied().filter(|f| !an.bodies.contains_key(f)).collect();
                     for f in new {

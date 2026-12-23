@@ -52,7 +52,8 @@ Java's analyzer is an INSTRUCTION_ANALYZER at `REFERENCE_ANALYSIS.before()` x4 =
   operands (`Ins::own_refs`), but was not walked. Superseded: one flag for both.
 - **After a store.** `Store::apply` computes the purge of the functions it made or changed, and clears
   `walked` on what it edited and on the instructions that flow to a function it made, removed or marked
-  (`walk_again`). The next pass walks them; references already made stay, as in Java.
+  (`walk_again`), also through a pointer (`CALL [global]`). The next pass walks every function whose body
+  holds one: bodies a store set may share code. References already made stay, as in Java.
 
 `Task::SlotJumps` keeps only the thunk step, now at 600 (Java's Reference analyzer); the
 decode of the slots' targets is the walk's. On the other processors it stays whole, at 596.
@@ -65,8 +66,12 @@ no walk had (`walk_new`).
 - Java's order inside one batch: two threads take the functions as they come. Here the walks of a
   batch see one state of the program, and what they found is decoded after all of them.
 - The code that `disassemble` finds after the queue (targets of code constants, pointers, address
-  tables) is walked, but no function analyzer runs on it. Instructions cleared by Repair Flow
-  Damage and decoded again are walked after the queue only.
+  tables) is walked, but no function analyzer runs on it.
+- Superseded (2026-12-23): "Instructions cleared by Repair Flow Damage and decoded again are walked after
+  the queue only". What the repair hands to codeDefined (the cleared code that is back, and the
+  instructions with a data reference into it) goes to every instruction analyzer again, as in Java. Before,
+  one the analyzers had been told of stayed out: code only such a reference reaches was lost, and so was
+  a function at a computed call in it. Test: `repaired_code_goes_to_the_analyzers_again`.
 - Superseded (2026-12-22): "the walks run once, after the queue"; "functions behind computed calls
   are not made"; "code found after the walks is not walked"; "call fixups do not run".
 - The evaluators of the other processors (ARM, MIPS, PowerPC, RISC-V and the rest).
@@ -252,7 +257,7 @@ slots and the sizes of data accesses still come from the older walk. (Superseded
 and data accesses from the older walk", without the references.)
 
 A LOAD of another size than a pointer goes into `Ins::rw` and `Ins::load` only, not `Ins::refs`, as
-in `decode_ops`. `--references` writes both lists, so it still has the reference. Records equal to
+in `decode_ops`, and not into the references the Reference analyzer goes by (`Refs`). `--references` writes both lists, so it still has the reference. Records equal to
 Java's, by `tools/facts-diff.sh`, on mercs2 with ghidra-rs's functions (and with Java's):
 
 | build | equal on master, wrong now | wrong on master, equal now |
