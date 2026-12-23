@@ -2,8 +2,7 @@
 
 # Ghidra Software Reverse Engineering Framework
 
-> [!NOTE]
-> **AI-assisted fork changes** <sup>[About my tags](https://github.com/ztancrell)</sup>
+[![AI-assisted fork changes](https://raw.githubusercontent.com/ztancrell/ztancrell/main/imgs/ai-assisted-fork.svg)](https://github.com/ztancrell)
 
 Ghidra is a software reverse engineering (SRE) framework created and maintained by the 
 [National Security Agency][nsa] Research Directorate. This framework includes a suite of 
