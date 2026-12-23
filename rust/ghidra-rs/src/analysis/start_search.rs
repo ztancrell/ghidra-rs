@@ -73,6 +73,9 @@ pub(super) struct StartHits {
     pub(super) possible: BTreeSet<u64>,
     /// the matches of both at undefined bytes: to disassemble
     pub(super) disassemble: BTreeSet<u64>,
+    /// every accepted match outside defined data, taken or not (`codeLocations`,
+    /// FunctionStartAnalyzer.java:178-182, 305, 322): `Analysis::protected`
+    pub(super) protected: BTreeSet<u64>,
 }
 
 pub(super) fn matches(bytes: &[u8], pat: &[(u8, u8)]) -> bool {
@@ -414,10 +417,17 @@ impl Analysis {
                 for o in 0..d.len() {
                     let a = sec.addr + o as u64;
                     let at = (a - self.code_lo) as usize;
-                    if owner[at] != 0 || img.in_header(a) {
+                    if owner[at] == 3 || img.in_header(a) {
                         continue;
                     }
                     let Some(set) = sets.iter().find(|s| s.hit(d, o)) else { continue };
+                    // `codeLocations`, also at code
+                    if set.act.boundary || set.act.kind == StartAct::Func {
+                        self.protected.insert(a);
+                    }
+                    if owner[at] != 0 {
+                        continue;
+                    }
                     match set.act.kind {
                         StartAct::FuncAfterDefined => {
                             if o == 0 || owner[at - 1] != 0 {
@@ -482,6 +492,9 @@ impl Analysis {
             let (d, o) = (&s.data, (a - s.addr) as usize);
             let state = owner[(a - self.code_lo) as usize];
             for set in sets.iter().filter(|x| x.hit(d, o)) {
+                if set.act.boundary && state != 3 {
+                    hits.protected.insert(a);
+                }
                 if set.act.boundary && state == 0 {
                     hits.disassemble.insert(a);
                 }
@@ -493,13 +506,19 @@ impl Analysis {
                     StartAct::Boundary | StartAct::Nothing => continue,
                 };
                 // checkPreRequisites; at a function (`validcode="function"`) nothing is taken
-                if set.act.valid_function
+                if set.act.valid_function && !self.bodies.contains_key(&a)
                     || after && !self.after_defined(img, owner, a, &flows, pure_data)
                     || set.act.validcode > 0
                         && self
                             .valid_code_run(img, sl, p, owner, a, set.act.validcode)
                             .is_none_or(|n| n < set.act.validcode)
                 {
+                    continue;
+                }
+                if state != 3 {
+                    hits.protected.insert(a);
+                }
+                if set.act.valid_function {
                     continue;
                 }
                 let take = match state {
@@ -559,10 +578,27 @@ impl Analysis {
             for o in (0..sec.data.len()).step_by(4) {
                 let a = sec.addr + o as u64;
                 let covered = owner[(a - self.code_lo) as usize];
+                if covered == 3 {
+                    continue;
+                }
+                let act = sets.iter().find(|s| s.hit(&sec.data, o)).map(|s| s.act);
+                // `codeLocations`, also at code
+                if let Some(StartActs {
+                    kind: StartAct::Func | StartAct::PossibleFunc,
+                    thunk,
+                    validcode,
+                    valid_function,
+                    ..
+                }) = act
+                {
+                    if !thunk && validcode == 0 && !valid_function {
+                        self.protected.insert(a);
+                    }
+                }
                 if covered != 0 && !(img.lang.pairs_in_code && covered == 1) {
                     continue;
                 }
-                match (covered, sets.iter().find(|s| s.hit(&sec.data, o)).map(|s| s.act)) {
+                match (covered, act) {
                     // PPC_BE_patterns.xml: `thunk`, `validcode`, and `after="defined"` on a
                     // `<possiblefuncstart/>`, are not applied
                     (_, Some(StartActs { thunk: true, .. }))
@@ -694,7 +730,11 @@ impl Analysis {
             if !func && !possible {
                 continue;
             }
-            let take = match owner[(a - self.code_lo) as usize] {
+            let state = owner[(a - self.code_lo) as usize];
+            if state != 3 {
+                hits.protected.insert(a);
+            }
+            let take = match state {
                 0 => hits.disassemble.insert(a),
                 1 => !self.body_owner.contains_key(&a) && !self.in_function_above(owner, a, &flows),
                 _ => false,
@@ -724,8 +764,8 @@ impl Analysis {
         hits: StartHits,
         sweep: bool,
     ) {
+        self.protected.extend(&hits.protected);
         for &a in &hits.funcs {
-            self.protected.insert(a);
             let undefined = hits.disassemble.contains(&a);
             if !(undefined && sweep) {
                 self.funcs.insert(a);
@@ -782,6 +822,7 @@ mod tests {
     use super::{ditted, pair_hit, start_patterns, StartAct, GCC64_PATTERNS, POST_FILL, PRE_FILL};
     use crate::analysis::tests::bare;
     use crate::analysis::{Flow, Image, Section};
+    use crate::sleigh::Sleigh;
     use std::collections::{BTreeSet, HashSet};
 
     /// The labelled start patterns of x86win_patterns.xml: every one parses, a `.` nibble is
@@ -867,5 +908,63 @@ mod tests {
         assert!(sets[1].hit(&[0xc3, 0x90, 0xf3, 0x0f, 0x1e, 0xfa], 2));
         // a pattern without prepatterns matches anywhere
         assert!(!sets[2].hit(&d, 2) && sets[2..].iter().any(|s| s.hit(&d, 2)));
+    }
+
+    /// FunctionStartAction.applyActionToSet and CodeBoundaryAction.apply: every accepted match is a
+    /// protected location (`codeLocations`), at undefined bytes, at an instruction of a function
+    /// and for a possible start too.
+    #[test]
+    fn every_accepted_match_is_a_protected_location() {
+        let section =
+            |data: Vec<u8>| Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0, data };
+        // x86-32: `C3`, then a `<possiblefuncstart>` at a function and one at undefined bytes
+        let mut data = vec![0u8; 0x40];
+        for o in [0x10, 0x30] {
+            data[o] = 0xc3;
+            data[o + 1..o + 7].copy_from_slice(&[0x56, 0x8b, 0x74, 0x24, 0x08, 0xc3]);
+        }
+        let img = Image { sections: vec![section(data)], ..Image::default() };
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let ret = |a| (a, Flow::Return, None);
+        let (mut an, _) = bare(&[ret(0x10), ret(0x11), ret(0x30)], &[0x10, 0x11]);
+        an.code_hi = 0x40;
+        let mut owner = [0u8; 0x40];
+        [0x10, 0x11, 0x30].iter().for_each(|&a: &usize| owner[a] = 1);
+        let hits = an.start_hits_x86(&img, &owner, 0..0x40, &HashSet::new());
+        an.start_apply(&img, &sl, &mut sl.new_parse(), &mut owner, &mut Vec::new(), hits, false);
+        assert_eq!(an.protected, BTreeSet::from([0x11, 0x31]));
+
+        // x86-64: RET NOP, then PUSH RBP; MOV RBP,RSP: at an instruction, and at undefined bytes
+        let mut data = vec![0u8; 0x40];
+        for o in [0x10, 0x30] {
+            data[o..o + 7].copy_from_slice(&[0xc3, 0x90, 0x55, 0x48, 0x89, 0xe5, 0xc3]);
+        }
+        let img = Image { sections: vec![section(data)], lang: &crate::lang::x86::X86_64, ..Image::default() };
+        let sl = Sleigh::load(&Sleigh::sla_path("x86-64")).unwrap();
+        let (mut an, _) = bare(&[ret(0x12)], &[0x12]);
+        an.code_hi = 0x40;
+        let mut owner = [0u8; 0x40];
+        owner[0x12] = 1;
+        an.start_search_gcc64(&img, &sl, &mut sl.new_parse(), &mut owner, &mut Vec::new()).unwrap();
+        assert_eq!(an.protected, BTreeSet::from([0x12, 0x32]));
+
+        // PowerPC: `stwu r1,-16(r1)` as a start, `mflr r0` as a possible one
+        let xml = "<patternlist><pattern><data>0x9421fff0</data><funcstart/></pattern>\
+                   <pattern><data>0x7c0802a6</data><possiblefuncstart/></pattern></patternlist>";
+        let mut data = vec![0u8; 0x40];
+        for (o, w) in [(0x10, 0x9421_fff0u32), (0x14, 0x4e80_0020), (0x20, 0x9421_fff0), (0x24, 0x4e80_0020)] {
+            data[o..o + 4].copy_from_slice(&w.to_be_bytes());
+        }
+        for (o, w) in [(0x30, 0x7c08_02a6u32), (0x34, 0x4e80_0020)] {
+            data[o..o + 4].copy_from_slice(&w.to_be_bytes());
+        }
+        let img = Image { sections: vec![section(data)], lang: &crate::lang::ppc::PPC32BE, ..Image::default() };
+        let sl = Sleigh::load(&crate::lang::ppc::PPC32BE.sla_path()).unwrap();
+        let (mut an, _) = bare(&[ret(0x10)], &[0x10]);
+        an.code_hi = 0x40;
+        let mut owner = [0u8; 0x40];
+        owner[0x10] = 1;
+        an.start_search_mips(xml, &img, &sl, &mut sl.new_parse(), &mut owner, &mut Vec::new()).unwrap();
+        assert_eq!(an.protected, BTreeSet::from([0x10, 0x20, 0x30]));
     }
 }

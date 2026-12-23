@@ -187,15 +187,19 @@ instruction; on a language whose Constant Propagation is not ported (`Analysis::
 None) every folded one counts, as no walk will confirm it. `noreturn_reason` returns Java's explanation, and
 `GHIDRA_RS_NORETURN_DEBUG=<hex target>` prints the evidence against one function.
 `listed_noreturn` reads `PEFunctionsThatDoNotReturn`, as the ELF path reads its file; the
-hand-written list of nine names is gone. `Analysis::protected` holds the start search's function
-starts and `repair_flow_damage` protects them.
+hand-written list of nine names is gone. `Analysis::protected` holds every accepted match
+of the start searches, as `codeLocations` does (possible starts and matches at existing code too, on
+every processor), and `repair_flow_damage` protects them.
 Limits (`lean:` in the code): Create Thunks takes the targets of every call, not only of the
 instructions added; of jumps through a slot only an import's is a thunk there. With a function
 list (`--functions-from`) the functions are the entries, so the order does not change there.
 
 **Tests.** `a_read_behind_a_call_is_evidence_outside_a_function` and
 `known_noreturn_names_are_the_list_files` (`analysis/noreturn.rs`); the protected location in
-`repair_flow_damage_clears_only_unreferenced_fallthroughs` (`analysis.rs`).
+`repair_flow_damage_clears_only_unreferenced_fallthroughs` (`analysis.rs`);
+`every_accepted_match_is_a_protected_location` (`analysis/start_search.rs`);
+`a_function_of_a_vftable_behind_a_no_return_call_stays`, `a_loop_around_abort_does_not_return` and
+`functions_at_the_entries_are_made_in_address_order` (`tests/analysis.rs`).
 
 **Rows** (desktop, `rust/target/plain/{base,noret4}`; "before" is the base commit, so the
 thunks of cause 1 are in "after" too).
