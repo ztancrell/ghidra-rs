@@ -414,7 +414,7 @@ impl Analysis {
                 for o in 0..d.len() {
                     let a = sec.addr + o as u64;
                     let at = (a - self.code_lo) as usize;
-                    if owner[at] != 0 {
+                    if owner[at] != 0 || img.in_header(a) {
                         continue;
                     }
                     let Some(set) = sets.iter().find(|s| s.hit(d, o)) else { continue };
@@ -478,7 +478,7 @@ impl Analysis {
         // function is made right before it
         flows.extend(self.frame_refs.iter().filter(|r| r.2).map(|r| r.1));
         for a in addrs.filter(|&a| a >= self.code_lo && a < self.code_hi && a.is_multiple_of(4)) {
-            let Some(s) = img.block_of(a).filter(|s| s.exec) else { continue };
+            let Some(s) = img.block_of(a).filter(|s| s.exec && !img.in_header(a)) else { continue };
             let (d, o) = (&s.data, (a - s.addr) as usize);
             let state = owner[(a - self.code_lo) as usize];
             for set in sets.iter().filter(|x| x.hit(d, o)) {

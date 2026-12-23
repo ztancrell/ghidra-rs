@@ -28,7 +28,7 @@ on master `c5d2a6deb7`; the source line numbers below are that commit's.
 - **Loaders.** The brief counted 57; the tree has **62** files named `*Loader.java` under
   `Ghidra/**/src/main` (one more, `SkeletonLoader`, is a template in `GhidraBuild/`). 35 are
   concrete program loaders. ELF, PE, Mach-O (first slice: x86-64 and arm64 executables and
-  objects, no chained fixups; `../ports/macho.md`), Raw Binary, Intel HEX and Motorola HEX
+  objects, chained fixups with them; `../ports/macho.md`), Raw Binary, Intel HEX and Motorola HEX
   (`../ports/raw-hex.md`) are in part, `.gdt` through its own reader. Superseded: "Mach-O in
   `disasm` only" (`../ports/macho.md`).
 - **Analyzers.** 142 as counted (`SkeletonAnalyzer` in `GhidraBuild/` is the 143rd, a template).
@@ -237,7 +237,7 @@ ghidra-rs also loads one format this tree has no loader for: the PSP PRX (`psp.r
 |---|---|---|---|---|---|
 | `ElfLoader` (Base) | ELF | 218; `ElfProgramBuilder` 3,821; package `elf` 13,378 | **in part**: `Image::from_elf` (x86-64), `from_elf_aarch64`, `from_elf_arm` (`analysis.rs`) and `from_elf_ppc32` (`analysis/ppc.rs`), each a subset of `ElfProgramBuilder`; the generic one is on branch `breadth-p0`. Wave 1 added the MIPS, PowerPC 64 and RISC-V machines (`lang/mips.rs`, `lang/ppc.rs`, `lang/riscv.rs`; `../ports/mips-elf.md`, `../ports/ppc64.md`, `../ports/riscv.md`) | yes: the main format | Debian `ls` per architecture; clang and Go builds (section 1) |
 | `PeLoader` (Base) | PE and PE32+ | 1,121; package `pe` 32,463 | **in part**: `Image::from_pe` (`analysis.rs:98`) reads a PE32: sections, exports, imports. A PE32+ only in `disasm`, through the `object` crate | yes | installed mingw-w64-gcc 16.2.0; wine's DLLs; `GhidraDocs/GhidraClass/ExerciseFiles/WinhelloCPP/WinHelloCPP.exe` (PE32) |
-| `MachoLoader` (Base) | Mach-O | 675; `MachoProgramBuilder` 1,846; package `macho` 18,530 | **in part**: first slice in `analysis/macho.rs`, x86-64 and arm64 executables and objects, for `analyze` and `disasm`; no chained fixups (`../ports/macho.md`; Superseded: "`disasm` only, through the `object` crate; nothing of `MachoLoader` is cited in `src`") | yes | installed Go (`darwin/amd64`, `darwin/arm64`); installed clang emits Mach-O objects for both |
+| `MachoLoader` (Base) | Mach-O | 675; `MachoProgramBuilder` 1,846; package `macho` 18,530 | **in part**: first slice in `analysis/macho.rs`, x86-64 and arm64 executables and objects, for `analyze` and `disasm`, with chained fixups (`analysis/macho/chained.rs`, `../ports/macho.md`; Superseded: "no chained fixups"; Superseded: "`disasm` only, through the `object` crate; nothing of `MachoLoader` is cited in `src`") | yes | installed Go (`darwin/amd64`, `darwin/arm64`); installed clang emits Mach-O objects for both |
 | `BinaryLoader` (Base) | raw bytes at a base address, language chosen by the caller | 414 | **in part**: `analysis/raw.rs`, the caller names the language and base address; memory blocks and symbols of the three loaders identical to Java 12.3 on 11 files (`../ports/raw-hex.md`; Superseded: "not: `main.rs` has no flag for a language or a base address") | yes: all firmware without a container | any file; `objcopy -O binary` (installed) |
 | `IntelHexLoader` (Base) | Intel HEX | 297 | **in part**: `analysis/hex.rs` (`../ports/raw-hex.md`; Superseded: "not") | yes: microcontroller firmware | `objcopy -O ihex` of any ELF (installed binutils lists `ihex`) |
 | `MotorolaHexLoader` (Base) | Motorola S-record | 455 | **in part**, with Intel HEX (`../ports/raw-hex.md`; Superseded: "not") | yes: the same | `objcopy -O srec` |
@@ -587,14 +587,17 @@ Queued first (2026-12-14, the user's decision), before item 1:
    (`Image::block_exec`): the analyzers move to it in items 1 and 4.
    Then, as its own commit (2026-12-22, the user's decision): load an ELF file with addresses past
    32 bits (`Image::from_elf`, `RelocCx`, `Reloc` and the handlers of `lang/`; section 4.1, "Left
-   as it was"). Built (2026-12-22, on the branch `w2-elf-64bit`, not merged; the same note, "Addresses
-   past 32 bits"): files linked above 4 GiB import as in Java, and no sample below moves.
-2. Mach-O chained fixups (`LC_DYLD_CHAINED_FIXUPS`), measured on an lld-linked executable.
+   as it was"). **Done** (2026-12-22, merged to master as `613f74c4ac`; the same note, "Addresses
+   past 32 bits"; Superseded: "Built, not merged"): files linked above 4 GiB import as in Java, and
+   no sample below moves.
+2. Mach-O chained fixups (`LC_DYLD_CHAINED_FIXUPS`), measured on an lld-linked executable. **Done**
+   (2026-12-23, merged to master from `w2-macho-fixups`; [ports/macho.md](../ports/macho.md),
+   "Chained fixups"; Superseded: "Built, not merged"): the lld-linked files import as in Java, byte for byte. Superseded: "refused".
 
 | # | Item | Needs | Owns | Check and input | Java lines |
 |---|---|---|---|---|---|
 | 1 | Function Start Search for every family: the pre-search, After Code, After Data and the function variant, every pattern-file feature, the `patternconstraints.xml` trees | wave 1 item 2 | `analysis/startsearch.rs` | functions against Java on the samples of the 5 families in | about 1,300 |
-| 2 | `ConstantPropagationAnalyzer` with `SymbolicPropogator`, processor-neutral (first slice built on `w2-constprop`: x86, x86-64, AArch64; left: the run inside the queue at 596, with call fixups and the code found after the walks) | wave 1 item 2 | `analysis/constprop.rs` | references against Java, on the x86 PE and the x86-64 ELF first | about 4,200 |
+| 2 | `ConstantPropagationAnalyzer` with `SymbolicPropogator`, processor-neutral (first slice **done**, merged to master as `44f9ab39aa`: x86, x86-64, AArch64; Superseded: "built on `w2-constprop`"; left: the run inside the queue at 596, with call fixups and the code found after the walks) | wave 1 item 2 | `analysis/constprop.rs` | references against Java, on the x86 PE and the x86-64 ELF first | about 4,200 |
 | 3 | Thunks and entries: `CreateThunkAnalyzer` with all of `CreateThunkFunctionCmd`, `FunctionAnalyzer`, `ExternalEntryFunctionAnalyzer`, `EntryPointAnalyzer`'s do-later set, the generic GOT and PLT markup | wave 1 item 2 | `analysis/thunks.rs` | thunks against Java on the ELF samples | about 2,600 |
 | 4 | The reference analyzers: `OperandReferenceAnalyzer` in full, `ScalarOperandAnalyzer`, `ElfScalarOperandAnalyzer`, `DataOperandReferenceAnalyzer` | wave 1 item 2 | `analysis/refs.rs` | references against Java | about 1,800 |
 | 5 | The analyzers that run the decompiler: Decompiler Switch Analysis, Call Convention ID, Parameter ID; the Call-Fixup Installer and its change variant | the decompiler, x86 first | `analysis/decomp_driven.rs` | switch tables and conventions against Java on M500 | about 2,000 |
