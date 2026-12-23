@@ -65,7 +65,7 @@ flags only.
 ## Measurements (2026-12-22)
 
 Against Java 12.3's import (`tools/elf-import-ppc64.sh`, `tools/elf-import-riscv.sh`,
-`tools/mips-elf-ref.sh`), before (master 32bf6ca49b) and after. A block counts where start, size,
+`tools/mips-elf-ref.sh`), before (master 37ba02980a) and after. A block counts where start, size,
 name and permissions are Java's.
 
 | input | blocks before / after / Java | symbols before / after / Java |
@@ -197,7 +197,7 @@ takes `ldrb; adr; add; br` only, and this switch has the `adr` before the `ldrb`
 - **EXTERNAL near 4 GiB**: the hand-made x86-64 file with its last block about 50 KiB below 4 GiB has the block
   at 0xffff4000, as Java has it. Superseded: at 0x1000.
 - **The samples above** (26 ELF files): the same import, functions, instructions and warnings as
-  master `eda95cd7b8`; PowerPC 32 stays at 424 functions and 31,613 instructions. `Mercenaries2.analysis.exe`:
+  master `7b6c9c43d9`; PowerPC 32 stays at 424 functions and 31,613 instructions. `Mercenaries2.analysis.exe`:
   the same functions and facts. The facts of the 14 x86-64 binaries are the same, and so are
   `elf64-decomp.sh` (798 / 817) and the 57 lines of `CORPORA=m8 bars.sh`.
 - **The decompiler** takes the addresses, `elf-xml` too: with the zero padding of addresses left out,

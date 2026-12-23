@@ -42,7 +42,7 @@ claims. A processor without one keeps the older walk of `analysis/propagate.rs`.
 `tools/ghidra/DumpReferences.java` writes Java's references of every instruction but the direct
 flows; `tools/refs-diff.sh <java> <ghidra-rs>` compares source, target and class (RW, DATA, CALL,
 JUMP; a PARAM counts as DATA). ghidra-rs got Java's function list with `--functions-from`.
-"Before" is master `32bf6ca49b` with only the dump added.
+"Before" is master `37ba02980a` with only the dump added.
 
 ```sh
 ghidra-rs analyze <file> --sla <x86.sla> --functions-from <java entries> --references out.refs

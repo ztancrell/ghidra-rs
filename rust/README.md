@@ -31,14 +31,14 @@ milestone (`../DESIGN.md`, "Milestones"), from the last measurements:
 | Milestone | State | Measured |
 |-----------|-------|----------|
 | 1. Load, decode, p-code | done | identical to the C++ SLEIGH engine on ls, libcrypto, libLLVM |
-| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-07, desktop, branch `own-gap` on master `9af12022f8`, "The own-facts gap on master `9af12022f8`"): 452 / 499 (90.6%) with Java's function list (2026-12-09, branch `own-gap-both` on master `30db070b4e`: the suspect-constant rule, the zero read from memory and a register's own symbol for no value, "Both rules together"; Superseded: 447 / 499 (89.6%) on branch `own-gap2` alone, "The suspect-constant rule", and 447 / 499 on branch `own-gap3` alone, "The zero read from memory, and the two open groups traced"; 442 / 499 (88.6%), 2026-12-07) and 265 / 499 (53.1%) with plain discovery (not rerun with these rules) (after master `4c6e25c532` merged) (with `--exports`, "The loader's purge of an import"). Superseded (2026-12-06): 425 / 499 (85.2%) with Java's function list on master `f86c2fdf00` (branch `own-silent`), 423 / 499 (84.8%) on branch `m3-rest` with master `a0dd7ff5e3`; the two together are not measured at this merge. With plain discovery 255 / 499 (51.1%) on both. Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `a0dd7ff5e3`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `6c9cb9438e`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `1ee3fe1ee7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
-| 3. Decompiler | most stages ported | M500 with Java's facts on branch `m3-loud5` with master `57b9fda692` merged (desktop, 2026-12-07, `d0dc9d1579`, "Java-facts gap, the float-extension join"): 487 / 499 (97.6%; loud 3, silent 9) against the Java C captured on the Mac; Superseded: 484 / 499 (loud 6, silent 9), branch `m3-rest` with master `a0dd7ff5e3` merged (desktop, 2026-12-06, "`m3-rest` brought up to master"), the code of master `57b9fda692`; 480 / 499 (loud 10, silent 9), master `a0dd7ff5e3` before `m3-rest`; 489 / 499, 0 silent, against an earlier capture not on the desktop now; branch `m3-rest` 493 / 499 (2026-11-25), against that earlier capture too; branch `m3-loud6` (from `m3-rest` with master merged in) 494 / 499 and branch `m3-loud5` (from `m3-loud6`) 496 / 499 (MacBook, 2026-12-04), against that earlier capture too |
+| 2. Analysis (mercs2 scripts) | done; own facts gap open | own facts on M500 (2026-12-07, desktop, branch `own-gap` on master `cd7881ad85`, "The own-facts gap on master `cd7881ad85`"): 452 / 499 (90.6%) with Java's function list (2026-12-09, branch `own-gap-both` on master `95238e9f47`: the suspect-constant rule, the zero read from memory and a register's own symbol for no value, "Both rules together"; Superseded: 447 / 499 (89.6%) on branch `own-gap2` alone, "The suspect-constant rule", and 447 / 499 on branch `own-gap3` alone, "The zero read from memory, and the two open groups traced"; 442 / 499 (88.6%), 2026-12-07) and 265 / 499 (53.1%) with plain discovery (not rerun with these rules) (after master `9674b7a021` merged) (with `--exports`, "The loader's purge of an import"). Superseded (2026-12-06): 425 / 499 (85.2%) with Java's function list on master `29b6dd32da` (branch `own-silent`), 423 / 499 (84.8%) on branch `m3-rest` with master `173abbeb50`; the two together are not measured at this merge. With plain discovery 255 / 499 (51.1%) on both. Plain discovery against Java's auto-analysis list (23,323 functions, branch `disc-ptr`): 23,137 in both, 186 Java only, 107 ghidra-rs only. Superseded: 420 / 499 and 254 / 499 (master `173abbeb50`, 2026-12-06); 419 / 499 and 254 / 499 (branch `disc-ptr` and master `d9a1b8d600`, 2026-12-06); 418 / 499 and 246 / 499 (branch `facts-gap3` on `3fbc8a3fe7`, 2026-12-06); 417 / 499 and 246 / 499 (2026-12-05) |
+| 3. Decompiler | most stages ported | M500 with Java's facts on branch `m3-loud5` with master `26613185f2` merged (desktop, 2026-12-07, `e374bc604f`, "Java-facts gap, the float-extension join"): 487 / 499 (97.6%; loud 3, silent 9) against the Java C captured on the Mac; Superseded: 484 / 499 (loud 6, silent 9), branch `m3-rest` with master `173abbeb50` merged (desktop, 2026-12-06, "`m3-rest` brought up to master"), the code of master `26613185f2`; 480 / 499 (loud 10, silent 9), master `173abbeb50` before `m3-rest`; 489 / 499, 0 silent, against an earlier capture not on the desktop now; branch `m3-rest` 493 / 499 (2026-11-25), against that earlier capture too; branch `m3-loud6` (from `m3-rest` with master merged in) 494 / 499 and branch `m3-loud5` (from `m3-loud6`) 496 / 499 (MacBook, 2026-12-04), against that earlier capture too |
 | 4. More processors, project DB | in part | MIPS-1, -2, -5 done; on the retail SOCOM `BOOT.BIN` (2026-12-09): MIPS-3 13,592 / 13,593 of Java's functions, 13,559 with Java's body (switch tables by pattern), MIPS-4 first step 500 / 500 `print C` identical on `socom-retail500`, 49 / 50 on `socom-retail50` (branch `mips-m4-all`; Superseded: 499 / 500 before the join of two call inputs, and the beta's 11,398 / 11,399 and 497 / 500); AArch64 step 1 (2026-12-05): `disasm` identical to the C++ engine on 23,973 / 23,973 words of Debian's arm64 `ls`; AArch64 step 4 (2026-12-14, branch `aarch64-s4`, [docs/ports/aarch64.md](../docs/ports/aarch64.md)): `analyze` finds 438 / 439 of Java 12.3's functions on it, 0 extra (GCC Exception Handlers' references and disassembly, the loader's `.got` pointers, Function Start Search After Data, Shared Return Calls after the no-return analyzer), and `print C` is identical to `decomp_dbg` on 93 / 100 sampled functions of it, loud 7, silent 0 (Superseded: step 3's 430 / 439, 6 extra, its FDE rule and "decompiler not started", "AArch64, step 3"; step 2's 258 / 439, 0 extra); PowerPC step 1 (2026-12-14): `disasm` identical to the C++ engine on 34,248 / 34,248 words of Debian ports' powerpc `ls` (PowerPC:BE:32:default, the first big-endian target), PowerPC step 2 (2026-12-14): `analyze` finds 406 / 433 of Java 12.3's functions on it, 7 extra, with GCC Exception Handlers' disassembly at the FDEs and Repair Flow Damage on (no thunks, switch recovery or address analyzer yet: "PowerPC, step 2"; Superseded: 330 / 433, 11 extra, the repair off, "PowerPC, step 1"); PowerPC step 3 (2026-12-14, branch `ppc-s3`, [docs/ports/ppc.md](../docs/ports/ppc.md)): `analyze` finds 414 / 433 with 10 extra and 31,613 of the 31,630 instructions of Java (the `bctr` switch cases come from the jump-table recovery of the decompiler), and the decompiler takes big-endian code: `print C` is identical to `decomp_dbg` on 94 of the 99 sampled functions the reference finishes, 5 loud, 0 silent (Superseded: 0 loud and 5 silent, before the one family of differences stopped loudly; 406 / 433 with 7 extra and 26,771 instructions in step 2, and "decompiler not started"); ARM step 1 (2026-12-14, branch `arm32-s1`): `disasm` identical to the C++ engine on the whole `.text` of Debian's armhf `ls`, as an ARM sweep (17,762 decoded) and as a Thumb sweep (20,798), 0 differing lines; `analyze` finds 185 / 283 of Java 12.3's functions on it, 13 extra (no pattern search, ARM constant analyzer or PLT thunks yet: "ARM, step 1"), decompiler not started (Superseded: "ARM (32-bit) not started"); ARM step 2 (2026-12-14, branch `arm32-s2`, [docs/ports/arm.md](../docs/ports/arm.md)): `analyze` finds 278 / 283 of Java 12.3's functions on it, 8 extra (Function Start Search with ARM_LE_patterns.xml, the PLT thunks, the `tbb`/`tbh` tables by pattern, the code behind the pointers in data; Superseded: step 1's 185 / 283, 13 extra), and `print C` is identical to the C++ reference on 86 of the 88 functions it finishes of a sample of 100, ARM and Thumb (loud 2, silent 0; Superseded: "decompiler not started"); SLEIGH engine gaps (2026-12-14, branch `w1-engine`, [docs/ports/sleigh-engine.md](../docs/ports/sleigh-engine.md)): `crossbuild`, `inst_next2`, word-addressed and truncated spaces, flowref and flowdest; text and p-code identical to the C++ engine on clang Hexagon, avr8 and truncated MIPS n32 code, and on 6 of Toy's 13 specs (the other 7 differ in 20 lines, a 2-parse fault of the C++ engine; 0 against a build with 8 parses); a misaligned instruction or one whose handles do not resolve now decodes with no p-code; Raw Binary, Intel HEX and S-record loaders (2026-12-14, branch `w1-rawhex`, [docs/ports/raw-hex.md](../docs/ports/raw-hex.md)): `--processor`, `--loader` and the `--loader-*` options; memory blocks identical to Java 12.3's loaders on 78 / 78 of 11 files, symbols 49 / 49; Mach-O first slice (2026-12-14, branch `w1-macho`, [docs/ports/macho.md](../docs/ports/macho.md)): x86-64 and arm64 executables, objects and universal files load as Java 12.3 imports them, line for line and byte for byte on 6 samples (Go `darwin/amd64` and `darwin/arm64`, clang objects), and `disasm` of the Go samples' `__text` is identical to the C++ engine; no chained fixups yet; MIPS ELF step 1 (2026-12-14, branch `w1-mips-elf`, [docs/ports/mips-elf.md](../docs/ports/mips-elf.md)): `analyze` takes a MIPS ELF as `MIPS:LE:32:default`, `MIPS:BE:32:default` or `MIPS:LE:64:default` (an `e_flags` word of another language is refused); `disasm` identical to the C++ engine on `mips32le.sla`, `mips32be.sla` and `mips64le.sla`, the image identical to Java 12.3's import on six inputs, and 312 / 325, 326 / 338 and 260 / 344 of Java's functions on Debian's mipsel, mips and mips64el `ls`, none extra; PowerPC 64 (2026-12-14, branch `w1-ppc64`, [docs/ports/ppc64.md](../docs/ports/ppc64.md)): `PowerPC:LE:64:A2ALT` and `PowerPC:BE:64:A2ALT`, ELFv2 and ELFv1; `disasm` identical to the C++ engine on the `.text` of Debian's ppc64el and ports' ppc64 `ls` (226,184 and 166,682 lines), and `analyze` finds 274 / 285 and 433 / 436 of Java 12.3's functions on them; decompiler not started; RISC-V (2026-12-14, branch `w1-riscv`, [docs/ports/riscv.md](../docs/ports/riscv.md)): `RISCV:LE:64:default` and `RISCV:LE:32:default` load an ELF, the bytes of the image identical to Java 12.3's import on six inputs, and `analyze` finds 277 / 306 of Java's functions `disasm` identical to the C++ engine, text and p-code, on its four inputs with the engine merged (Superseded: 21 `csreg` p-code lines on the branch), on Debian's riscv64 `ls`, 0 extra, and 1,717 / 1,720 on a Go build; project store in part |
 
 There is no single overall percentage: two of four milestones are done, and the open work
 in 3 and 4 is not sized. The `m3-rest` `tools/bars.sh` pass is measured (2026-12-07, desktop):
-branch `m3-rest` `6138e2c2fb` against master `f86c2fdf00`, the same scripts, reference and
-ref-cache, 133 / 133 summary lines equal to master `f86c2fdf00` (summaries in the desktop main
+branch `m3-rest` `9877c581c4` against master `29b6dd32da`, the same scripts, reference and
+ref-cache, 133 / 133 summary lines equal to master `29b6dd32da` (summaries in the desktop main
 checkout: `rust/target/bars/m3-rest-2026-12-07/m3-rest.summary.out` and `master.summary.out`).
 Superseded: "Waiting: the `m3-rest` `tools/bars.sh` pass (not rerun after the merge of
 master ...)" (until 2026-12-07). Waiting: the user's confirmation of the MIPS
@@ -578,7 +578,7 @@ What discovery does, after Ghidra's analyzers:
 ### Match against Ghidra (Mercenaries2.analysis.exe)
 
 Compared on 2026-11-12 (7.4 MB `.text`), with constant propagation feeding `callees`,
-`callers` and `data_refs` (before it, from master 30a12f881a, in brackets). The
+`callers` and `data_refs` (before it, from master 5c1c5edd3a, in brackets). The
 `--functions-from` reference is a fresh ExportFunctions/ExportGaps run on the current mercs2
 analysis project (37,635 functions, after ClearFalseNoReturn and AddRelocatedEntries); the
 pipeline's `build/functions*.csv` from 2026-10-14 predate those steps. Column rates are over the functions both sides have.
@@ -910,7 +910,7 @@ By cause:
 
 `tools/abi-ledger.csv` judges the shadow diff by safety rather than agreement with Java (see
 `../DESIGN.md`). It has a row for every row of the shadow run of 2026-11-20 (ghidra-rs
-b6b02b2ca5, the script's command and diff reproduced outside the mercs2 tree, against mercs2's
+65537fb527, the script's command and diff reproduced outside the mercs2 tree, against mercs2's
 `config/abi_callers.csv` and `config/register_abi.csv` of 2026-11-18 14:43): same 56,099,
 differ 124, Java only 152, ghidra-rs only 800, so 1,076 diff rows. 200 of them were judged
 before, with the same statuses on both sides (none changed); 76 differ / Java-only rows and the
@@ -923,7 +923,7 @@ the original's own code (through its entry JMP) writes every clobber, the rule b
 apply; it is not a path-by-path proof. mercs2's abi_test callee trace (`build/abi_callees.csv`)
 lists 19 contracts and their callees but no call sites, so it settles no row: every truth comes
 from the disassembly and the contracts. (Superseded: the first ledger, of the run at ghidra-rs
-bd56d2f09a against mercs2 395ba6b, had the 58 differ and 174 Java-only rows; same 55,362,
+43b3816c43 against mercs2 395ba6b, had the 58 differ and 174 Java-only rows; same 55,362,
 ghidra-rs only 309, not in the ledger then.)
 
 Against the bar (no row where ghidra-rs is wrong on the unsafe side), as of that run:
@@ -954,20 +954,20 @@ byte for byte the same. The `data-pointer-missed` rows (data sites in vtables no
 references, e.g. 0xbcd238) are still missing: they need the slot itself as a reference, which
 only `--data-pointers` makes.
 
-Remeasured 2026-12-07 (branch `abi-missing` merged with master 57b9fda692, and a build of
-master 57b9fda692 to compare; reference: mercs2 35a7de4's `config/abi_callers.csv`,
+Remeasured 2026-12-07 (branch `abi-missing` merged with master 26613185f2, and a build of
+master 26613185f2 to compare; reference: mercs2 35a7de4's `config/abi_callers.csv`,
 `register_abi.csv` and `securom_functions.csv`, of 2026-11-18; the x86.sla built from this
 repo; outputs and the script in `rust/target/abi-2026-12-07/`): same 56,103, differ 123, Java
 only 149, ghidra-rs only 765, for both binaries; no status row differs between them. Of the
 ledger's missing site rows, 36 are still missing (`data-pointer-missed` 18,
 `missed-code-undecoded` 14, `missed-ref-securom-section` 4) and nine are the same as Java's
 now (the six of 2026-12-04 below, and 0x672e30 at 0xbcd260, 0x5ffb10 at 0x4cd401, 0x5ffe90 at
-0x4cd3e5). The drop from 39 to 36 comes from master's commits since e4222f9bf3, not from this
+0x4cd3e5). The drop from 39 to 36 comes from master's commits since a6007de44e, not from this
 branch. The branch's only effect on the output is two lines of contract 0x84af20 (sites
 0x416dd0 and 0x6aef80, `unknown` on both sides), now byte-equal to Java's: they name the
 vftable slot (`DATA reference from 00b572e8`, `00b5869c`) and EDX alone, where master
-57b9fda692 writes "no references" and ECX and EDX. (Superseded: remeasured 2026-12-04, branch
-`abi-missing`, master e4222f9bf3, the same reference files of 2026-11-18 14:43, the x86.sla
+26613185f2 writes "no references" and ECX and EDX. (Superseded: remeasured 2026-12-04, branch
+`abi-missing`, master a6007de44e, the same reference files of 2026-11-18 14:43, the x86.sla
 built from this repo: same 56,101, differ 124, Java only 150, ghidra-rs only 782; of the
 ledger's missing site rows, 39 still missing (`missed-code-undecoded` 16, `data-pointer-missed`
 19, `missed-ref-securom-section` 4) and six the same as Java's (0x60dbc0 at 0xbbc0bc, 0x640d00
@@ -984,7 +984,7 @@ and no CompleteObjectLocator pointer stands before them. Which Java analyzer mak
 pointers is not established (not examined: the references Create Address Tables sees when it
 runs in Java's order, against all of them here).
 
-The 19 `data-pointer-missed` sites traced (2026-12-04, master e4222f9bf3, branch
+The 19 `data-pointer-missed` sites traced (2026-12-04, master a6007de44e, branch
 `abi-missing2`; no code change). The shadow diff of that master: same 56,101, differ 124, Java
 only 150, ghidra-rs only 782; 39 site rows of the ledger are still missing (19 + 16 + 4), and
 six more are stale and marked so in the ledger (0x60dbc0 at 0xbbc0bc, 0x640d00 at 0xbc2d1c,
@@ -1021,13 +1021,13 @@ references `address_tables` goes by on its first pass:
   Superseded (2026-12-09): the order comes from ghidra-rs's own discovery, see "Address
   tables of own discovery" below.
 
-2026-12-07 (master 57b9fda692 with `abi-missing`, "Remeasured 2026-12-07" above): 36 site
-rows still missing, 18 of them `data-pointer-missed`; master's commits since e4222f9bf3 found
+2026-12-07 (master 26613185f2 with `abi-missing`, "Remeasured 2026-12-07" above): 36 site
+rows still missing, 18 of them `data-pointer-missed`; master's commits since a6007de44e found
 one of the 19 traced slots (0x672e30 at 0xbcd260) and two of the 16 `missed-code-undecoded`
 sites (0x5ffb10 at 0x4cd401, 0x5ffe90 at 0x4cd3e5).
 Superseded (2026-12-09): 23 site rows missing, 5 of them `data-pointer-missed`, see below.
 
-**Address tables of own discovery** (2026-12-09, branch `abi-order` on master db9cf6ccae;
+**Address tables of own discovery** (2026-12-09, branch `abi-order` on master 11d0ea5ac6;
 `../DESIGN.md`, Decided, 2026-12-09, way (b)). With seeds, `--abi-callers` runs
 `Analysis::run` without them first: ghidra-rs's own discovery, whose task queue runs Create
 Address Tables at 899 against the references of the code decoded by then, as Java's does.
@@ -1040,16 +1040,16 @@ runs).
 Without seeds nothing changes, and `--facts`, `--functions`, `--gaps` and the store do not
 take the tables.
 
-Measured as on 2026-12-07 (the same reference files of mercs2 35a7de4; master db9cf6ccae
+Measured as on 2026-12-07 (the same reference files of mercs2 35a7de4; master 11d0ea5ac6
 rebuilt and rerun first; outputs and the script in `rust/target/abi-2026-12-09/`):
 
 | | same | differ | Java only | ghidra-rs only | site rows missing |
 |---|---|---|---|---|---|
-| master db9cf6ccae | 56,103 | 123 | 149 | 765 | 36 (`data-pointer-missed` 18) |
+| master 11d0ea5ac6 | 56,103 | 123 | 149 | 765 | 36 (`data-pointer-missed` 18) |
 | branch `abi-order` | 56,125 | 121 | 129 | 758 | 23 (`data-pointer-missed` 5) |
 
 Superseded: same 56,103, differ 123, Java only 149, ghidra-rs only 765 and 36 missing site
-rows (2026-12-07, and master db9cf6ccae on 2026-12-09) as the current numbers.
+rows (2026-12-07, and master 11d0ea5ac6 on 2026-12-09) as the current numbers.
 
 - 13 of the 18 vtable slots are sites now, each with Java's status, and the 7 `output:` rows
   that go with them (20 Java-only rows gone: 9 `unknown`, 7 `unconcluded`, 4 `trivial`).
@@ -1574,7 +1574,7 @@ exists here: `create_function` never makes a function without an instruction, an
 saved audit has no `removed_empty` row either). The shadow check
 (`mercs2-decomp/tools/ghidra-rs-shadow.sh`: `analyze --functions-from build/functions.csv
 --abi-callers`, with the installed x86.sla) writes the same file as a build of the commit
-before this one, e384aa0276 (56918 lines, `cmp`; "Project store" above records 56966 lines for
+before this one, b26d00daaf (56918 lines, `cmp`; "Project store" above records 56966 lines for
 the store branch; that difference is not from this change).
 
 `export --store <file>` takes a store of version 2 only, and only one made on the same binary
@@ -1950,7 +1950,7 @@ Setting up the Mac (macOS 26, Intel, Homebrew in `/usr/local`):
 - The clone: the desktop has the git remote `mac` (`ssh://192.168.254.18/Users/zpt/ghidra-rs`),
   and the Mac clone has `receive.denyCurrentBranch updateInstead`.
 
-Acceptance on master 95bbb60e89 (2026-11-15), the Mac with `JOBS=16`, `TIMEOUT=120`: all 45 M8
+Acceptance on master 909c3edb78 (2026-11-15), the Mac with `JOBS=16`, `TIMEOUT=120`: all 45 M8
 lines equal the desktop's master lines (`r5dtlocksv` and `r5slock` 6 / 8, `r5s` 3 / 8, `fs-*`
 7 / 7, the rest 8 / 8), in 278 s. Six M500 checks equal the bars above: `heritage` 500 / 500
 (264 s), `s6` 499 / 499 (336 s), `r5` 497 / 498 (338 s), `s7t` 493 / 499 (341 s), `s8r`
@@ -3146,7 +3146,7 @@ S3 500 / 500, S4 and S6 499 / 500, S8 rules off 499 / 499 and rule stage 498 / 4
 **R5 slice 2 (in part) and the merge with stack heritage** (branch `m3-r5b`, 2026-11-14).
 Superseded: "Left for R5: `RuleLoadVarnode`/`RuleStoreVarnode`" above, and "LOADs and STOREs
 through the stack pointer stay unconverted until R5's `RuleLoadVarnode`/`RuleStoreVarnode`" in
-"Stack heritage" below. `master` 836d04baee is merged in (one conflict, `tools/r1-options.sh`,
+"Stack heritage" below. `master` 03f3d87e97 is merged in (one conflict, `tools/r1-options.sh`,
 both sides kept).
 
 - `ghidra-rs/src/decomp/rules/stackvars.rs`: the rules `loadvarnode` and `storevarnode` (group
@@ -3330,7 +3330,7 @@ not merge speculatively); the S7 print with `target/stack-lock.txt`
 Superseded: "symbols" in stage S7's not-ported list (for locked parameters only) and
 "the STORE guards of `StackAffectingOps`" there (now a loud error).
 
-Merged with master 9272a2f7d4 (S7 part one, S8 part two) and every bar rerun on the merged
+Merged with master 765fd284bb (S7 part one, S8 part two) and every bar rerun on the merged
 binary: M8 8 / 8 in all 24 checks; M500 stack check 498 / 499 (miss 0x40ad80; superseded:
 496 / 499 above), `funclink` and `heritage` 500 / 500, S3 paramdouble 500 / 500, switch corpus
 1,947 / 2,050, S4 and the four S6 checks 499 / 500 each (0x4c48d0, which the reference does not
@@ -3387,7 +3387,7 @@ M500 and the other bars were not rerun on that tree (superseded: verified on `m3
 docs/plans/m3-decompiler.md, "Tail", "Switch case labels". Superseded: `namevars` in this list (ported: names check, `print map` after
 `namevars`, M8 8 / 8 and 8 / 8, M500 498 / 499 (99.8 %) rules on and 493 / 499 (98.8 %) types on).
 
-Merged with master 836d04baee (stack heritage): `print map` and the use-limit test of
+Merged with master 03f3d87e97 (stack heritage): `print map` and the use-limit test of
 `inputprototype` read the local scope's real ranges (`Funcdata::localmap`), and `restrictlocal`
 runs in the prototype checks on both engines. The six tail checks are unchanged on the merged
 binary (numbers above); details in docs/plans/m3-decompiler.md, "Tail".
@@ -4030,7 +4030,7 @@ left on M500, `pcc-r` and `pc-r`: the label of a spliced block 4, a variable lin
 or external reference 3; `pcc-t` and `pc-t`: `mergeAddrTied` 6, the label of a spliced block 5, a
 variable linked to a function or external reference 3, string constants 2 (superseded: the M500
 and M8 miss lists of the merged section above). M8: all 55 checks identical on the functions the
-reference finishes. Full pass (`bars-queue.sh`, 127 pairs on 0f53a714b9, desktop and Mac): every non-print check
+reference finishes. Full pass (`bars-queue.sh`, 127 pairs on 7a48b7b3bb, desktop and Mac): every non-print check
 at its baseline; `simple` `pcc-r` and `pc-r` 174 -> 190 / 194 (loud 4), `pcc-t` and `pc-t` 138 -> 188 / 194 (loud
 6), silent 0; switch `pcc-r` 1734 -> 1810 / 2005 (loud 270 -> 135, silent 1 -> 60), `pcc-t` 1351 -> 1817 / 2005
 (loud 654 -> 128, silent 0 -> 60). Each switch silent is a function an older switch check already lists as
@@ -4079,7 +4079,7 @@ What changed:
   unused `j{EDX,EAX}:8` call output goes, as in the reference (0x4f3366 in `swfs-t`).
 
 Switch corpus, of the 2,004 functions the reference finishes (before: the full pass on
-8f3c8d178c; after: the reference outputs of one `bars.sh` run, ghidra-rs rerun on them with the
+5fe3f225b5; after: the reference outputs of one `bars.sh` run, ghidra-rs rerun on them with the
 final build):
 
 | check | before | after |
@@ -4352,7 +4352,7 @@ runs a hand-made `<jumpassist>` on x86's `segment` user op: size, targets, label
 hand. Also not run: `RuleSegment`'s far-pointer branch, `createStackRef`'s SEGMENTOP,
 `executeSegmentOp`, a `<segmentop>` in a `.cspec`, and the Z80 and HCS12 specs.
 
-Gate (2026-11-17, against the baseline `m3-int5-116d9d34da`): the 55 M8 checks give the same
+Gate (2026-11-17, against the baseline `m3-int5-9b33e8b11e`): the 55 M8 checks give the same
 summary lines as the baseline (every function the reference finishes is identical). M500
 `pcc-r` 494 / 495 (loud 1), `pcc-t` 495 / 495, `swfs-r` 498 / 499 (loud 1): the baseline's
 lines. `cargo test`: 138 passed. Not run: the other M500 checks, the switch and simple corpora,
@@ -5004,7 +5004,7 @@ which only ghidra-rs skips here: Java runs them):
 | `ghidra-diff.sh m8`, the eight skipped, `CLASSIFY` | identical 3 / 7 (0x40a110, 0x58d030, 0x9eec5e), silent 4, all four marked `skip` |
 | `ghidra-diff.sh m500` | java finished 499 / 500, identical 0 / 499, loud 499 (498 the same action; 0x403060 a function in a namespace) |
 | `ghidra-diff.sh m500`, the eight skipped | identical 192 / 499 (loud 72, silent 235) |
-| `bars.sh`, `CORPORA=m8`, every check | 55 lines, each equal to the baseline's (`m3-int5-116d9d34da.summary`) |
+| `bars.sh`, `CORPORA=m8`, every check | 55 lines, each equal to the baseline's (`m3-int5-9b33e8b11e.summary`) |
 | `bars.sh`, M500 `pcc-r`, `pcc-t`, `pc-r`, `pc-t`, `nm-r`, `nm-t` | `pcc-r` 494 / 495 (loud 1), `pcc-t` 495 / 495, `pc-r` 494 / 495 (loud 1), `pc-t` 495 / 495, `nm-r` 498 / 499 (loud 1), `nm-t` 499 / 499: the six lines equal the baseline |
 
 What is left of the four M8 misses is what the eight actions do in Java and not here: the
@@ -5115,7 +5115,7 @@ version 1):
 |---|---|---|
 | `ghidra-diff.sh m8`, the eight skipped | identical 3 / 7 (loud 0, silent 4) | the same |
 | `ghidra-diff.sh m500`, the eight skipped | identical 192 / 499 (loud 70, silent 237) | the same; no function changed state |
-| `bars.sh`, `CORPORA=m8`, every check | 55 lines equal to the baseline (`m3-int5-116d9d34da.summary`) | the same 55 lines |
+| `bars.sh`, `CORPORA=m8`, every check | 55 lines equal to the baseline (`m3-int5-9b33e8b11e.summary`) | the same 55 lines |
 | `bars.sh`, M500 `pcc-r`, `pcc-t`, `pc-r`, `pc-t`, `nm-r`, `nm-t` | the six lines equal the baseline | the same: `pcc-r` 494 / 495 (loud 1), `pcc-t` 495 / 495, `pc-r` 494 / 495 (loud 1), `pc-t` 495 / 495, `nm-r` 498 / 499 (loud 1), `nm-t` 499 / 499 |
 
 The console output of all 500 M500 functions is byte for byte the slice's (0x4c48d0, which
@@ -5348,7 +5348,7 @@ function, or one it calls, is a function only the mercs2 pipeline makes; 0x40a11
 thunk there (`thunk_FUN_004a8660`), since discovery makes the jump's target a function.
 
 The checks against `decomp_dbg` do not read the facts: `bars.sh` with `CORPORA=m8` gives 55
-lines, each equal to the baseline's (`m3-int5-116d9d34da.summary`). `cargo test`: 140 pass.
+lines, each equal to the baseline's (`m3-int5-9b33e8b11e.summary`). `cargo test`: 140 pass.
 
 Decisions made here, for the user to confirm ("Claude's call"): the command is the `analyze`
 option `--facts <out>` (as `--functions`, `--decomp-prelude`); the `underived` records and
@@ -5581,7 +5581,7 @@ reference to that table is `PUSH 0xd17200` in `.securom` code at 0x24f5a6a, whic
 leaves undecoded. Superseded: "that code is no longer reached" gave no cause. `--functions` and `--gaps` give the same files, byte for byte.
 
 The checks against `decomp_dbg` do not read the facts: `bars.sh` with `CORPORA=m8` gives 55
-lines, each equal to the baseline's (`m3-int5-116d9d34da.summary`). `cargo fmt` and `clippy -D
+lines, each equal to the baseline's (`m3-int5-9b33e8b11e.summary`). `cargo fmt` and `clippy -D
 warnings` are clean. `cargo test`: 145 pass (3 new: the string search, the trigram score, an
 address table in executable data).
 
@@ -5602,10 +5602,10 @@ of the `ghidra-diff.sh` change.
 ### Integration `m3-int6` (2026-11-17)
 
 Eight branches merged on `m3-int6`, in this order: the small items after `m3-int5`
-(59a40e44b5: panics counted loud, the `fillinReadOnly` warning, the `swsn-r` silents), "Segment
-and jump-assist user ops" (ef3d3c7f7e), `m3-default` (eecc410c3b), "Value-set analysis and the
-stack guards" (a8fae53df4), "pieces of symbols" (b42e25269c), "Local symbols" (24dd65cc1d),
-"Pool rules" (e9ab60a763) and the analyzers branch (e384aa0276: stage S10 with its three
+(b93c085b84: panics counted loud, the `fillinReadOnly` warning, the `swsn-r` silents), "Segment
+and jump-assist user ops" (547a88f434), `m3-default` (7fb326c52e), "Value-set analysis and the
+stack guards" (0de9ddeed4), "pieces of symbols" (b04985c3e5), "Local symbols" (a9aeb2ea65),
+"Pool rules" (4a17d71719) and the analyzers branch (b26d00daaf: stage S10 with its three
 slices, and the project store). The sections above describe each branch as it was on its own;
 their counts are each branch's, on its own base. Where two branches met, the code is now:
 
@@ -5680,7 +5680,7 @@ guard hint with a pointer whose target has the step's size (the code new in this
 `ptrsubcharconstant` changing an output without facts (the checks with it on give the counts
 above, and no line of the M8 baseline moved).
 
-Full pass (2026-11-18, `bars-queue.sh` on `ff58230822`, desktop and Mac): 132 of 133 pairs, the Mac dropped off the network and lost `swsn-t-switch`, rerun on the desktop: 2001 / 2004 (loud 3, silent 0). Silent 0 in every pair. No pair has fewer identical functions or more silent misses than the `m3-int5` baseline; `r5s`, `r5slock` and `r5dtlocksv` M500 have reference finished 498 instead of 499 (0x6b21e0, the reference no longer finishes it), while their identical counts rose (`r5s` 446 -> 498, `r5slock` and `r5dtlocksv` 451 -> 467). Switch: `paramdouble` 2002 / 2004, `swfs-r` 2003, `swsn-r` 2003, `swfs-t` and `swsn-t` 2001. Superseded: "Not run: the full pass" above. Superseded (full pass of `m3-int7`): the reference finished 499 in all three `r5s`, `r5slock` and `r5dtlocksv` M500 lines; see "Integration `m3-int7`".
+Full pass (2026-11-18, `bars-queue.sh` on `a5f96665ec`, desktop and Mac): 132 of 133 pairs, the Mac dropped off the network and lost `swsn-t-switch`, rerun on the desktop: 2001 / 2004 (loud 3, silent 0). Silent 0 in every pair. No pair has fewer identical functions or more silent misses than the `m3-int5` baseline; `r5s`, `r5slock` and `r5dtlocksv` M500 have reference finished 498 instead of 499 (0x6b21e0, the reference no longer finishes it), while their identical counts rose (`r5s` 446 -> 498, `r5slock` and `r5dtlocksv` 451 -> 467). Switch: `paramdouble` 2002 / 2004, `swfs-r` 2003, `swsn-r` 2003, `swfs-t` and `swsn-t` 2001. Superseded: "Not run: the full pass" above. Superseded (full pass of `m3-int7`): the reference finished 499 in all three `r5s`, `r5slock` and `r5dtlocksv` M500 lines; see "Integration `m3-int7`".
 
 ### Integration `m3-int6`: review fixes (2026-11-17)
 
@@ -5722,10 +5722,10 @@ format is the same for a 4-byte space).
 
 ### Integration `m3-int7` (2026-11-18)
 
-Two branches merged on `m3-int7` (71ba24757c), on `m3-int6` (1c9dc419e3): f9ace1f270 (the
-Shared Return port d28ab90681 and the `fold-slot-fragments` fix for "refit failed Object has
-been deleted.", both on fc68a96873, the review fixes of the section above) and fbb2abc40d (the
-`export` commands and `tools/mercs2-exports.sh`). Counts on 71ba24757c, the desktop, `TIMEOUT`
+Two branches merged on `m3-int7` (cfa906b1da), on `m3-int6` (7341055edd): 0acc2f5556 (the
+Shared Return port 8dfaf563a2 and the `fold-slot-fragments` fix for "refit failed Object has
+been deleted.", both on e7036e9f13, the review fixes of the section above) and 4d554c0bed (the
+`export` commands and `tools/mercs2-exports.sh`). Counts on cfa906b1da, the desktop, `TIMEOUT`
 120:
 
 - `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` clean; `cargo test` (debug
@@ -5739,7 +5739,7 @@ been deleted.", both on fc68a96873, the review fixes of the section above) and f
   Return port, which makes fewer targets functions (see "What discovery does"); which of its
   rules drops each of the 54 was not traced one by one. None of the eight M8 functions is in
   the changed lines.
-- M8, all 57 checks: every line equal to the `m3-int6` baseline (`m3-int6-1c9dc419e3.summary`),
+- M8, all 57 checks: every line equal to the `m3-int6` baseline (`m3-int6-7341055edd.summary`),
   silent 0. No line moved.
 - Shadow check (`analyze orig/Mercenaries2.analysis.exe --functions-from build/functions.csv
   --abi-callers config/register_abi.csv`, as mercs2's `tools/ghidra-rs-shadow.sh`): the output
@@ -5759,9 +5759,9 @@ and the full pass (the switch, `simple` and `r5d-adc` corpora), the Mac, `cargo 
 --release`, `ghidra-diff.sh` and `facts-diff.sh`, and the shadow diff against Java's
 `config/abi_callers.csv` (only the two ghidra-rs binaries were compared).
 
-Full pass (2026-11-18, `bars.sh` on 249c32cf94, the tip of `m3-int7`, `TIMEOUT` 120; summary
-`rust/target/baselines/m3-int7-249c32cf94.summary`, 133 lines, compared with
-`m3-int6-1c9dc419e3.summary`): 133 / 133 pairs, silent 0 in every pair, no pair with fewer
+Full pass (2026-11-18, `bars.sh` on 52f85fc732, the tip of `m3-int7`, `TIMEOUT` 120; summary
+`rust/target/baselines/m3-int7-52f85fc732.summary`, 133 lines, compared with
+`m3-int6-7341055edd.summary`): 133 / 133 pairs, silent 0 in every pair, no pair with fewer
 identical functions or more silent misses than `m3-int6`. Lines that moved:
 
 - `r5s-m500`: reference finished 498 -> 499, identical 498 -> 499.
@@ -5789,7 +5789,7 @@ Superseded: "Not run on `m3-int7`: M500 and the full pass ..., the Mac" above (t
 list still holds: `cargo test --release`, `ghidra-diff.sh`, `facts-diff.sh` and the shadow diff
 against Java were not run).
 
-The own-facts gap (2026-11-18, `ghidra-diff.sh` on 249c32cf94, the same code as master's, the
+The own-facts gap (2026-11-18, `ghidra-diff.sh` on 52f85fc732, the same code as master's, the
 full pipeline against Java Ghidra with default options; inputs kept in `rust/target/gap7/`):
 
 | facts | M8 | M500 |
@@ -5802,22 +5802,22 @@ Java-facts gap (2026-11-20, branch `gap-javafacts`, M500 identical of 499): 461 
 
 Java-facts gap, continued (2026-11-20, branch `gap-javafacts2`, M500 identical of 499): 467 (loud 23, silent 9) -> 469 (loud 21, silent 9), M8 7 / 7. The deindirect restart is ported: `ActionDeindirect` records the call as an override (`Override::insertDeindirect`) and asks for a restart when the callee does not return, is inlined, or has a locked prototype the call cannot take; the `universal` group (`ActionRestartGroup`, at most 1 restart) clears the function (`clearAnalysis`) and runs again, and the flow makes the call direct (`Override::applyIndirect`). The restart starts from the prototype the decompile started with, where the C++ clears only the unlocked inputs and output of the one it has. Of the 9 functions that stopped there, 2 are identical; 7 stop at later not-ported paths: a call to a locked varargs prototype 4, a logical value in a join varnode (subflow) 2, a data-type needing resolution in `setcasts` 1. 0x47f890 is a reference-version difference too: decomp_dbg built from this repo's C++, on Java's debug XML with Java's options, prints `auStack_82 [2]` where Java prints `uStack_90` and `unaff_EDI`, as ghidra-rs does; so all 9 silent are reference-version differences. Correction: `/opt/ghidra` is 12.2 (its application.properties) and this repo's source is 12.3. Superseded: the 467 / 23 counts, "`/opt/ghidra` is 12.3" and "0x47f890 is open" above. Then a logical value in a join varnode (`SubvariableFlow::getReplacementAddress` with `renormalizeJoinAddress`, little-endian) is ported: 469 (loud 21, silent 9) -> 470 (loud 20, silent 9), M8 7 / 7; 0x5cee30 is identical, 0x5d8680 and 0x5d87c0 now stop at a call to a locked varargs prototype, which 7 functions stop at. 0x4098c0 stops at type propagation into a union. Superseded: the 469 / 21 counts. Then a call to a locked varargs prototype is ported (`funcLinkInput` with `initActiveInput` and the fixed position of each locked parameter, `sortFixedPosition` in `buildInputFromTrials`; `lateRestriction` refuses to give a varargs call a non-varargs prototype, as `isCompatible` does, and a varargs call taking a varargs prototype stays loud), and the name recommendations stay for a restart (the C++ keeps `nameRecommend`; the restart lost `local_80` of 0x6c3cb0): 470 (loud 20, silent 9) -> 473 (loud 16, silent 10), M8 7 / 7, the M8 bars unchanged (57 lines). 0x4b8e50, 0x5d84e0 and 0x5d87c0 are identical; 0x5d8680 stops at StringSequence, 0x5e66c0 at `getTypePartialStruct`, 0x74d520 at type propagation into a struct. 0x6c3cb0 is newly silent and no version difference (the repo C++ on Java's debug XML prints Java's C): in the pass after the restart the C++ gives the COPYs in the split return blocks the global's types (`char`, `float`) where ghidra-rs keeps `undefined1` / `undefined4`, so ghidra-rs prints `DAT_014e0432 = 1` for `'\x01'` three times; the first passes agree, and keeping the global scope's symbols over the restart did not change it. Superseded: the 470 / 20 counts. Then the global scope keeps its symbols over a restart (`Funcdata::clear` clears the local scope only) and a type-locked data symbol of an unknown data-type is size-locked (`Symbol::checkSizeTypeLock`), so `ActionNameVars` gives it the type of its high variable (`overrideSizeLockType`) and the varnodes of the pass after the restart take that type from the symbol (`setSymbolProperties`, the global scope before the facts): 473 (loud 16, silent 10) -> 474 (loud 16, silent 9), M8 7 / 7, the M8 bars unchanged (57 lines); 0x6c3cb0 is identical. Superseded: the 473 / 10 counts and "0x6c3cb0 is newly silent" above. Then `StringSequence` is ported up to its validity (the constructor: `collectCopyOps`, `checkInterference`, `formByteArray`); a COPY that roots no sequence of four characters in an array of the symbol is left alone, a valid one and a symbol of a struct or union stay loud (`StringSequence::transform` is not ported): 474 (loud 16, silent 9) -> 478 (loud 11, silent 10), M8 7 / 7, the M8 bars unchanged (57 lines). 0x5a9b80, 0x5bed50, 0x5d8680 and 0x740a90 are identical. 0x5d9a20 is newly silent and a reference-version difference: decomp_dbg built from this repo's C++, on Java's debug XML, prints what ghidra-rs prints (early returns where Java nests if / else); which 12.3 change it is was not traced (GP-7115, which splits out `BlockIfNoExit`, is a candidate). Superseded: the 474 / 16 counts. On the 12.3 reference (`rust/target/ref123/`, Ghidra 12.3 built from this repository, `GHIDRA` names the install) the row is 487 (loud 11, silent 1: 0x5c64a0), M8 7 / 7. Superseded: the 478 / 10 counts (12.2) as the measure. With Java's facts loaded, name tokens (function, variable, type, field and label names, not constants) print as Java's `PrettyPrinter` prints them through `IllegalCharCppTransformer` (`DecompileResults.getDecompiledFunction`; a namespace prefix, printed by `emitSymbolScope` as syntax, is kept): `_BinkPause@8` -> `_BinkPause_8`, 488 (loud 11, silent 0), M8 7 / 7; without facts names print as the C++ console prints them (M8 bars unchanged, 57 lines). A non-ASCII letter in a name fails loudly (`Character.isLetter` is not ported). `lateRestriction` is ported for every prototype a deindirected call takes, locked or not, with `FuncProto::isCompatible` (`ProtoModel::isCompatible`: the facts' `unknown` model is compatible with the default; both outputs locked compare storage and data-type; extrapop; varargs, where an unlocked call may take a varargs prototype; call fixup; no-return), so an unlocked callee that is not compatible restarts as in the C++, no longer copied; a varargs prototype onto a call still recovering its inputs fails loudly (`collectUnlockedTrials`), one onto a call not recovering them restarts. A call fixup no longer stands for `isInline` (no prototype is inline: the facts refuse the flag); a prototype with its own effect or likely-trash list is refused by the facts. Java-facts row on 12.3 unchanged: 488 (loud 11, silent 0), M8 7 / 7; M8 bars unchanged. A restart keeps the prototype as the pass before left it (model, extrapop, flags, as `Funcdata::clear` keeps `funcp`) and clears only its unlocked output and `returnBytesConsumed` (`FuncProto::clearUnlockedOutput`; a size-locked output back to an unknown data-type, `resetSizeLockType`). Superseded: "the restart starts from the prototype" above. Small fixes after a review: a restart keeps the join records (global in the C++, `AddrSpaceManager`); `renormalizeJoinAddress` in SubvariableFlow fails loudly on a constant piece (`!addr1.isConstant()`) and on a big-endian target; a function record's malformed `size` attribute is a facts error, no longer read as 0; a cached global symbol without a data-type fails loudly instead of skipping the facts. Not done: `findContainer`'s smallest container in `query_global` (functions are still checked before external references) and the split of `string_sequence_valid` (constseq.rs).
 
-Java-facts gap, the loud functions (2026-11-25, branch `m3-rest`, 12.3 reference, M500 identical of 499): 489 (loud 10, silent 0) -> 493 (loud 6, silent 0), M8 7 / 7. The 489 is master b0738cc3a7 measured on the MacBook before the branch; the 488 (loud 11) recorded above was not reproduced there, and which function differs was not traced. None of the 10 stopped at `ValueSetSolver` or `RulePiecePathology` (both ported earlier), `StringSequence::transform`, `findContainer` or `Character.isLetter`: they stopped at data-type paths of S6b and at the facts' prototypes. Ported: (1) a pointer to anything other than a union is its own resolution (`TypePointer::findResolve`, `resolveInFlow`; `TypeFactory::resolves_to_self`) for every reader of a facing type (`setcasts`, type propagation, `SplitDatatype`, `opUndoPtradd`, the constant and symbol printers), with the decisions of `ActionSetCasts::tryResolutionAdjustment` and `tryResolutionCopy` (`Datatype::findCompatibleResolve` of a pointer, array, structure and union); a resolution to a field (`ResolvedUnion`, `ScoreUnionFields`, unionresolve.cc) still fails loudly: 0x4bff10 (`(HWND)0x0`) is identical. (2) `SplitDatatype::buildOutConcats` (little-endian): the PIECE ops that rebuild the output of a split COPY or LOAD that something reads, its proto-partial pieces and its partial root, which `Merge::groupPartials` groups: 0x5e66c0 is identical. (3) `TypeStruct::getSubType` (`getFieldIter`) in the type store, a piece of a structure as a partial struct in the three `getExactPiece` ports, and a structure or union among the stack hints of `restructure_varnode`: 0x74d520 (`_SYSTEMTIME` fields on the stack) and 0x7a54b0 are identical. (4) Java's `Character.isLetter` for name tokens: the table of the UTF-16 units that are letters (`isletter.rs`, printed by `tools/ghidra/IsLetterRanges.java` on the reference's Java 25); no name of the corpora has one outside ASCII. Superseded: "A non-ASCII letter in a name fails loudly (`Character.isLetter` is not ported)", "the CONCAT of split outputs (`buildOutConcats`...)" as a loud error, "a piece of a structure" as a loud error of `getExactPiece` (a piece of a union or an enumeration still is one), "a structure or union on the stack: not ported", and "type propagation into a struct, union or enum" (a structure gives its field, a union or enumeration has no sub-type; `downChain` into a structure or array still fails). The 6 loud left: 0x4098c0 a piece of a union (`TypePartialUnion`, then `ScoreUnionFields`); 0x60e680 `TypePointer::downChain` into a structure (`TypePointerRel` and the structure paths of `RulePtrArith`); 0x494400 part of a function symbol in `print C`; 0x75f610 a prototype with only its inputs or only its output locked; 0x75ff90 and 0x760610 a join storage in a prototype of the facts. Not done: `StringSequence::transform` and `HeapSequence::transform` (the built-in string copy user-op, the internal string and their printing; no function of any corpus reaches them, so nothing would check the port); `findContainer`'s smallest container in `query_global` (open: with Java's facts the C++ asks Java through `ScopeGhidra`'s cache, so the symbol that answers depends on the order of the queries; the owner's choice); the parameter symbols of a locked prototype in the local scope ("a piece of a locked stack parameter", the largest loud group of the full pass: 72 misses in `r5slock`, `r5dtlocksv` and `svlock`). Checks: `bars.sh` on the MacBook, M8 all 57 lines and the first 5 M500 pairs (`stack`, `stackhigh`, `funclink`, `heritage`, `paramdouble`) equal to the full pass of 3e44b31ec6 (no decompiler or tools change between it and master b0738cc3a7). The full pass was not finished: on the MacBook alone, with a cold reference cache and another bars run beside it, an M500 pair took about 26 minutes (57 M500 pairs and the switch corpus left), so it was stopped after 62 of 133 pairs and the branch is not merged. No miss of that earlier full pass has one of the errors this branch removes (its loud misses: a piece of a locked stack parameter 72, a multistage jump table 8, a second table after the partial function 4, the dead-code restart 2, `ActionParamDouble` 1).
+Java-facts gap, the loud functions (2026-11-25, branch `m3-rest`, 12.3 reference, M500 identical of 499): 489 (loud 10, silent 0) -> 493 (loud 6, silent 0), M8 7 / 7. The 489 is master d0386daaa0 measured on the MacBook before the branch; the 488 (loud 11) recorded above was not reproduced there, and which function differs was not traced. None of the 10 stopped at `ValueSetSolver` or `RulePiecePathology` (both ported earlier), `StringSequence::transform`, `findContainer` or `Character.isLetter`: they stopped at data-type paths of S6b and at the facts' prototypes. Ported: (1) a pointer to anything other than a union is its own resolution (`TypePointer::findResolve`, `resolveInFlow`; `TypeFactory::resolves_to_self`) for every reader of a facing type (`setcasts`, type propagation, `SplitDatatype`, `opUndoPtradd`, the constant and symbol printers), with the decisions of `ActionSetCasts::tryResolutionAdjustment` and `tryResolutionCopy` (`Datatype::findCompatibleResolve` of a pointer, array, structure and union); a resolution to a field (`ResolvedUnion`, `ScoreUnionFields`, unionresolve.cc) still fails loudly: 0x4bff10 (`(HWND)0x0`) is identical. (2) `SplitDatatype::buildOutConcats` (little-endian): the PIECE ops that rebuild the output of a split COPY or LOAD that something reads, its proto-partial pieces and its partial root, which `Merge::groupPartials` groups: 0x5e66c0 is identical. (3) `TypeStruct::getSubType` (`getFieldIter`) in the type store, a piece of a structure as a partial struct in the three `getExactPiece` ports, and a structure or union among the stack hints of `restructure_varnode`: 0x74d520 (`_SYSTEMTIME` fields on the stack) and 0x7a54b0 are identical. (4) Java's `Character.isLetter` for name tokens: the table of the UTF-16 units that are letters (`isletter.rs`, printed by `tools/ghidra/IsLetterRanges.java` on the reference's Java 25); no name of the corpora has one outside ASCII. Superseded: "A non-ASCII letter in a name fails loudly (`Character.isLetter` is not ported)", "the CONCAT of split outputs (`buildOutConcats`...)" as a loud error, "a piece of a structure" as a loud error of `getExactPiece` (a piece of a union or an enumeration still is one), "a structure or union on the stack: not ported", and "type propagation into a struct, union or enum" (a structure gives its field, a union or enumeration has no sub-type; `downChain` into a structure or array still fails). The 6 loud left: 0x4098c0 a piece of a union (`TypePartialUnion`, then `ScoreUnionFields`); 0x60e680 `TypePointer::downChain` into a structure (`TypePointerRel` and the structure paths of `RulePtrArith`); 0x494400 part of a function symbol in `print C`; 0x75f610 a prototype with only its inputs or only its output locked; 0x75ff90 and 0x760610 a join storage in a prototype of the facts. Not done: `StringSequence::transform` and `HeapSequence::transform` (the built-in string copy user-op, the internal string and their printing; no function of any corpus reaches them, so nothing would check the port); `findContainer`'s smallest container in `query_global` (open: with Java's facts the C++ asks Java through `ScopeGhidra`'s cache, so the symbol that answers depends on the order of the queries; the owner's choice); the parameter symbols of a locked prototype in the local scope ("a piece of a locked stack parameter", the largest loud group of the full pass: 72 misses in `r5slock`, `r5dtlocksv` and `svlock`). Checks: `bars.sh` on the MacBook, M8 all 57 lines and the first 5 M500 pairs (`stack`, `stackhigh`, `funclink`, `heritage`, `paramdouble`) equal to the full pass of 8d26c6f6fe (no decompiler or tools change between it and master d0386daaa0). The full pass was not finished: on the MacBook alone, with a cold reference cache and another bars run beside it, an M500 pair took about 26 minutes (57 M500 pairs and the switch corpus left), so it was stopped after 62 of 133 pairs and the branch is not merged. No miss of that earlier full pass has one of the errors this branch removes (its loud misses: a piece of a locked stack parameter 72, a multistage jump table 8, a second table after the partial function 4, the dead-code restart 2, `ActionParamDouble` 1).
 
-Java-facts gap, the six loud functions (2026-12-04, branch `m3-loud6` from 5c7d8094f3, which is `m3-rest` with master merged in; 12.3 reference, M500 identical of 499): 493 (loud 6, silent 0) -> 494 (loud 5, silent 0), M8 7 / 7 both. Ported: a varnode linked to a function symbol that starts past the symbol's data-type prints the whole symbol. `HighVariable::setSymbol` gives it the symbol offset -1, since `overlapJoin` finds no overlap with the 1-byte `code`, and `PrintLanguage::pushSymbolDetail` then calls `pushSymbol`. A function's entry covers up to 8 bytes (`consumeSize`), so a read of code bytes after the first prints the function's name: 0x494400 (`DAT_024d89f4 + FUN_004392f0`, a read inside FUN_004392f0) is identical. A varnode at the function's first byte and larger than 1 byte (`pushMismatchSymbol`: `_` and the name) and a part of an external reference (`pushPartialSymbol`) still fail loudly: no function of the corpora has one. One error changed: a join storage with a logical size in the facts (`<addr space="join" piece1="register:0x1100:10" logicalsize="0x8"/>`: a `double` returned in ST0, a float extension) stops the load of that prototype by name. On 5c7d8094f3 the logical size was dropped and the storage read as a 10-byte join of the piece, another storage than the reference's; 0x75ff90 then ended in `Free varnode has multiple descendants` and 0x760610 in "a locked float return value needing an extension". Superseded: "0x494400 part of a function symbol in `print C`" and "0x75ff90 and 0x760610 a join storage in a prototype of the facts" in the paragraph above, and "a variable that is part of an external reference" as the whole of that loud error in "Still loud" of the `print C` slice (`push_symbol_detail` in `printc.rs`). The 5 loud left, each with the C++ it stops at and why it is too large for this pass:
+Java-facts gap, the six loud functions (2026-12-04, branch `m3-loud6` from 76ebcf19dd, which is `m3-rest` with master merged in; 12.3 reference, M500 identical of 499): 493 (loud 6, silent 0) -> 494 (loud 5, silent 0), M8 7 / 7 both. Ported: a varnode linked to a function symbol that starts past the symbol's data-type prints the whole symbol. `HighVariable::setSymbol` gives it the symbol offset -1, since `overlapJoin` finds no overlap with the 1-byte `code`, and `PrintLanguage::pushSymbolDetail` then calls `pushSymbol`. A function's entry covers up to 8 bytes (`consumeSize`), so a read of code bytes after the first prints the function's name: 0x494400 (`DAT_024d89f4 + FUN_004392f0`, a read inside FUN_004392f0) is identical. A varnode at the function's first byte and larger than 1 byte (`pushMismatchSymbol`: `_` and the name) and a part of an external reference (`pushPartialSymbol`) still fail loudly: no function of the corpora has one. One error changed: a join storage with a logical size in the facts (`<addr space="join" piece1="register:0x1100:10" logicalsize="0x8"/>`: a `double` returned in ST0, a float extension) stops the load of that prototype by name. On 76ebcf19dd the logical size was dropped and the storage read as a 10-byte join of the piece, another storage than the reference's; 0x75ff90 then ended in `Free varnode has multiple descendants` and 0x760610 in "a locked float return value needing an extension". Superseded: "0x494400 part of a function symbol in `print C`" and "0x75ff90 and 0x760610 a join storage in a prototype of the facts" in the paragraph above, and "a variable that is part of an external reference" as the whole of that loud error in "Still loud" of the `print C` slice (`push_symbol_detail` in `printc.rs`). The 5 loud left, each with the C++ it stops at and why it is too large for this pass:
 
 - 0x4098c0, a piece of a union: `TypeFactory::getExactPiece` makes a `TypePartialUnion`, which `ScoreUnionFields` then resolves to a field (`ResolvedUnion`, unionresolve.cc, 1,300 lines, not ported). It needs the resolution map of `Funcdata` and a field answer in every reader of a facing type.
 - 0x60e680, `TypePointer::downChain` into a structure: `TypeOpIntAdd::propagateAddPointer` makes a `TypePointerRel` from the parent `downChain` returns. The type store has no `TypePointerRel`; the C++ names one 60 times in type.cc, printc.cc (`opPtrsub`), ruleaction.cc, subflow.cc and typeop.cc.
 - 0x75f610, a prototype with its inputs locked and its output not (`FuncProto::isInputLocked` without `isOutputLocked`): the port's `FuncProto::locked` is one record for both, read in 52 places of 19 files. Each needs the C++'s choice between the two locks (53 uses in the C++), and the output recovery (`ActionOutputPrototype`) has to run beside locked inputs.
 - 0x75ff90 and 0x760610, a float-extension join (`JoinRecord::isFloatExtension`): the port's join records are lists of pieces without a logical size (`Funcdata::joins`, `Storage::Join`), and `Heritage::processJoins` (`floatExtensionRead`, `floatExtensionWrite`, `splitJoinRead`, `splitJoinWrite`) is not ported: no varnode lives in the join space when heritage runs.
 
-Checks (MacBook, `JOBS` 4): `ghidra-diff.sh m8` and `m500` before and after; `CORPORA=m8 bars.sh`, all 57 lines equal to the `m3-rest` pass of 5c7d8094f3. Not run: the M500 bars, the switch corpus and the full pass.
+Checks (MacBook, `JOBS` 4): `ghidra-diff.sh m8` and `m500` before and after; `CORPORA=m8 bars.sh`, all 57 lines equal to the `m3-rest` pass of 76ebcf19dd. Not run: the M500 bars, the switch corpus and the full pass.
 
-Java-facts gap, the float-extension join (2026-12-04, branch `m3-loud5` from `m3-loud6` 06ae6fa6cd; 12.3 reference, M500 identical of 499): 494 (loud 5, silent 0) -> 496 (loud 3, silent 0), M8 7 / 7 both. Ported: a join storage of one piece with a logical size (`<addr space="join" piece1="register:0x1100:10" logicalsize="0x8"/>`: a `double` returned in ST0) is a float extension (`JoinRecord::isFloatExtension`). The facts read it as `Storage::FloatExt` (`facts.rs` `storage`); a join record keeps the size of its whole (`JoinRecord::unified` in `fspec.rs`, `Funcdata::find_add_join` for `AddrSpaceManager::findAddJoin`, with its errors: one piece without a logical size, several pieces with one), so a `float` and a `double` in ST0 are two records and the varnode at the record has the logical size. `Heritage::processJoins` runs at the start of each heritage pass for these records (`process_joins` in `heritage.rs`): `floatExtensionRead` gives a free varnode with a reader its value as a FLOAT2FLOAT of the piece, placed before the reader (the value a RETURN takes from a locked output); `floatExtensionWrite` extends a written or input one into the piece by a FLOAT2FLOAT after its definition, at the pass that heritages the piece's space (the output of a call with a locked prototype). 0x75ff90 (`GetXScale`) and 0x760610 (`strtod`) are identical. `JoinSpace::printRaw` writes the size of the whole after one piece. Still not ported, as before: `splitJoinRead` and `splitJoinWrite` (a varnode of a join of several pieces is left as it is by the heritage); a part of a float extension in `renormalizeJoinAddress` (fails loudly); the float extension the model assigns to a prototype of `parse line` (`ParamEntry::getAddrBySlot` with `smallsize_floatext`, `constructFloatExtensionAddress`: `func_link` still stops at "a locked float return value needing an extension" for a register storage). Superseded: "0x75ff90 and 0x760610, a float-extension join" in the list of the 5 loud above, "a join storage with a logical size in the facts ... stops the load of that prototype by name" in the paragraph above, and "processJoins: no varnode lives in the join space yet" (the note in `heritage`, now `process_joins`). The 3 loud left are 0x4098c0, 0x60e680 and 0x75f610, as listed above.
+Java-facts gap, the float-extension join (2026-12-04, branch `m3-loud5` from `m3-loud6` 5e51b0858d; 12.3 reference, M500 identical of 499): 494 (loud 5, silent 0) -> 496 (loud 3, silent 0), M8 7 / 7 both. Ported: a join storage of one piece with a logical size (`<addr space="join" piece1="register:0x1100:10" logicalsize="0x8"/>`: a `double` returned in ST0) is a float extension (`JoinRecord::isFloatExtension`). The facts read it as `Storage::FloatExt` (`facts.rs` `storage`); a join record keeps the size of its whole (`JoinRecord::unified` in `fspec.rs`, `Funcdata::find_add_join` for `AddrSpaceManager::findAddJoin`, with its errors: one piece without a logical size, several pieces with one), so a `float` and a `double` in ST0 are two records and the varnode at the record has the logical size. `Heritage::processJoins` runs at the start of each heritage pass for these records (`process_joins` in `heritage.rs`): `floatExtensionRead` gives a free varnode with a reader its value as a FLOAT2FLOAT of the piece, placed before the reader (the value a RETURN takes from a locked output); `floatExtensionWrite` extends a written or input one into the piece by a FLOAT2FLOAT after its definition, at the pass that heritages the piece's space (the output of a call with a locked prototype). 0x75ff90 (`GetXScale`) and 0x760610 (`strtod`) are identical. `JoinSpace::printRaw` writes the size of the whole after one piece. Still not ported, as before: `splitJoinRead` and `splitJoinWrite` (a varnode of a join of several pieces is left as it is by the heritage); a part of a float extension in `renormalizeJoinAddress` (fails loudly); the float extension the model assigns to a prototype of `parse line` (`ParamEntry::getAddrBySlot` with `smallsize_floatext`, `constructFloatExtensionAddress`: `func_link` still stops at "a locked float return value needing an extension" for a register storage). Superseded: "0x75ff90 and 0x760610, a float-extension join" in the list of the 5 loud above, "a join storage with a logical size in the facts ... stops the load of that prototype by name" in the paragraph above, and "processJoins: no varnode lives in the join space yet" (the note in `heritage`, now `process_joins`). The 3 loud left are 0x4098c0, 0x60e680 and 0x75f610, as listed above.
 
 Checks (MacBook, `JOBS` 4): `ghidra-diff.sh m8` and `m500` with `FACTS` the Java facts, before (the `m3-loud6` row) and after; `CORPORA=m8 bars.sh`, all 57 lines equal to the `m3-loud6` pass; `cargo test --release`: the 188 unit tests pass (one new: `float_extension_records`), and `tests/analysis.rs` stops at `discover_functions_mips` and `psp_exports_and_import_stubs` as on `m3-loud6` (no Allegrex .sla is built in these worktrees), so the test files after it did not run. Not run: the M500 bars, the switch corpus and the full pass.
 
-Checks on the desktop (2026-12-07, `heavy-run`, `m3-loud5` with master `57b9fda692` merged, `d0dc9d1579`): `cargo test --release -p ghidra-rs` 236 passed, 0 failed, every test target run (the worktree has the .sla files of `build-sla.sh`, Allegrex's among them); `cargo fmt --check` and `cargo clippy --release --all-targets -- -D warnings` clean. The full `tools/bars.sh` (all five corpora, the binary frozen as `rust/target/bars-bin/m3-loud5` in the desktop main checkout, the same scripts, reference and ref-cache): 133 / 133 summary lines equal to master's, none changed (master: `rust/target/bars/m3-rest-2026-12-07/m3-rest.summary.out`, the code of master `57b9fda692`; this branch: `rust/target/bars/m3-loud5-2026-12-07/summary.out`). `ghidra-diff.sh m500` with Java's facts (the main checkout's `rust/target/ghidra-ref`): 487 / 499 (loud 3, silent 9) against master's 484 / 499 (loud 6, silent 9). 0x494400, 0x75ff90 and 0x760610 moved from loud to identical; the 9 silent are master's 9 addresses; the 3 loud are 0x4098c0, 0x60e680 and 0x75f610 (miss list: `rust/target/ghidra-diff/m3-loud5-m500/m500.miss`). Superseded: "Not run: the M500 bars, the switch corpus and the full pass" here and in the `m3-loud6` checks above.
+Checks on the desktop (2026-12-07, `heavy-run`, `m3-loud5` with master `26613185f2` merged, `e374bc604f`): `cargo test --release -p ghidra-rs` 236 passed, 0 failed, every test target run (the worktree has the .sla files of `build-sla.sh`, Allegrex's among them); `cargo fmt --check` and `cargo clippy --release --all-targets -- -D warnings` clean. The full `tools/bars.sh` (all five corpora, the binary frozen as `rust/target/bars-bin/m3-loud5` in the desktop main checkout, the same scripts, reference and ref-cache): 133 / 133 summary lines equal to master's, none changed (master: `rust/target/bars/m3-rest-2026-12-07/m3-rest.summary.out`, the code of master `26613185f2`; this branch: `rust/target/bars/m3-loud5-2026-12-07/summary.out`). `ghidra-diff.sh m500` with Java's facts (the main checkout's `rust/target/ghidra-ref`): 487 / 499 (loud 3, silent 9) against master's 484 / 499 (loud 6, silent 9). 0x494400, 0x75ff90 and 0x760610 moved from loud to identical; the 9 silent are master's 9 addresses; the 3 loud are 0x4098c0, 0x60e680 and 0x75f610 (miss list: `rust/target/ghidra-diff/m3-loud5-m500/m500.miss`). Superseded: "Not run: the M500 bars, the switch corpus and the full pass" here and in the `m3-loud6` checks above.
 
 The first attempt's own-facts counts were not valid: `ghidra-diff.sh` was given facts paths
 that did not resolve, fell back to the Java facts without a word and printed the Java row.
@@ -5887,7 +5887,7 @@ own-facts row, the full pass, the Mac.
 
 ### Ghidra's task queue and the purge, branch `analysis-queue` (2026-11-18)
 
-Base: the branch above merged with the Function Start Search fix (`22d5918c63`, PatternPairSet
+Base: the branch above merged with the Function Start Search fix (`9b55ba058e`, PatternPairSet
 bits). Own facts with Java's function list: M500 343 / 499 (loud 31, silent 125), M8 4 / 7
 (loud 2, silent 1); plain discovery: M500 187 / 499 (loud 128, silent 184), M8 2 / 7 (loud 2,
 silent 3).
@@ -6153,7 +6153,7 @@ and 208, M8 4 / 7 and 2 / 7 unchanged.
 
 #### Plain discovery's silents and the SecuROM slot thunks, branch `gap-plain` (2026-11-20)
 
-The 163 M500 silents of own facts with plain discovery (master f4881c73da: 208 / 499, loud 128,
+The 163 M500 silents of own facts with plain discovery (master e1ba825c5e: 208 / 499, loud 128,
 silent 163), by their outcome in the other rows: 85 are identical with Java's function list (a
 discovery cause), 64 silent with it and identical or loud with Java's facts (the facts' own
 causes, above), 13 silent in all three rows, 1 loud in both. The 85 by the C lines that differ,
@@ -6304,9 +6304,9 @@ against Java 12.2's outputs, not 12.3.
 
 #### Full pass of `analysis-queue` (2026-11-19)
 
-`bars-queue.sh` on 83ee6a86e6 (the tip then; the same tree is 82b968548a since a merge message got its trailers), desktop and Mac, `TIMEOUT` 120; summary (with the rerun)
+`bars-queue.sh` on 83ee6a86e6 (the tip then; the same tree is cc66334dab since a merge message got its trailers), desktop and Mac, `TIMEOUT` 120; summary (with the rerun)
 `rust/target/baselines/analysis-queue-83ee6a86e6.summary`, 133 lines, compared with
-`m3-int7-249c32cf94.summary`. The prelude changes with the analysis: `cksum` 3436140667, 835,201
+`m3-int7-52f85fc732.summary`. The prelude changes with the analysis: `cksum` 3436140667, 835,201
 bytes, 30,084 `map function` lines (`m3-int7`: 285336359, 838,446, 30,208); the Mac's was
 regenerated and matched. 132 of 133 pairs in 3 h 54 min, 103 on the desktop (13,455 s busy) and
 29 on the Mac (12,738 s); the Mac dropped off the network during `pcc-t-switch` (`lost`,
@@ -6367,11 +6367,11 @@ function list, equal to `gap7/java-funcs.csv`). The plain auto-analysis oracle i
 
 | build | row | M500 12.2 | M500 12.3 | M8 |
 |---|---|---|---|---|
-| master b6b02b2ca5 | Java facts | 461 (22, 16) | 469 (22, 8) | 7 / 7 both |
-| `gap-javafacts2` 3dfa4de4d6 | Java facts | 478 (11, 10) | 487 (11, 1) | 7 / 7 both |
-| `gap-plain2` 20fac3a4db | own facts, Java's list | 394 (30, 75) | 400 (30, 69) | 4 / 7 both |
-| `gap-plain2` 20fac3a4db | own facts, plain | 237 (128, 134) | 240 (128, 131) | 2 / 7 both |
-| `gap-plain2` 20fac3a4db | own facts, store | 376 (33, 90) | 382 (33, 84) | 4 / 7 both |
+| master 65537fb527 | Java facts | 461 (22, 16) | 469 (22, 8) | 7 / 7 both |
+| `gap-javafacts2` a4d0e52225 | Java facts | 478 (11, 10) | 487 (11, 1) | 7 / 7 both |
+| `gap-plain2` dd0f767d63 | own facts, Java's list | 394 (30, 75) | 400 (30, 69) | 4 / 7 both |
+| `gap-plain2` dd0f767d63 | own facts, plain | 237 (128, 134) | 240 (128, 131) | 2 / 7 both |
+| `gap-plain2` dd0f767d63 | own facts, store | 376 (33, 90) | 382 (33, 84) | 4 / 7 both |
 
 (the `gap-plain2` 12.2 numbers are that worktree's `gap-plain2/r2.log`, the same binary.)
 Superseded: master's 461 (loud 22, silent 16) as the Java-facts row; with 12.3 the silents
@@ -6379,7 +6379,7 @@ are 0x401890, 0x4173a0, 0x429b80, 0x494400, 0x4b6f5a, 0x4c0070, 0x5c64a0, 0x6b02
 `gap-javafacts2` the one silent left is 0x5c64a0: ghidra-rs prints the call `_BinkPause@8`
 (the facts' name), Java `_BinkPause_8`; not traced. The nine 12.2 silents of that branch are
 gone, 0x5d9a20 with them (so not GP-7115 in the port: 12.3 prints what ghidra-rs prints).
-Superseded: the `gap-javafacts2` 3dfa4de4d6 and `gap-plain2` 20fac3a4db rows as the current
+Superseded: the `gap-javafacts2` a4d0e52225 and `gap-plain2` dd0f767d63 rows as the current
 numbers; see "Integration `int8`" below for the merged build against 12.3.
 
 ### The Microsoft demangler, branch `demangler` (2026-11-20)
@@ -6540,7 +6540,7 @@ Checks: `cargo fmt --check`, `cargo clippy --release --all-targets -- -D warning
 template arguments, ctor/dtor, operators, function pointers, lambdas, local names, the length
 limit; and of the parser: templated `operator>>`, `operator<<` with a function-pointer
 parameter, conversion operators). `bars.sh` with `CORPORA=m8`: 57 lines, each equal to
-`int8-c730b2db7d.summary`'s (the PE path is unchanged).
+`int8-5cf22dd70c.summary`'s (the PE path is unchanged).
 
 After the limit and the stack thread (review fixes, 2026-11-21): Hatred 217,716 / 217,716 and
 libstdc++ with libLLVM 52,312 / 52,312 names text and parse identical again (the native
@@ -6551,9 +6551,9 @@ Hatred name uses. Not run: M8 bars (no PE code changed).
 
 ### Integration `int8` (2026-11-20)
 
-`int8` merges, from master b6b02b2ca5 and in this order, `ref123` (57d7ac31ac), `gap-javafacts2`
-(ba1b0c37cd), `gap-plain2` (f64489e2e1), `demangler` (7e4c3ea5c3), `gdt` (cd4945f9c8) and
-`abi-ledger2` (ae9e0d6f84). Conflicts: only in docs (this file and DESIGN.md: two new
+`int8` merges, from master 65537fb527 and in this order, `ref123` (a2fb3a8295), `gap-javafacts2`
+(33b53958d7), `gap-plain2` (cb31506209), `demangler` (9b34c65fec), `gdt` (f141d82d83) and
+`abi-ledger2` (a55b44af9f). Conflicts: only in docs (this file and DESIGN.md: two new
 sections each side, both kept) and `lib.rs` (`pub mod gdt` and `pub mod mdmang`, both kept).
 `cargo fmt --check`, `cargo clippy --release --all-targets -- -D warnings` clean; `cargo test
 --release` 177 passed, 0 failed.
@@ -6564,12 +6564,12 @@ M500 identical of 499 (loud, silent), M8 of 7:
 
 | row | `int8` M500 | `int8` M8 | the row's branch, M500 | M8 |
 |---|---|---|---|---|
-| Java facts | 488 (11, 0) | 7 (0, 0) | `gap-javafacts2` ba1b0c37cd, 12.3: 488 (11, 0) | 7 |
-| own facts, Java's list | 413 (18, 68) | 4 (1, 2) | `gap-plain2` f64489e2e1, 12.2: 395 (30, 74) | 4 (2, 1) |
-| own facts, plain | 246 (120, 133) | 2 (1, 4) | `gap-plain2` f64489e2e1, 12.2: 238 (128, 133) | 2 (2, 3) |
-| own facts, store | 391 (21, 87) | 4 (1, 2) | `gap-plain2` f64489e2e1, 12.2: 377 (33, 89) | 4 (2, 1) |
+| Java facts | 488 (11, 0) | 7 (0, 0) | `gap-javafacts2` 33b53958d7, 12.3: 488 (11, 0) | 7 |
+| own facts, Java's list | 413 (18, 68) | 4 (1, 2) | `gap-plain2` cb31506209, 12.2: 395 (30, 74) | 4 (2, 1) |
+| own facts, plain | 246 (120, 133) | 2 (1, 4) | `gap-plain2` cb31506209, 12.2: 238 (128, 133) | 2 (2, 3) |
+| own facts, store | 391 (21, 87) | 4 (1, 2) | `gap-plain2` cb31506209, 12.2: 377 (33, 89) | 4 (2, 1) |
 
-(the `gap-plain2` f64489e2e1 numbers are against 12.2, its `gap-plain2/r3` outputs; that
+(the `gap-plain2` cb31506209 numbers are against 12.2, its `gap-plain2/r3` outputs; that
 build was not measured against 12.3.) Every function silent on `int8` and not silent on the
 row's branch was loud there, none identical: the decompiler fixes of `gap-javafacts2` (the
 deindirect restart for a locked prototype, `StringSequence`, the join logical value in
@@ -6592,13 +6592,13 @@ The archive: `gdt-protos` of `windows_vs12_32.gdt` is byte-identical to
 
 M8 bars (`CORPORA=m8 bars.sh`, `JOBS` 10, a new prelude from the `int8` analysis: cksum
 3963700924, 29,768 functions): all 57 lines equal those of
-`baselines/analysis-queue-83ee6a86e6.summary` (the newest) and of `m3-int7-249c32cf94.summary`.
+`baselines/analysis-queue-83ee6a86e6.summary` (the newest) and of `m3-int7-52f85fc732.summary`.
 Not run: M500 bars, the full 133-pair pass, the Mac. Superseded: see "Full pass of `int8`" below.
 
 ### Review fixes on `int8` (2026-11-20)
 
-An independent review of the analysis commits of `int8` (814facc891, 22c02f4701, 20fac3a4db,
-f64489e2e1); each finding checked against the Java first. The rows rerun with
+An independent review of the analysis commits of `int8` (f1b95b1eab, d14b831e0a, dd0f767d63,
+cb31506209); each finding checked against the Java first. The rows rerun with
 `rust/target/int8/rows.sh` (12.3 reference; M500 identical of 499 (loud, silent), M8 of 7):
 
 | fix | Java facts | Java's list | plain | store |
@@ -6647,7 +6647,7 @@ f64489e2e1); each finding checked against the Java first. The rows rerun with
   function, is not ported and counted in a warning (mercs2: 1 jump with plain discovery, 10 with
   Java's list). The INDIRECTION skip of `reference_data` needs no more guards: its comment says why
   Java's (subroutinesEnabled, isUndefinedStuff, doneSubTest) hold there. The empty stray file
-  `src/store.rs.new` (dbd27b429e) is gone. All three rows' facts byte-identical.
+  `src/store.rs.new` (8010ac883f) is gone. All three rows' facts byte-identical.
 - 0x9eec5e (`__security_check_cookie`, M8 silent) is not explained by these fixes: Java marks
   `___report_gsfailure` (0x9ef1dc) non-returning from the archive's `__report_gsfailure`
   prototype (ApplyFunctionDataTypesCmd.lookupSymbol also tries `_` + the name), and here a
@@ -6655,8 +6655,8 @@ f64489e2e1); each finding checked against the Java first. The rows rerun with
 
 #### Full pass of `int8` (2026-11-21)
 
-The pass ran on c730b2db7d with `TIMEOUT` 120. The summary is
-`rust/target/baselines/int8-c730b2db7d.summary` (133 lines), compared with
+The pass ran on 5cf22dd70c with `TIMEOUT` 120. The summary is
+`rust/target/baselines/int8-5cf22dd70c.summary` (133 lines), compared with
 `analysis-queue-83ee6a86e6.summary`. The inputs on both machines were the 12.3 `x86.sla`
 (cksum 114282992, 439,217 bytes, the `java123` build's; the Mac's earlier 444,359-byte file was
 replaced) and the `int8` prelude (cksum 3963700924, 851,045 bytes, 29,768 functions).
@@ -6710,13 +6710,13 @@ only; 0 on mercs2); a repaired body that overlaps another function (0). Not mode
 USER_DEFINED source (the flow stops at a function of IMPORTED or higher name: here the exports
 and the entry only); the vertex order of the prune (address order where Java walks a Hashtable;
 a prune takes every block it reaches, so a later check it made true is covered). The warning of
-9057ffa2d3 (308 calls plain, 317 Java's list) is gone. mercs2 plain: 10 runs, 6,858 instructions
+c9d3b0f923 (308 calls plain, 317 Java's list) is gone. mercs2 plain: 10 runs, 6,858 instructions
 cleared, 6 functions removed, 16 instructions disassembled again; Java's list: 7,349, 14, 11.
 
 Rows against the 12.3 reference (`rust/target/rf/rows.sh`, the `int8` rows.sh with `JOBS` 4,
 desktop; M500 identical of 499 (loud, silent), M8 of 7):
 
-| row | before (master 04739accdd) | after |
+| row | before (master 3ebdae44d7) | after |
 |---|---|---|
 | Java facts | 488 (11, 0), M8 7 | 488 (11, 0), M8 7 |
 | own facts, Java's list | 413 (18, 68), M8 4 | 419 (18, 62), M8 5 |
@@ -6891,7 +6891,7 @@ thread): 10,488,140 instructions, 180,033 functions (407 imports), analysis 54.5
 function, 403 functions are at no symbol; `.text` coverage 43,002,764 / 45,177,887 bytes.
 Warnings: 10 relocations not applied, 22 slot jumps past an entry, 566 Repair Flow Damage
 calls. Java was not run on it (14 GB of RAM for a 508 MB binary; not tried). Superseded:
-"not rerun after the review fixes". Rerun on master 7ab9dc2b7c (int9, with Repair Flow Damage;
+"not rerun after the review fixes". Rerun on master f10e9a428b (int9, with Repair Flow Damage;
 2026-11-22, desktop, one thread): 10,484,883 instructions, 180,026 functions (407 imports),
 analysis 96.5 s; 179,636 functions exported; `.text` coverage 43,001,858 / 45,177,887 bytes.
 Warnings: 10 relocations not applied, 22 slot jumps past an entry; Repair Flow Damage now runs:
@@ -6923,10 +6923,10 @@ slower analysis (54.5 s before) was not traced (Repair Flow Damage, or load on t
   Not checked by the pattern: another jump into the instructions between the compare and the
   switch.
 
-Measured before the merge of master (Superseded for the current counts by "Measured after master 7469505ff1 was merged in" below) against Java 12.3's facts (the body records; functions outside Java's EXTERNAL
+Measured before the merge of master (Superseded for the current counts by "Measured after master 8f1d201344 was merged in" below) against Java 12.3's facts (the body records; functions outside Java's EXTERNAL
 block), Hatred, the desktop:
 
-| | master 3a5ba15656 | with both |
+| | master 7815831a0d | with both |
 |---|---|---|
 | functions Java / ghidra-rs | 180,038 / 180,026 | 180,038 / 180,026 |
 | in both / Java only / ghidra-rs only | 180,024 / 14 / 2 | 180,024 / 14 / 2 |
@@ -6946,7 +6946,7 @@ larger (67 are at most the unresolved jumps). The function set, traced:
   (getFunctionContaining, CreateThunkFunctionCmd.java:352-356); the analysis does not read
   DWARF bodies.
 
-Superseded (see "Measured after master 7469505ff1 was merged in" below): the 14 small binaries (`--facts` against Java's, equal records): body 1,013 -> 1,029 / 1,112,
+Superseded (see "Measured after master 8f1d201344 was merged in" below): the 14 small binaries (`--facts` against Java's, equal records): body 1,013 -> 1,029 / 1,112,
 label 4,645 -> 4,993 / 7,315, undef 1,034 -> 1,090 / 1,407, data 724 -> 740, override 770 ->
 782, func 209 -> 210; 2 PIC switch jumps counted unresolved (cpp binaries).
 
@@ -6967,14 +6967,14 @@ at undefined bytes right after an instruction or data, or at a block's start. No
 not counted: a match at an instruction that lies in no function (checkAlreadyInFunctionAbove),
 as in the PE's port. A pattern file with another action or rule fails the analysis.
 
-Measured before the merge of master (Superseded by "Measured after master 7469505ff1 was merged in" below): Hatred one more function, 0x35840d0 `SDL_AssertionsQuit`, which Java has too (in
+Measured before the merge of master (Superseded by "Measured after master 8f1d201344 was merged in" below): Hatred one more function, 0x35840d0 `SDL_AssertionsQuit`, which Java has too (in
 both 180,025, Java only 13, ghidra-rs only 2; bodies different 105, unchanged); no
 `after="defined"` match counted. The 14 small binaries: every record count unchanged, none
 counted.
 
-#### Measured after master 7469505ff1 was merged in (branch `fix-hatred-analysis`, 2026-11-23)
+#### Measured after master 8f1d201344 was merged in (branch `fix-hatred-analysis`, 2026-11-23)
 
-Merge a95796c6ab against master 7469505ff1 on the same inputs. This replaces the counts of the
+Merge 7cbac8056b against master 8f1d201344 on the same inputs. This replaces the counts of the
 two sections above.
 
 Hatred, `--facts` against Java 12.3's facts (`tools/facts-diff.sh`, MacBook, the Java run of
@@ -7020,7 +7020,7 @@ silent; the one left is master's. 2 PIC switch jumps counted unresolved (cpp3-gc
 Checks on the merge (desktop): `cargo fmt --check` and `cargo clippy --release --all-targets
 -- -D warnings` clean; `cargo test --release` 210 passed (master 208; the two new ones are
 this branch's pattern-file and PIC-switch tests); `CORPORA=m8 tools/bars.sh` 57 of 57 lines
-equal to `pe-overrides-77ab900fd4.summary`, reference rebuilt; `simple`: pc-r, pc-t, pcc-r,
+equal to `pe-overrides-0637a43df0.summary`, reference rebuilt; `simple`: pc-r, pc-t, pcc-r,
 pcc-t 194 / 194, pcd 198 / 200 (loud 2), pmd 199 / 200 (loud 1), silent 0, as master;
 `tools/elf64-decomp.sh`: 817 functions (master 815; the two new ones, 0x1010a0 of t1-cet and
 0x101040 of t1-pie, are identical), the reference ran 815, identical 809 (master 807), loud 6
@@ -7059,7 +7059,7 @@ tables ported" below).
 The PE path: `cargo test --release` 178 passed, 0 failed; `cargo fmt --check` and `cargo clippy
 --release --all-targets -- -D warnings` clean; M8 bars (`CORPORA=m8 bars.sh`, the 12.3 `x86.sla`,
 a new prelude: cksum 3963700924, 29,768 functions, as `int8`'s) all 57 lines equal those of
-`baselines/int8-c730b2db7d.summary`. Not run: M500 bars, the Mac. After the review fixes: `cargo test
+`baselines/int8-5cf22dd70c.summary`. Not run: M500 bars, the Mac. After the review fixes: `cargo test
 --release` 178 passed, 0 failed; fmt and clippy clean; M8 bars 57 / 57 lines equal to the baseline.
 
 ### The DWARF importer, branch `dwarf` (2026-11-21)
@@ -7330,7 +7330,7 @@ Linux 12.3 DEV build (`build/dist/ghidra_12.3_DEV_20261120.zip`) on OpenJDK 25.0
 ghidra-rs and `facts-diff.sh` run on macOS with the Java facts it left. The 14 binaries took
 Java 6 min 42 s.
 
-Totals of the 14 against Java (equal / Java's records), master 13b1dffecf and branch
+Totals of the 14 against Java (equal / Java's records), master 24da68f69d and branch
 `x64-facts` on the same binaries and Java facts:
 
 | record | master | x64-facts | rate |
@@ -7450,7 +7450,7 @@ causes:
 - the reference then reads `*(0 + 0x30)` from `.comment`'s bytes at 0 (LoadImageBfd::findSection
   and loadFill take any section, loaded or not) and prints `(*pcRam726328203a434377)(0,param_1);`.
   ghidra-rs has no bytes at 0 and prints `iRam0000000000000000`. This is a silent difference
-  from the reference, and it is older than this fix (master f69e2a1869 prints the same). The
+  from the reference, and it is older than this fix (master 6d9769d6ad prints the same). The
   Hatred camera corpus did not show it: `decomp-diff.sh` with only `BIN` set takes the mercs2
   prelude, and decomp-diff.sh's own prelude run fails on ELF ("no register RSP", from
   `GHIDRA_RS_SLA=x86.sla`).
@@ -7601,7 +7601,7 @@ prelude path differs from Java's own decompile, which the facts path measures.
 Checks (desktop, the reference rebuilt in the worktree, old and new prelude from the same
 build):
 - `CORPORA=m8 tools/bars.sh`: 57 of 57 lines the same with the old and the new prelude, and
-  equal to the M8 lines of baseline `x64-13b1dffecf`; silent 0. One M8 function has an override
+  equal to the M8 lines of baseline `x64-24da68f69d`; silent 0. One M8 function has an override
   (0x9eec5e, at 0x9eec68);
 - M500: 39 of the 500 functions get an override line (39 lines; 21 of the addresses are
   Java's too). An override belongs to its function (`Override` of the `Funcdata` in the C++,
@@ -7613,7 +7613,7 @@ build):
   parameter", a path not ported; with the override flow no longer runs past the overridden
   instruction into that path, so the three checks gain these functions. 0x4c48d0 is the function the reference did not
   finish in 120 s (`cs-r`, old prelude); with the overrides both engines finish it;
-- full M500 checks run with the new prelude (baseline `x64-13b1dffecf` -> now):
+- full M500 checks run with the new prelude (baseline `x64-24da68f69d` -> now):
   `pcd` 499 / 499, reference finished 499 / 500 -> 500 / 500 of 500; `r5dtlocksv` and
   `r5slock` 469 / 499 (loud 30) -> 472 / 499 (loud 27, all "a piece of a locked stack
   parameter"; the reference does not finish 0x6b21e0 in 120 s); silent 0, timeout 0 in each.
@@ -7719,7 +7719,7 @@ Known limits, silent:
 - a symbol of the archive at an address with no function: Java may make a function there
   (ApplyFunctionDataTypesCmd.java:218-262); ghidra-rs does not, and writes no record.
 
-Hatred, `facts-diff.sh` against Java's facts, before (master 3a5ba15656, measured again) and
+Hatred, `facts-diff.sh` against Java's facts, before (master 7815831a0d, measured again) and
 after: func equal 5,623 -> 9,098 of 180,433; silent func 236 -> 131; `underived` records
 354,311 -> 350,871 (`function` 174,709 -> 171,269); type 1 -> 933 equal (1 different, `fn`:
 the two sides have
@@ -7803,10 +7803,10 @@ tests (merge.cc:136-146, 261), `Merge::groupPartials` (merge.cc:967-976, 1375-14
 list of functions and writes a status table by cause. Hatred's module here is the 9,994
 functions the prelude maps in 0x169e000-0x18a3250 (from the first function of the game module
 to `UInt8Property`, where the engine's code goes on); the list of the 10,011 counted on
-13b1dffecf was not kept, so the two counts are not the same list. Same prelude (master
-3a5ba15656's, 34,932 flow overrides), desktop:
+24da68f69d was not kept, so the two counts are not the same list. Same prelude (master
+7815831a0d's, 34,932 flow overrides), desktop:
 
-| | master 3a5ba15656 | this branch |
+| | master 7815831a0d | this branch |
 |---|---|---|
 | functions run | 3,128 | the 452 loud ones, and 267 of the ok ones |
 | ok | 2,676 | 3,009 (333 of the 452; the 267 print byte-identical C) |
@@ -7841,7 +7841,7 @@ Checks:
 - Hatred camera corpus, 50 functions: identical 47 (was 37), loud 3 (was 13: CONCAT tree,
   partial struct, `downChain`), silent 0;
 - `CORPORA=m8 tools/bars.sh` (desktop, reference rebuilt with the patch): 57 of 57 lines equal
-  to the baseline (`x64-13b1dffecf.summary`). No M500 check was run;
+  to the baseline (`x64-24da68f69d.summary`). No M500 check was run;
 - `cargo test --release` 203 passed (202 and the one new test), `cargo clippy --all-targets
   -- -D warnings` and `cargo fmt --check` clean.
 
@@ -7915,7 +7915,7 @@ Still loud:
 The first 3,128 functions of Hatred's module (the list and prelude of the section above:
 `0x169e020`-`0x17562f0`, 34,932 flow overrides), `tools/decomp-status.sh`:
 
-| | master f91fd31ed2 (desktop) | this branch on fe4043a333 (desktop) |
+| | master 8520d8044b (desktop) | this branch on 8fdd015772 (desktop) |
 |---|---|---|
 | ok | 3,009 | 3,113 |
 | loud | 119 | 15 |
@@ -7927,12 +7927,12 @@ table through a CALLOTHER 2 (0). The 15 still loud: 11 `downChain`, 2 heritage a
 
 Checks:
 - against the reference (decomp_dbg with this branch's patch, `print C`), all 119 functions
-  loud on master: the reference ran 119, identical 104 (every one that prints), loud 15 (the 15 above), silent 0. Run on the MacBook, after 0x16a27b0 and 0x16e38f0 gave the same bytes there as on the desktop, on both engines; with the branch before it was moved onto fe4043a333, whose changes touch no decompiler source;
+  loud on master: the reference ran 119, identical 104 (every one that prints), loud 15 (the 15 above), silent 0. Run on the MacBook, after 0x16a27b0 and 0x16e38f0 gave the same bytes there as on the desktop, on both engines; with the branch before it was moved onto 8fdd015772, whose changes touch no decompiler source;
 - small ELF decompile corpus, 815 functions: identical 807 (was 790), loud 6 (was 23:
   5 `downChain`, 1 jump table through a CALLOTHER left), silent 0; the reference ran 813 (the 2 it cannot load decompile in ghidra-rs,
   with nothing to compare them to);
 - Hatred camera corpus, 50 functions: identical 49 (was 47), loud 1 (was 3; `downChain` left), silent 0;
-- `CORPORA=m8 tools/bars.sh` (desktop, reference rebuilt): 57 of 57 lines equal to the baseline (`x64-13b1dffecf.summary`); `simple`: pc-r, pc-t, pcc-r, pcc-t 194 / 194, pcd 198 / 200, pmd 199 / 200; `r5d-adc`: r5d, r5dt, r5dtlock 215 / 215, r5dtlocksv 202 / 215, all as before. No M500 check was run;
+- `CORPORA=m8 tools/bars.sh` (desktop, reference rebuilt): 57 of 57 lines equal to the baseline (`x64-24da68f69d.summary`); `simple`: pc-r, pc-t, pcc-r, pcc-t 194 / 194, pcd 198 / 200, pmd 199 / 200; `r5d-adc`: r5d, r5dt, r5dtlock 215 / 215, r5dtlocksv 202 / 215, all as before. No M500 check was run;
 - `cargo test --release` 206 passed (two of them new: `partial_struct`, `join_ranges`),
   `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` clean.
 
@@ -8043,8 +8043,8 @@ what Java has (each with the reason in `dwarf::Func::storage`'s error):
   function it jumps to (Hatred's `SDL_ThreadID_REAL`, one `JMP pthread_self`: Java keeps the
   DWARF signature there; the rule was not traced).
 
-Measured against Java 12.3 (MacBook; master 3a5ba15656 and the branch before master
-fe4043a333, `fix-hatred-archives`, was merged into it, on the same inputs;
+Measured against Java 12.3 (MacBook; master 7815831a0d and the branch before master
+8fdd015772, `fix-hatred-archives`, was merged into it, on the same inputs;
 `tools/facts-diff.sh`, equal / Java's records):
 
 | | record | master | branch |
@@ -8068,7 +8068,7 @@ symbols (vtables, statics) and of functions ghidra-rs names otherwise; the 48 ex
 traced. `type` records are keyed by name in `facts-diff.sh`, so types of one name in two
 categories show as different.
 
-After master fe4043a333 (`fix-hatred-archives`) was merged into the branch, against that master
+After master 8fdd015772 (`fix-hatred-archives`) was merged into the branch, against that master
 on the same inputs (MacBook): small corpus func 333 -> 339 / 1,112, ns 0 -> 190 / 295, type 65
 -> 67, silent func 15 -> 15 (the same); Hatred func 9,098 -> 9,582 / 180,433, ns 0 -> 22,813 /
 44,952 (48 extra), type 933 -> 1,282 / 38,393, `underived ... function` 171,269 -> 170,854,
@@ -8130,7 +8130,7 @@ and references in the three sections, `.eh_frame_hdr` and `.debug_frame` (neithe
 site), the disassembly at each PcBegin, call site and landing pad, and the relocation check of
 an `absptr` value's image base adjustment.
 
-Measured against Java 12.3 (`tools/facts-diff.sh`, master 3e44b31ec6 -> branch, equal /
+Measured against Java 12.3 (`tools/facts-diff.sh`, master 8d26c6f6fe -> branch, equal /
 different / missing / extra):
 
 | | record | master | branch |
@@ -8176,7 +8176,7 @@ Checks (desktop): `cargo test --release` 211 passed (master 210; the new one is
 `gccexcept::tests::one_call_site`); `cargo fmt --check` and `cargo clippy --release
 --all-targets -- -D warnings` clean; mercs2's PE facts byte-identical to master's (`cmp`; the
 PE path has no exception tables); `CORPORA=m8 tools/bars.sh` 57 of 57 lines equal to
-`baselines/master-3e44b31ec6.summary`. Not run: the other 76 checks of that baseline (M500,
+`baselines/master-8d26c6f6fe.summary`. Not run: the other 76 checks of that baseline (M500,
 switch, simple, r5d-adc) and `elf64-decomp.sh` (neither the prelude nor the decompiler
 changed), the loader on a Hatred function.
 
@@ -8223,7 +8223,7 @@ model, compatible with it, its name printed in the declaration as the C++ does. 
 facts` failed on every such function. Not changed: the printer prints `unknown` in a
 declaration too, where the C++ does not (setPrintInDecl(false)); not seen in a check.
 
-Measured against Java 12.3 (`tools/facts-diff.sh`, master 14ba1171b8 -> branch, equal /
+Measured against Java 12.3 (`tools/facts-diff.sh`, master 3070d934bb -> branch, equal /
 different / missing / extra; MacBook, which matched the desktop before):
 
 | | record | master | branch |
@@ -8284,7 +8284,7 @@ run, the two in parallel).
 Checks (desktop): `cargo test --release` 212 passed (master 211; the new one is
 `dwarf::expr::tests::locations`); `cargo fmt --check` and `cargo clippy --release --all-targets
 -- -D warnings` clean; mercs2's PE facts byte-identical to master's (`cmp`); `CORPORA=m8
-tools/bars.sh` 57 of 57 lines equal to `baselines/master-3e44b31ec6.summary`, silent 0 (run
+tools/bars.sh` 57 of 57 lines equal to `baselines/master-8d26c6f6fe.summary`, silent 0 (run
 before the `createUnknownModel` change, which only the facts path reads). Of the other 76
 checks, 5 of M500 ran (equal to the baseline); the run was stopped (about 5 minutes a check).
 Not run: `elf64-decomp.sh`, the 4,024 game functions in the console (60 sampled), Java's C
@@ -8334,8 +8334,8 @@ What changed in `analyze --facts`:
   a plate or an `Unresolved local var` comment; a local of a subroutine inlined more than once in
   the function (Java's comment is at another instance, 0x1af9650).
 
-Measured against Java 12.3 (`tools/facts-diff.sh`, MacBook; master 14ba1171b8, round 1
-9d417db2f3, this round; equal / different / missing / extra; silent: different or missing with
+Measured against Java 12.3 (`tools/facts-diff.sh`, MacBook; master 3070d934bb, round 1
+8403b04e73, this round; equal / different / missing / extra; silent: different or missing with
 no `underived` record covering it, `function`, `locals` or `overrides` for `func`):
 
 | | record | master | round 1 | round 2 |
@@ -8367,7 +8367,7 @@ not traced.
 
 Checks (desktop): `cargo test --release` 212 passed; `cargo fmt --check` and `cargo clippy
 --release --all-targets -- -D warnings` clean; mercs2's PE facts byte-identical to master's
-(`cmp`); `CORPORA=m8 tools/bars.sh` 57 of 57 lines equal to `baselines/master-3e44b31ec6.summary`.
+(`cmp`); `CORPORA=m8 tools/bars.sh` 57 of 57 lines equal to `baselines/master-8d26c6f6fe.summary`.
 The full `tools/bars.sh` (133 checks, all corpora) was started under `heavy-run` with the
 branch's binary (`rust/target/dp2/bars-full/summary.out`); its first 74 lines are equal to the
 baseline, the rest had not finished when this was written. The 4,024 game functions with
@@ -8394,8 +8394,8 @@ baseline, the rest had not finished when this was written. The 4,024 game functi
   type float4`, 12 `a bit field in a union`. So the 2,215 game prototypes of round 2 are, by
   that count, mostly the `.conflict` naming (DataTypeManagerDB.resolve order), not a small port.
 
-Measured against Java 12.3 (`tools/facts-diff.sh`, MacBook; master 14ba1171b8 again, round 2
-61b2a3a1a7 again, this round; silent: different or missing with no covering `underived`):
+Measured against Java 12.3 (`tools/facts-diff.sh`, MacBook; master 3070d934bb again, round 2
+d4c8143e84 again, this round; silent: different or missing with no covering `underived`):
 
 | | record | master | round 2 | round 3 |
 |---|---|---|---|---|
@@ -8438,7 +8438,7 @@ tools/bars.sh`, the full bars, `elf64-decomp.sh`.
   displacement) is the pattern's form too, so its table is found or the jump is counted a miss
   (cpp3-clang 0x11a7e2).
 
-Measured on the MacBook, master b0738cc3a7 (code as 14ba1171b8) and this round, each built and
+Measured on the MacBook, master d0386daaa0 (code as 3070d934bb) and this round, each built and
 run the same way: Hatred and the small corpus with `tools/facts-diff.sh` against Java 12.3;
 mercs2 with `analyze --facts` (Function ID databases in `GHIDRA_RS_FID`, no `--protos`) and
 `tools/facts-diff.sh` against `ref123/mercs2.facts`. Round 3's mercs2 numbers ran without the
@@ -8642,10 +8642,10 @@ Java's now). The 2 comments are 0x1b25cd0 and 0x2cbc6c0, as in round 6. Small co
 records, as master. Checks (MacBook, the machine shared with another full pass): `cargo fmt
 --check` and `cargo clippy --release --all-targets -- -D warnings` clean, `cargo test --release`
 213 passed; `CORPORA=m8 tools/bars.sh`: the 57 lines equal those of
-`target/baselines/master-3e44b31ec6.summary`; `elf64-decomp.sh`'s loop over the 14 binaries
+`target/baselines/master-8d26c6f6fe.summary`; `elf64-decomp.sh`'s loop over the 14 binaries
 already built on the MacBook (`target/x64f/elf64/bin`): 817 functions, the reference ran 815,
 identical 809, the counts of master in "ELF64 analysis". The full bars were not run again as a
-whole: the pass of 61b2a3a1a7 (round 2, the last commit that changes what the decompiler
+whole: the pass of d4c8143e84 (round 2, the last commit that changes what the decompiler
 prints) gave 124 of the 133 lines, each equal to the baseline's, and since then the decompiler
 only gained `decomp::callfixup_pcode`, which the analysis calls; the mercs2 prelude the bars
 read is the one this build writes (`cksum` 304429596). The nine pairs that pass did not reach
@@ -8655,7 +8655,7 @@ the merge. No unit test was added for the new branch of `decode_ops` (the tests 
 fixture with a folded-address LOAD); its check is Hatred's 0x1d46180 in the facts comparison.
 ### The own-facts gap remeasured: causes by count (branch `s10-gap`, 2026-11-25)
 
-Measured on the MacBook with the build of `dwarf-params` round 7 (03f7b64c40), mercs2, against
+Measured on the MacBook with the build of `dwarf-params` round 7 (b428f4e138), mercs2, against
 the facts and the C of the Java 12.3 project (`target/ghidra-ref`, copied from the desktop).
 Nothing is ported on this branch: this section is the measurement and the ranking.
 
@@ -8720,7 +8720,7 @@ then loud and silent):
 
 Superseded: "419 (18, 62)" and "246 (120, 133)" of "Repair Flow Damage" as the current rows.
 Both rows lost functions since then, 6 and 3, all of them silent now. Not explained yet. One
-thing is ruled out: with the facts master's build writes (14ba1171b8, Java's list) and this
+thing is ruled out: with the facts master's build writes (3070d934bb, Java's list) and this
 build's decompiler the row is the same 413 (18, 68) with the same miss list, so the facts this
 branch changes are not the cause. Left to tell apart: master's changes since 2026-11-21 and the
 decompiler changes of `dwarf-params` rounds 1 and 2 (the facts path: `locked.rs`,
@@ -8732,7 +8732,7 @@ are not named here.
 
 ### Stack variables from the analysis without seeds (branch `facts-gap2`, 2026-12-04)
 
-Base: master e4222f9bf3. Measured on the MacBook, mercs2, against the Java 12.3 facts and C.
+Base: master a6007de44e. Measured on the MacBook, mercs2, against the Java 12.3 facts and C.
 The base build gives the table and the rows of the section above again (`func` 41,219 equal,
 3,758 different; 413 (18, 68) and 243 (120, 136)).
 
@@ -8842,7 +8842,7 @@ Not ported: the file's other patterns (`<funcstart after="data"/>`, the labelled
 The plain data references of `pureDataReferencesOnly` are the constants of the local fold and
 the address-table pointers, not Java's reference store, and none at 402.
 
-**Measured** (mercs2, the Mac, against the 12.3 facts; before is master `8df55292d4`):
+**Measured** (mercs2, the Mac, against the 12.3 facts; before is master `e35c9953ac`):
 
 | | before | after |
 |---|---|---|
@@ -8907,7 +8907,7 @@ background commands); the task on x86-64 (the instructions added are not tracked
 strings at a reference. MIPS keeps its own Reference task (`Task::Constants`, on each batch of
 functions).
 
-**Measured** (mercs2, the Mac, against the 12.3 facts; before is master `deac0fc796`, the
+**Measured** (mercs2, the Mac, against the 12.3 facts; before is master `088da2210f`, the
 "after" column of the table above):
 
 | | before | after |
@@ -8993,11 +8993,11 @@ and 0x2562800 are made again, and every row of the table above are not measured:
 Superseded (2026-12-06): "not finished", and "still running". The facts and checks stages of
 `target/rt/f1` had finished (`rows-facts.txt` 21:37, `rows-checks.txt` 21:39) and the diff stage
 had stopped after its first row; nothing was running. The binary of `f1` was built from the two
-code files as copied to the Mac, whose blobs are those of `484c25d916` (`git hash-object`:
+code files as copied to the Mac, whose blobs are those of `edb959432e` (`git hash-object`:
 `78ce883fde`, `7020edc382`), so its rows are this commit's. The three diff rows left were run on
 2026-12-06 with that binary (`target/measure-diff.sh`, `rows-diff2.txt`, `rows-diff3.txt`).
 
-**Measured** (mercs2, the Mac, against the 12.3 facts; before is `ref-task-x86` `5091136e21`):
+**Measured** (mercs2, the Mac, against the 12.3 facts; before is `ref-task-x86` `f71c00fe84`):
 
 | | before | after |
 |---|---|---|
@@ -9015,7 +9015,7 @@ entries; that the repeated-byte rule refuses those two constants was not checked
 Against `ref-task-x86` 13 functions are gone, none in Java's facts, all in the SecuROM
 sections (0x1b86581, 0x1b88a0f, 0x1b88b00, 0x1b89a94, 0x1eb89d8, 0x1eb8ab6, 0x1eb9554,
 0x1eba112, 0x1f51520, 0x1f51685, 0x1f9f823, 0x1fffec9, 0x215e200): 13 fewer "ghidra-rs only".
-Against master `deac0fc796`: 632 new, 589 of them in Java's facts; the same 10 lost, 5 in
+Against master `088da2210f`: 632 new, 589 of them in Java's facts; the same 10 lost, 5 in
 Java's facts (0x4be3c0, 0x62ede0, 0x973280, 0x2562450, 0x2562800). Checks, from `f1` (not run
 again, the code is the same): `cargo test --release -p ghidra-rs` exit 0, 225 passed and 0
 failed in 13 test binaries; `cargo clippy --release --all-targets -- -D warnings` and
@@ -9142,7 +9142,7 @@ instructions at the end of the queue and after the pass that follows it):
   Why the 13 are found and the 23 not is not traced. Of the 180 misses with a caller, 28 are
   found (27 of them had their instruction only after the queue) and 152 are still missing.
 
-**Measured** (mercs2, the Mac, against the 12.3 facts; before is `cae88bae21`, the "after"
+**Measured** (mercs2, the Mac, against the 12.3 facts; before is `a8de4919de`, the "after"
 column of the `ref-task-x86-fix` table above; after is `target/dp/a1`):
 
 | | before | after |
@@ -9207,14 +9207,14 @@ are counts: which functions moved was not compared.
 
 ### Own-facts gap by record kind, and data sized outside function bodies (branch `facts-gap3`, 2026-12-06)
 
-Base: master `1ee3fe1ee7`. The attribution was measured on the MacBook (worktree `facts-gap3`,
+Base: master `3fbc8a3fe7`. The attribution was measured on the MacBook (worktree `facts-gap3`,
 `rust/target/g3/m1`: `rows.txt`, `causes.txt`) against the Mac's `ghidra-ref` (the 12.3 facts
 and its captured C). Superseded: "the rows after the fix are not measured" (the Mac run was
 stopped, and the desktop had no Java facts, captured C, prelude or `decomp_dbg`); the Mac's
 `ghidra-ref` and prelude were copied to the desktop, and before and after were measured there,
 see **After** below.
 
-**Before** (master `1ee3fe1ee7`): own facts on M500 417 / 499 (loud 18, silent 64) with Java's
+**Before** (master `3fbc8a3fe7`): own facts on M500 417 / 499 (loud 18, silent 64) with Java's
 function list and 246 / 499 (loud 116, silent 137) plain; M8 5 / 7 (loud 1, silent 1) and 2 / 7
 (loud 1, silent 4); Java's facts M8 7 / 7. Java's facts on M500 gave 480 / 499 (loud 10,
 silent 9) against the Mac's captured C, not the 489 / 499 of the milestone table, which is
@@ -9261,7 +9261,7 @@ The 82 misses, by the swaps that make each identical:
 | no swap (misses with Java's facts too on this reference) | 10 / 9 | 0x4098c0, 0x4bff10; 0x53d340, 0x494400 | the decompiler, and the reference question above |
 
 `data` is the largest group. Its 18 functions by what the C shows (read from the diffs of the
-same 18 functions on `96aaff7915`, `rust/target/g3/base`; not reread on master):
+same 18 functions on `c6a676e4e2`, `rust/target/g3/base`; not reread on master):
 
 | `data` cause | functions | examples | Java analyzer or class |
 |---|---|---|---|
@@ -9290,7 +9290,7 @@ a LOAD or STORE through a register needs Java's flow starts there.
 
 Not fixed, seen on the way: a sized `DAT_` falls back to one byte when another reference lies
 inside it (0xed9f80: references at 0xed9f81 and 0xed9f82; Java keeps `undefined4` and has no
-record at the two), which `createData` does not do. Over all of mercs2 (`96aaff7915`, Java's
+record at the two), which `createData` does not do. Over all of mercs2 (`c6a676e4e2`, Java's
 list): 1,140 `DAT_` are 4 bytes in Java and 1 here, 191 the reverse, 947 one-byte `DAT_` are
 extra here and 7,426 are missing.
 
@@ -9300,13 +9300,13 @@ test was added: the change is one condition, and its effect shows only on a whol
 Superseded: "Not run: every row after the fix"; measured below.
 
 **After** (desktop, 2026-12-06, `heavy-run`; worktree `facts-gap3`, `rust/target/g3d/{before,after}`:
-`rows.txt`, the `.miss` lists; "before" is a detached build of `1ee3fe1ee7`). Both against the
+`rows.txt`, the `.miss` lists; "before" is a detached build of `3fbc8a3fe7`). Both against the
 Mac's `ghidra-ref` and prelude copied to the desktop, `decomp_dbg` built with
 `tools/decomp-ref.sh`. Every desktop "before" row equals the Mac's above, so there is no machine
 drift; Java's facts give 480 / 499 on the desktop too, as the reference is the same copy (the
 489 / 499 capture is not on the desktop now).
 
-| row | before `1ee3fe1ee7` | after `08b8489892` |
+| row | before `3fbc8a3fe7` | after `7a2f5440e5` |
 |---|---|---|
 | own facts, Java's list, M500 | 417 / 499 (18, 64) | 418 / 499 (18, 63) |
 | own facts, plain, M500 | 246 / 499 (116, 137) | 246 / 499 (116, 137) |
@@ -9325,9 +9325,9 @@ counts do not change.
 
 **After the merge into master** (desktop, 2026-12-06, `heavy-run`; worktree `merge-facts-gap3`,
 `rust/target/g3m/{before,after}`: `rows.txt`, the `.miss` lists; "before" is a detached build
-of master `6c9cb9438e`, which has `disc-ptr`). The same reference as above.
+of master `d9a1b8d600`, which has `disc-ptr`). The same reference as above.
 
-| row | before `6c9cb9438e` | after the merge |
+| row | before `d9a1b8d600` | after the merge |
 |---|---|---|
 | own facts, Java's list, M500 | 419 / 499 (18, 62) | 420 / 499 (18, 61) |
 | own facts, plain, M500 | 254 / 499 (106, 139) | 254 / 499 (106, 139) |
@@ -9340,9 +9340,9 @@ of master `6c9cb9438e`, which has `disc-ptr`). The same reference as above.
 
 Gained: 0x402c20 again (own facts, Java's list, M500). Lost: none, in any of the four own-facts
 rows. 431 `data` records turn from different to equal with Java's list (433 plain). On
-`6c9cb9438e` `data` equal is 198,399 against 232,380 on `1ee3fe1ee7`: the drop came with
+`d9a1b8d600` `data` equal is 198,399 against 232,380 on `3fbc8a3fe7`: the drop came with
 `disc-ptr` (Create Address Tables on x86-32), not with this merge; which records moved was not
-compared. The table above stays as the branch's own measurement on `1ee3fe1ee7`. Superseded:
+compared. The table above stays as the branch's own measurement on `3fbc8a3fe7`. Superseded:
 the moved records were traced and fixed, see "Defined data stays data in the second disassembly
 pass" below.
 
@@ -9364,9 +9364,9 @@ as `make_table` does, before it descends (`ghidra-rs/src/analysis.rs`, start of
 `ghidra-rs/tests/analysis.rs` (fails on master: the pointer is disassembled).
 
 **Numbers** (desktop, `heavy-run`, worktree `data-owner`, `rust/target/do/fix/rows.txt`).
-"Before" is master `67b75cd9da`, the "after the merge" column of the table above.
+"Before" is master `388b12f40b`, the "after the merge" column of the table above.
 
-| row | before `67b75cd9da` | after |
+| row | before `388b12f40b` | after |
 |---|---|---|
 | own facts, Java's list, M500 | 420 / 499 (18, 61) | 420 / 499 (18, 61) |
 | own facts, plain, M500 | 254 / 499 (106, 139) | 254 / 499 (106, 139) |
@@ -9379,25 +9379,25 @@ as `make_table` does, before it descends (`ghidra-rs/src/analysis.rs`, start of
 
 Of the 34,751 moved addresses of the trace (the X and X+4 lists), 34,748 are equal again; 3
 still differ (0x2010100, 0x625461, 0xb4ac78: label or pointer-target names, not the `Sdata`
-pattern). `data` equal with Java's list is now above `1ee3fe1ee7`'s 232,380. Every own-facts
+pattern). `data` equal with Java's list is now above `3fbc8a3fe7`'s 232,380. Every own-facts
 row keeps its count and loud/silent split; the per-function `.miss` lists were not compared
 with master's, which are not kept.
 
 ### `m3-rest` brought up to master (branch `m3-rest`, 2026-12-06)
 
-Master `a0dd7ff5e3` (with `facts-gap3`, `data-owner`, `mcp-edits`, `retype`, `disc-ptr`) is
-merged into `m3-rest` (merge commit `a8ae52cedd`). One conflict, in the module comment of
+Master `173abbeb50` (with `facts-gap3`, `data-owner`, `mcp-edits`, `retype`, `disc-ptr`) is
+merged into `m3-rest` (merge commit `c08fa760cf`). One conflict, in the module comment of
 `ghidra-rs/src/decomp/mapstate.rs`: both notes on what is not ported are kept (a piece of a
 union or an enumeration; a locked prototype with a parameter in a join). What the branch
 ports is in "Java-facts gap, the loud functions (2026-11-25, branch `m3-rest`...)" above.
 
-**Numbers** (desktop, `heavy-run`, worktree `m3-rest` at `a8ae52cedd`, `rust/target/m3m`:
-`rows.txt`, the six `.miss` lists). "Before" is master `a0dd7ff5e3`, the "after" column of
+**Numbers** (desktop, `heavy-run`, worktree `m3-rest` at `c08fa760cf`, `rust/target/m3m`:
+`rows.txt`, the six `.miss` lists). "Before" is master `173abbeb50`, the "after" column of
 "Defined data stays data in the second disassembly pass"; master was not run again. The
 reference is the same copy (the main checkout's `rust/target/ghidra-ref`: the 12.3 facts and
 the captured C).
 
-| row | master `a0dd7ff5e3` | `m3-rest` `a8ae52cedd` |
+| row | master `173abbeb50` | `m3-rest` `c08fa760cf` |
 |---|---|---|
 | Java's facts, M500 | 480 / 499 (10, 9) | 484 / 499 (6, 9) |
 | Java's facts, M8 | 7 / 7 | 7 / 7 |
@@ -9428,7 +9428,7 @@ given another worktree's `decomp_dbg` as `DECOMP` only to pass its "reference bu
 (with `FACTS` it runs no `decomp_dbg`).
 ### The silent misses of the own facts by cause, and the TEB's fields (branch `own-silent`, 2026-12-06)
 
-Base: master `a0dd7ff5e3`. With Java's function list the own facts give 420 / 499 on M500 (loud
+Base: master `173abbeb50`. With Java's function list the own facts give 420 / 499 on M500 (loud
 18, silent 61); Java's facts give 480 / 499 (loud 10, silent 9). Of the 61 silent misses 9 are
 the ones Java's facts miss too, so 52 are silent only with the own facts.
 
@@ -9446,7 +9446,7 @@ looked up in the two facts files (`facts-diff.sh`, `facts-func-why.sh` on the fu
 | the fields of the TEB block (`ThreadLocalStoragePointer`, here `*piRamffdff02c`) | 5 | 0x406570, 0x40eb30, 0x54ecc0, 0x6c1120, 0x743900 | `TEBAnalyzer`, `ThreadEnvironmentBlock.createBlocksAndSymbols` (fixed below) |
 | RTTI `vftable` symbols (`hkpEntityListener::vftable`, here `PTR_FUN_00b5af90`) | 4 | 0x402820, 0x41c640, 0x43d200, 0x6aef50 | `RttiAnalyzer` (not ported) |
 | a function's name: `__alloca_probe` here `__chkstk` (2), `_CIpow` here `CIpow`, `switchD_02326780::switchdataD_00403060` here `thunk_FUN_02561db0` | 4 | 0x40e770, 0x6c71e0, 0x7649e0, 0x403060 | Function ID's choice among names, the demangler; not traced |
-| a flow override (`CALL_RETURN`) Java has, by the swap table of `facts-gap3` (measured on `1ee3fe1ee7`, not rerun) | 3 | 0x41d5f0, 0x4ec780, 0x4f0370 | `FindNoReturnFunctionsAnalyzer`, `SharedReturnAnalyzer` |
+| a flow override (`CALL_RETURN`) Java has, by the swap table of `facts-gap3` (measured on `3fbc8a3fe7`, not rerun) | 3 | 0x41d5f0, 0x4ec780, 0x4f0370 | `FindNoReturnFunctionsAnalyzer`, `SharedReturnAnalyzer` |
 | a callee's `extrapop`, by the same table | 2 | 0x404960, 0x52f1eb | `FunctionPurgeAnalysisCmd` |
 | a `DAT_` Java has in a code block and the own facts do not (`DAT_0040fb97`, here `uRam0040fb97`) | 1 | 0x40ff50 | not traced |
 | `PTR_DAT_` against `PTR_LAB_` | 1 | 0x42c340 | not traced |
@@ -9488,13 +9488,13 @@ master, which has no such table.
 
 **Numbers** (desktop, 2026-12-06, `heavy-run`; worktree `agent-a462db93e51997c34`,
 `rust/target/os/{before,after}`: `rows.txt`, the `.miss` lists, the facts files and the
-`facts-diff.sh` outputs; "before" is master `a0dd7ff5e3` built in the same worktree, and equals
+`facts-diff.sh` outputs; "before" is master `173abbeb50` built in the same worktree, and equals
 the rows of the section above). The reference is the same `ghidra-ref` copy and prelude.
 Superseded: the outputs under `rust/target/os/` were deleted with that worktree on 2026-12-07;
-the rows are measured again on master `9af12022f8` in "The own-facts gap on master
-`9af12022f8`" below (its summary files: `rust/target/own-gap-2026-12-08/` of the main checkout).
+the rows are measured again on master `cd7881ad85` in "The own-facts gap on master
+`cd7881ad85`" below (its summary files: `rust/target/own-gap-2026-12-08/` of the main checkout).
 
-| row | before `a0dd7ff5e3` | after |
+| row | before `173abbeb50` | after |
 |---|---|---|
 | own facts, Java's list, M500 | 420 / 499 (18, 61) | 425 / 499 (18, 56) |
 | own facts, plain, M500 | 254 / 499 (106, 139) | 255 / 499 (106, 138) |
@@ -9513,9 +9513,9 @@ address by address).
 Checks (desktop, `heavy-run`): `cargo test --release` 232 passed, 0 failed in 14 result lines;
 `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` clean.
 
-### The own-facts gap on master `9af12022f8`, and the RTTI analyzer's vftables (branch `own-gap`, 2026-12-07)
+### The own-facts gap on master `cd7881ad85`, and the RTTI analyzer's vftables (branch `own-gap`, 2026-12-07)
 
-**Baseline** (desktop, `heavy-run`, master `9af12022f8` built in worktree
+**Baseline** (desktop, `heavy-run`, master `cd7881ad85` built in worktree
 `agent-acc2ba66e123341be`; kept in `rust/target/own-gap-2026-12-08/base` of the main checkout:
 `rows.txt`, the `.miss` lists, `gap.txt`, the analyze logs and the `facts-diff.sh` summaries
 `fd-*.txt`, as for every run below (the facts files, binaries, per-kind key lists and decompile
@@ -9598,7 +9598,7 @@ struct of a template.
 **Numbers** (desktop, 2026-12-07, `heavy-run`; `rust/target/own-gap-2026-12-08/{base,rtti}`; the measured
 binary is the fix before a type alias clippy asked for, no change of behaviour).
 
-| row | before `9af12022f8` | after |
+| row | before `cd7881ad85` | after |
 |---|---|---|
 | own facts, Java's list, M500 | 428 / 499 (15, 56) | 432 / 499 (15, 52) |
 | own facts, plain, M500 | 256 / 499 (105, 138) | 258 / 499 (105, 136) |
@@ -9655,9 +9655,9 @@ value past 1024, for a name or a library without a table; an XML entity in a nam
 and a file without PURGE are errors.
 
 **Numbers** (desktop, 2026-12-07, `heavy-run`; `rust/target/own-gap-2026-12-08/{rtti,purge}`; "before" is the
-vftable commit `56bebc9988`; `--exports` with the two directories above).
+vftable commit `a305bb2ebc`; `--exports` with the two directories above).
 
-| row | before `56bebc9988` | after |
+| row | before `a305bb2ebc` | after |
 |---|---|---|
 | own facts, Java's list, M500 | 432 / 499 (15, 52) | 438 / 499 (6, 55) |
 | own facts, plain, M500 | 258 / 499 (105, 136) | 261 / 499 (97, 141) |
@@ -9709,9 +9709,9 @@ with "not a function") is still asked as a function; 4 `extref` records.
 functions, `_CIpow` and `_CIacos` are not, and `named` keeps or drops the `_` by it.
 
 **Numbers** (desktop, 2026-12-07, `heavy-run`; `rust/target/own-gap-2026-12-08/{purge,name}`; "before" is
-`c731d128b6`; both with `--exports`). This is the final binary of the branch.
+`747336f897`; both with `--exports`). This is the final binary of the branch.
 
-| row | before `c731d128b6` | after |
+| row | before `747336f897` | after |
 |---|---|---|
 | own facts, Java's list, M500 | 438 / 499 (6, 55) | 439 / 499 (6, 54) |
 | own facts, plain, M500 | 261 / 499 (97, 141) | 262 / 499 (97, 140) |
@@ -9747,7 +9747,7 @@ Checks (desktop, `heavy-run`, on this tree with every `.sla` built by `build-sla
 | loud: a callee Function ID names with a C++ name (`GMatrix2D::TransformByInverse` at 0x75fcb0) | 1 | 0x7a54b0 | `FidAnalyzer`, then `DemangledFunction.applyTo`: the namespace and the prototype of the mangling are not derived | open |
 | a `DAT_` the own facts have and Java does not (`&DAT_01286c50 + iVar12`, Java `iVar12 + 0x1286c50`) | 1 | 0x4891e0 (loud before the purge fix) | not traced | open |
 
-**The suspect-constant rule (branch `own-gap2` on master `30db070b4e`, 2026-12-09).** Java
+**The suspect-constant rule (branch `own-gap2` on master `95238e9f47`, 2026-12-09).** Java
 labels an address outside every memory block where a LOAD or STORE goes through a constant
 that is not suspect: `SymbolicPropogator` hands `makeReference` `knownReference =
 !isSuspectConstant` (`SymbolicPropogator.java:927-962`), and `makeReference` checks that
@@ -9760,7 +9760,7 @@ operand is suspect has no value. Address 0 gets no reference (java:2670), nor do
 (`ConstantPropagationContextEvaluator.java:206-215`). The walk of `analysis.rs` keeps the mark
 with each value (`Mark`), and `factsout.rs` writes the `DAT_` label record of one byte.
 
-| row (desktop, `heavy-run`, `rust/target/og2/m.sh`) | master `30db070b4e` | `own-gap2` |
+| row (desktop, `heavy-run`, `rust/target/og2/m.sh`) | master `95238e9f47` | `own-gap2` |
 |---|---|---|
 | own facts, Java's function list, M500 | 442 / 499 (loud 5, silent 52) | 447 / 499 (loud 5, silent 47) |
 | `data` equal / different / missing / extra, Java's list | 234,339 / 9,600 / 27,563 / 6,028 | 234,751 / 9,600 / 27,151 / 6,057 |
@@ -9776,9 +9776,9 @@ only 0 reads as suspect at that size, where Java's `long` may hold -1. Plain dis
 the store row are not rerun. Superseded by this: "**What is left** is 45 functions" above and
 below counts these five.
 
-### `own-gap` on master `4c6e25c532`, and the labelled start patterns (branch `own-gap`, 2026-12-07)
+### `own-gap` on master `9674b7a021`, and the labelled start patterns (branch `own-gap`, 2026-12-07)
 
-**Baseline.** Master `4c6e25c532` (`m3-loud5`) merged into `own-gap` (`fa4e2464e6`) and every
+**Baseline.** Master `9674b7a021` (`m3-loud5`) merged into `own-gap` (`c6726500c6`) and every
 row measured again (desktop, `heavy-run`, `rust/target/own-gap-2026-12-08/m2`). The `.exports` files are now
 read from `rust/target/ghidra-ref/exports/` of the main checkout: copies of `d3dx9_36.exports`,
 `dbghelp.exports`, `msvcr80.exports` and `xinput1_3.exports` from
@@ -9814,9 +9814,9 @@ taken out after, and the rows of the final binary are in the next section.
 not tested, a pattern cut short and other bytes give no label, `__break` is not applied.
 
 **Numbers** (desktop, 2026-12-07, `heavy-run`; `rust/target/own-gap-2026-12-08/{m2,label}`; "before" is the
-merge `fa4e2464e6`; both with `--exports`).
+merge `c6726500c6`; both with `--exports`).
 
-| row | before `fa4e2464e6` | after |
+| row | before `c6726500c6` | after |
 |---|---|---|
 | own facts, Java's list, M500 | 440 / 499 (5, 54) | 442 / 499 (5, 52) |
 | own facts, plain, M500 | 263 / 499 (96, 140) | 265 / 499 (96, 138) |
@@ -9863,7 +9863,7 @@ auto-analysis made 23,323, in another order, so which jump exists at a function'
 The four gained say the cause is right for them. `factsout::call_return` is the end-state rule
 again. Superseded: "`function_jumps`, `shared_jumps` and the test
 `shared_return_jumps_given_the_override` stay in `analysis.rs`"; they were removed before the
-merge (2026-12-08). The port stays in commit `94d4ed6ecc` for the step that brings plain
+merge (2026-12-08). The port stays in commit `05cf731274` for the step that brings plain
 discovery's function set and order to Java's.
 
 **Stack variables, looked at** (`rust/target/own-gap-2026-12-08/vars.sh`: the variables of a `func` record
@@ -9879,7 +9879,7 @@ and where is not found. The `DAT_` groups were not taken further in this round.
 **Final rows** (desktop, 2026-12-07, `heavy-run`, `rust/target/own-gap-2026-12-08/final`: the tree of this
 commit before a type alias clippy asked for, no change of behaviour; `__break` not applied).
 
-| row | merge `fa4e2464e6` | final |
+| row | merge `c6726500c6` | final |
 |---|---|---|
 | own facts, Java's list, M500 | 440 / 499 (5, 54) | 442 / 499 (5, 52) |
 | own facts, plain, M500 | 263 / 499 (96, 140) | 265 / 499 (96, 138) |
@@ -9905,7 +9905,7 @@ the reverted port too.
 
 ### The zero read from memory, and the two open groups traced (branch `own-gap3`, 2026-12-09)
 
-Merged on branch `own-gap-both` ("Both rules together"). Superseded: "Not merged: the branch is `own-gap3` off master `db9cf6ccae`."
+Merged on branch `own-gap-both` ("Both rules together"). Superseded: "Not merged: the branch is `own-gap3` off master `11d0ea5ac6`."
 
 **Ported: a zero read from the image is no value** (`analysis.rs`, the `mem` closure of
 `decode_ops`). `VarnodeContext.getValue` returns null for a zero it reads from program memory:
@@ -10056,7 +10056,7 @@ On `BOOT.BIN` (4,708,752 bytes; 9 relocation sections):
 
 95,099 of `.text`'s 868,720 words change (its 26, HI16 and LO16 entries).
 
-Retail `BOOT.BIN` (UCUS-98615 v1.01, 5,604,368 bytes; 2026-12-09, master `283981e403`; the
+Retail `BOOT.BIN` (UCUS-98615 v1.01, 5,604,368 bytes; 2026-12-09, master `875cc3e586`; the
 target since then, `../DESIGN.md`): 9 relocation sections, 128,086 entries applied
 (`R_MIPS_32` 13,503, `R_MIPS_26` 55,495, `R_MIPS_HI16` 27,141, `R_MIPS_LO16` 31,947); 0 in each
 of the other rows. The file itself: `../docs/plans/mips-psp.md`, "The retail target".
@@ -10167,7 +10167,7 @@ imports and NID names (MIPS-5)").
 | not decodable | 0 |
 | differing lines (of 3,170,155) | 0 |
 
-Retail `BOOT.BIN` (2026-12-09, master `283981e403`, the check above with the names filtered
+Retail `BOOT.BIN` (2026-12-09, master `875cc3e586`, the check above with the names filtered
 out; output in the main checkout's `rust/target/socom-retail/mips-check/`): `.text` is
 1,029,715 words, all decoded, text and p-code identical to the C++ engine; 0 without p-code, 0
 not decodable, 0 differing lines of 3,712,140.
@@ -10328,7 +10328,7 @@ benchmark). `--functions` writes 11,164 rows (the functions in `.text`; the othe
 the `.sceStub.text.*` sections) and reports a coverage of 3,373,992 of 3,474,880 `.text`
 bytes; `--gaps` writes 16 `padding` and 1,575 `unexamined` ranges (120 and 100,768 bytes).
 
-Retail `BOOT.BIN` (2026-12-09, master `283981e403`, one Java run of 64 s;
+Retail `BOOT.BIN` (2026-12-09, master `875cc3e586`, one Java run of 64 s;
 `OUT=<main checkout>/rust/target/socom-retail/mips-ref`): Java 13,593 functions, ghidra-rs
 13,595; entry in both 13,592; only Java 1 (0x08b0acd4); only ghidra-rs 3 (0x08809108, the export
 `module_stop`, which Java does not read; 0x08ac8054; 0x08b0b0b8); the whole line identical
@@ -10408,14 +10408,14 @@ only the PRX). Function names, imports and exports are MIPS-5.
   `analyze` prints why as a warning; the notes of the tables are warnings too.
 
 On `BOOT.BIN`: "11399 functions (247 imports)". The function set, the bodies and `--gaps` are
-the ones of master's build (`ed70ec7cd2`), byte for byte but for the thunk column: both
+the ones of master's build (`80757b7fc3`), byte for byte but for the thunk column: both
 exports (`module_start` at 0x0880435c and at 0x08808d60, the ELF entry) were functions
 already, 0x0880435c by the one `jal` to it. `--purges` has `EXTERNAL` on 235 lines.
 `--functions` writes 11,399 rows: the 11,164 of `.text`, 2 of them now named `module_start`,
 and 235 stubs under their import names. The other 12 of the 247 stubs have no `jal` in `.text`
 and are functions on neither side.
 
-Retail `BOOT.BIN` (2026-12-09, master `283981e403`): "analyzed 853711 instructions, 13595
+Retail `BOOT.BIN` (2026-12-09, master `875cc3e586`): "analyzed 853711 instructions, 13595
 functions (258 imports)" in 3.5 s; `--functions` writes 13,595 rows, 13,350 of `.text` and 245
 stubs; `--purges` has `EXTERNAL` on 245 lines (13 stubs have no `jal`). The warning counts 31
 computed jumps the table pattern does not resolve (first at 0x0883c4bc). `gp`, as on the beta:
@@ -10589,7 +10589,7 @@ Superseded (branch `mips-m3-psp`): "539, to 236 of the 247 stubs". The 539 named
 236 targets, of which 235 are stubs (538 `jal`s) and one is the export `module_start` at
 0x0880435c (1 `jal`); 12 stubs have no `jal`.
 
-Retail `BOOT.BIN` (2026-12-09, master `283981e403`): module `APP_APPLICATION_NAME`, attributes
+Retail `BOOT.BIN` (2026-12-09, master `875cc3e586`): module `APP_APPLICATION_NAME`, attributes
 0x0000, version 0x0101, `gp` 0; 32 import libraries, 258 imported functions, 0 imported
 variables; 256 named by the NID table, 2 by NID only: `SysMemUserForUser_0xF77D77CB` and
 `ModuleMgrForUser_0xF0A26395` (not searched for); 3 exported functions (`module_start` at
@@ -10686,7 +10686,7 @@ ghidra-rs decompile -i <script>                  # `load file` takes the PRX or 
 
 ### On `BOOT.BIN` (2026-11-26)
 
-`print C`, with the reference of `decomp-ref.sh` at master `ed70ec7cd2`:
+`print C`, with the reference of `decomp-ref.sh` at master `80757b7fc3`:
 
 | corpus | reference ran | identical | differs | ghidra-rs fails | reference fails |
 |---|---|---|---|---|---|
@@ -10696,7 +10696,7 @@ ghidra-rs decompile -i <script>                  # `load file` takes the PRX or 
 | `socom-retail500` (random, retail, 2026-12-09) | 500 / 500 | 499 | 0 | 1 | 0 |
 | `socom-retail500` (the same, branch `mips-m4-all`, 2026-12-09) | 500 / 500 | 500 | 0 | 0 | 0 |
 
-Retail `BOOT.BIN` (2026-12-09, master `283981e403`, the reference `decomp_dbg` of the main
+Retail `BOOT.BIN` (2026-12-09, master `875cc3e586`, the reference `decomp_dbg` of the main
 checkout's `rust/target/decomp-build`; output in its `rust/target/socom-retail/mips-decomp50`
 and `mips-decomp500`): both corpora are drawn as the beta's from the 13,350 `.text` rows of
 `analyze --functions` (the 245 stub rows left out; the criteria are in the files). Both
@@ -10745,9 +10745,9 @@ Three changes to the shared decompiler, each read against the C++:
   `TYPE_UNKNOWN`), as `POPCOUNT` (`infertypes.rs` `op_meta`).
 
 Checks (desktop, the reference `decomp_dbg` of the main checkout's `rust/target/decomp-build`,
-master `30db070b4e` built beside the branch and run through the same commands):
+master `95238e9f47` built beside the branch and run through the same commands):
 
-| check | master `30db070b4e` | branch |
+| check | master `95238e9f47` | branch |
 |---|---|---|
 | `tools/mips-decomp.sh BOOT.BIN tools/corpus/socom-retail50.txt` (retail) | 49 / 50 | 49 / 50 |
 | `tools/mips-decomp.sh BOOT.BIN tools/corpus/socom-retail500.txt` (retail) | 499 / 500 | 500 / 500 |
@@ -10952,7 +10952,7 @@ rest differ in the body (not examined). The instruction gap follows from the sam
 code only the missing functions, the switch cases and the pointers reach.
 
 Provenance: the desktop, through `heavy-run` (the Ghidra build 7 min 37 s; Java's analysis
-8 s; ghidra-rs 0.1 s), the commit that adds this section on master `a0dd7ff5e3`, outputs in
+8 s; ghidra-rs 0.1 s), the commit that adds this section on master `173abbeb50`, outputs in
 `rust/target/aarch64-ref/` (`ls.java`, `ls.java.insns`, `ls.rs`, `ls.only-java`,
 `ls.only-rs`, the logs). Test: `discover_functions_aarch64` (`tests/analysis.rs`), a
 hand-made image: the entry and a `bl` target are functions, unreached code is not decoded.

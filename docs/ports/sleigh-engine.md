@@ -1,7 +1,7 @@
 # SLEIGH engine: `crossbuild`, `inst_next2`, word-addressed spaces, truncated spaces
 
 Wave 1, item 1 of the breadth plan (`../plans/breadth.md`, 1.1 and 4.1), branch `w1-engine`,
-2026-12-14, from master `46b04def9f`. Decode only: text and p-code. No analysis, no decompiler,
+2026-12-14, from master `fc8031bfbe`. Decode only: text and p-code. No analysis, no decompiler,
 no loader and no registry entry.
 
 ## What was ported

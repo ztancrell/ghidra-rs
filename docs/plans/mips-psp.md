@@ -25,7 +25,7 @@ file are in "The retail target, as read from the file (2026-12-09)".
 
 SOCOM U.S. Navy SEALs Fireteam Bravo, retail UCUS-98615 version 1.01,
 `PSP_GAME/SYSDIR/BOOT.BIN` (SHA-1 `a13442587ea2f747d9f62b76354a7ea8ed7c7b40`; `EBOOT.BIN` is
-encrypted, `~PSP`). Not in this repo. Read with `readelf` and master `283981e403`'s `disasm`.
+encrypted, `~PSP`). Not in this repo. Read with `readelf` and master `875cc3e586`'s `disasm`.
 
 - ELF32 little-endian MIPS, type 0xffa0, not encrypted, 5,604,368 bytes; ELF entry 0x4ddc.
 - Two `PT_LOAD` segments, linked at 0: code, read-only data and `.data` at 0 (0x45b5f4 bytes),
@@ -40,7 +40,7 @@ encrypted, `~PSP`). Not in this repo. Read with `readelf` and master `283981e403
 - `sceModuleInfo`: `gp` 0; 0 of the 1,029,715 `.text` instructions read or write `gp`, as on
   the beta. 32 import libraries, 258 imported functions, 3 exported functions.
 
-The milestones' checks rerun on it (2026-12-09, master `283981e403`; numbers and output paths
+The milestones' checks rerun on it (2026-12-09, master `875cc3e586`; numbers and output paths
 in `rust/README.md`, each MIPS section's "Retail" lines):
 
 - MIPS-1/2: all 1,029,715 words decode; text and p-code identical to the C++ engine (0 of
