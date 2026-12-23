@@ -138,3 +138,88 @@ worktree's `rust/target/plain/thunk`).
 Gained: 0x4296b0, 0x433830, 0x437dd0, 0x4c0070, 0x54ecc0, 0x5e1190, 0x72f360, 0x72fcc0, 0x730a80,
 0x731795, 0x755e20. Lost: none. One `undef` record went from equal to different; not traced.
 Thunks after the fix, functions in both: 2,203 agree, 40 are Java's only, 27 ghidra-rs's only.
+
+## Cause 2: the no-return analyzer runs before the functions are made (fixed in part)
+
+**Cause.** Java marks `FUN_00401740` (`FLD; FSQRT; RET`) as not returning: a false mark that
+mercs2's `ClearFalseNoReturn.java` exists for. Its 455 calls end the flow, the code behind them
+is cleared, and the callers lose parameters and locals. ghidra-rs never made the mark: no call
+of 0x401740 was evidence in any of its passes (`GHIDRA_RS_NORETURN_DEBUG=401740`).
+
+**How it was traced.** A copy of the 12.3 build with `FindNoReturnFunctionsAnalyzer` recompiled
+into `Ghidra/patch` to print its reason list (`rust/target/plain-parity/ghidra123-dbg`,
+`dbg-import.log`; 20,739 passes). One pass finds nine functions at once, 0x401740 among them, with
+"Data Reference after call" at 0x457a8c, 0x4592f0 and 0x459688: SecuROM code at 0x232c7f5,
+0x2327e14 and 0x232cb23 reads and writes those addresses, which lie behind calls of 0x401740.
+That pass has the 6.1 million addresses of Function Start Search's disassembly, and only 2,357
+functions exist: 1,344 thunks and what they are thunks of.
+
+**Java's rules.**
+
+- `FindNoReturnFunctionsAnalyzer` is an instruction analyzer at `DISASSEMBLY.after().after()`.
+  Subroutine References (`FunctionAnalyzer`, `CODE_ANALYSIS.before()`) and a search's
+  `CreateFunctionCmd` (the analyzer's priority - 1, `AutoAnalysisManager.getFunctionPriority`) come
+  later. So a call it looks at is in no function yet, and `hasInconsistentRefsTo` then takes any
+  read or write of the code behind the call (`FindNoReturnFunctionsAnalyzer.java:666-711`).
+- `CreateThunkAnalyzer` ("Create Thunks", `BLOCK_ANALYSIS.after().after()`,
+  `Ghidra/Features/Base/src/main/java/ghidra/app/plugin/core/function/CreateThunkAnalyzer.java`)
+  is `FunctionAnalyzer` with `createOnlyThunks`: the target of a call that `getThunkedAddr` takes
+  for a thunk is made a function before the no-return analyzer runs.
+- Only the references that exist then count: the operands' own addresses (DEFAULT references),
+  and what Constant Propagation found on functions it has had. A folded address is none.
+- `NoReturnFunctionAnalyzer` marks the imports named in `PEFunctionsThatDoNotReturn`, leading
+  `_`s stripped. `longjmp` is on it; `_amsg_exit`, `RaiseException` and `FatalAppExitA` are not.
+- `FunctionStartAnalyzer` hands its matches to the analysis manager as protected locations
+  (`setProtectedLocations(codeLocations)`), which Repair Flow Damage does not clear.
+
+**The port** (`rust/ghidra-rs/src/analysis/driver.rs`, the block after a task): the functions at
+the entries (Disassemble Entry Points makes them itself), then Create Thunks, then
+`find_noreturn` and the repair, then the task's other functions. Before, every function of the
+task was made first. `find_noreturn` reads `Ins::rw` in place of `Ins::refs`, and of those only
+the operands' own (`Ins::direct`, set at decode time) until Constant Propagation has had the
+instruction. `noreturn_reason` returns Java's explanation, and
+`GHIDRA_RS_NORETURN_DEBUG=<hex target>` prints the evidence against one function.
+`listed_noreturn` reads `PEFunctionsThatDoNotReturn`, as the ELF path reads its file; the
+hand-written list of nine names is gone. `Analysis::protected` holds the start search's function
+starts and `repair_flow_damage` protects them.
+Limits (`lean:` in the code): Create Thunks takes the targets of every call, not only of the
+instructions added; of jumps through a slot only an import's is a thunk there. With a function
+list (`--functions-from`) the functions are the entries, so the order does not change there.
+
+**Tests.** `a_read_behind_a_call_is_evidence_outside_a_function` and
+`known_noreturn_names_are_the_list_files` (`analysis/noreturn.rs`); the protected location in
+`repair_flow_damage_clears_only_unreferenced_fallthroughs` (`analysis.rs`).
+
+**Rows** (desktop, `rust/target/plain/{base,noret4}`; "before" is the base commit, so the
+thunks of cause 1 are in "after" too).
+
+| | `87652961f2` | cause 1 | causes 1 and 2 |
+|---|---|---|---|
+| fair row, M500 | 362 / 408 (5, 41) | 373 / 408 (5, 30) | 385 / 408 (6, 17) |
+| fair row, M8 | 6 / 7 (0, 1) | 6 / 7 (0, 1) | 6 / 7 (0, 1) |
+| functions both / Java only / ghidra-rs only | 30,446 / 185 / 179 | 30,447 / 184 / 179 | 30,440 / 191 / 126 |
+| `func` equal / different | 28,710 / 1,736 | 28,786 / 1,661 | 29,077 / 1,363 |
+| `body` equal / different | 29,777 / 669 | 29,779 / 668 | 30,148 / 292 |
+| `data` equal / different / missing / extra | 262,228 / 8,014 / 24,621 / 4,731 | 262,230 / 8,013 / 24,620 / 4,728 | 262,869 / 8,027 / 23,967 / 4,567 |
+| `label` equal / different / missing / extra | 205,388 / 917 / 7,845 / 4,013 | 205,440 / 865 / 7,845 / 4,013 | 205,460 / 864 / 7,826 / 1,564 |
+| `undef` equal / different / missing / extra | 55,204 / 577 / 2,171 / 2,921 | 55,203 / 578 / 2,171 / 2,921 | 55,774 / 524 / 1,654 / 2,695 |
+| `override` equal / missing / extra | 4,359 / 1,093 / 156 | 4,360 / 1,092 / 156 | 4,823 / 629 / 147 |
+| `extref` equal / different | 962 / 60 | 962 / 60 | 965 / 57 |
+| Repair Flow Damage, instructions cleared | 7,384 | 7,384 | 53,863 |
+
+Gained by cause 2: 0x401630, 0x40dc10, 0x41fca0, 0x424020, 0x446c10, 0x4615a0, 0x47f890,
+0x4891e0, 0x48b8c0, 0x4eb450, 0x544cf0, 0x559790, 0x71af30 (13). **Lost: 0x740900**, loud now
+("no function at"). It is one of ten functions Java has and this build no longer makes
+(0x256af90, 0x482b00, 0x544850, 0x553920, 0x73df60, 0x7402c0, 0x740340, 0x7407f0, 0x740870,
+0x740900). They were there until only the operands' own references counted as evidence, which
+moves some marks to a later pass, as in Java; nothing refers to 0x740900 in Java's listing, so
+Function Start Search finds it there. Not traced further: which repair clears them, and whether
+Java's protection of a match that is already an instruction in a function (`codeLocations` takes
+those too, `Analysis::protected` does not) is what keeps them.
+
+Still different after the fix, in the no-return marks of functions both have: 0x868230
+(`luaD_throw`) is Java's only. Java finds it by `targetOnlyCallsNoReturn`: its call of the
+`longjmp` thunk at 0x868251 already ends the block, since the thunk was a non-returning
+function when the call was disassembled. Here the import is marked, the call of its thunk
+still falls through. Nine SecuROM functions (0x1cdc4fc and others), `__break` twice and
+0x9ef1dc are Java's only as before; 0x1cdc375 is ghidra-rs's only.

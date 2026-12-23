@@ -65,6 +65,7 @@ pub struct Ins {
     pub own_refs: bool, // constprop.rs: `refs`, `rw`, `code_imms` and `computed` are its operands' and the walks', not the local fold's
     pub walked: bool,   // Constant Propagation has had it (a walk, or its turn in the analyzer's set)
     pub regs: RegUse,   // what a thunk may hold of it (CreateThunkFunctionCmd.getThunkedAddr); x86 only
+    pub direct: u8,     // bit k: `rw[k]` is an operand's own address (Java's DEFAULT reference), not a folded one
 }
 
 /// The registers an instruction's p-code reads and writes, as CreateThunkFunctionCmd's
@@ -206,6 +207,9 @@ pub struct Analysis {
     /// The `<possiblefuncstart/>` matches of the last Function Start Search, for its delayed
     /// task (MIPS, and x86 with x86win_patterns.xml).
     possible_starts: BTreeSet<u64>,
+    /// Function Start Search's code locations (FunctionStartAnalyzer.codeLocations, which it
+    /// hands to the analysis manager as protected): Repair Flow Damage clears none of them.
+    protected: BTreeSet<u64>,
     /// what the walks of Constant Propagation share (`constprop.rs`); none where the processor's
     /// analyzer is not ported
     conventions: Option<std::sync::Arc<constprop::Conventions>>,
@@ -383,6 +387,7 @@ mod tests {
                 own_refs: false,
                 walked: false,
                 regs: super::RegUse::BAD,
+                direct: 0,
             };
             (a, i)
         };
@@ -404,6 +409,7 @@ mod tests {
             computed_calls: BTreeSet::new(),
             call_refs: HashMap::new(),
             possible_starts: BTreeSet::new(),
+            protected: BTreeSet::new(),
             conventions: None,
             decomp_switch: Default::default(),
             start_after_defined: BTreeSet::new(),
@@ -438,44 +444,59 @@ mod tests {
 
     #[test]
     fn repair_flow_damage_clears_only_unreferenced_fallthroughs() {
-        // 0x10 and 0x20 call the non-returning 0x40; 0x30 jumps to 0x21, so only 0x11..0x12
-        // (and the call 0x60 makes from there) is damage
-        let (mut an, mut changed) = bare(
-            &[
-                (0x10, Flow::Call, Some(0x40)),
-                (0x11, Flow::Call, Some(0x60)),
-                (0x12, Flow::Return, None),
-                (0x20, Flow::Call, Some(0x40)),
-                (0x21, Flow::Fall, None),
-                (0x22, Flow::Return, None),
-                (0x30, Flow::Jump, Some(0x21)),
-                (0x40, Flow::Jump, Some(0x40)),
-                (0x60, Flow::Return, None),
-            ],
-            &[0x10, 0x20, 0x30, 0x40, 0x60],
-        );
-        an.noreturn.insert(0x40);
-        for f in [0x10, 0x20] {
-            an.fixup_body(f, &mut changed);
+        for protect in [false, true] {
+            // 0x10 and 0x20 call the non-returning 0x40; 0x30 jumps to 0x21, so only 0x11..0x12
+            // (and the call 0x60 makes from there) is damage
+            let (mut an, mut changed) = bare(
+                &[
+                    (0x10, Flow::Call, Some(0x40)),
+                    (0x11, Flow::Call, Some(0x60)),
+                    (0x12, Flow::Return, None),
+                    (0x20, Flow::Call, Some(0x40)),
+                    (0x21, Flow::Fall, None),
+                    (0x22, Flow::Return, None),
+                    (0x30, Flow::Jump, Some(0x21)),
+                    (0x40, Flow::Jump, Some(0x40)),
+                    (0x60, Flow::Return, None),
+                ],
+                &[0x10, 0x20, 0x30, 0x40, 0x60],
+            );
+            an.noreturn.insert(0x40);
+            for f in [0x10, 0x20] {
+                an.fixup_body(f, &mut changed);
+            }
+            an.code_hi = 0x80;
+            let mut owner = vec![0u8; 0x80];
+            for &a in an.insns.keys() {
+                owner[a as usize] = 1;
+            }
+            let text = Section {
+                name: ".text".into(),
+                exec: true,
+                readonly: true,
+                zero_tail: 0,
+                addr: 0,
+                data: vec![0x90; 0x80],
+            };
+            let img = Image { sections: vec![text], ..Image::default() };
+            let sl = crate::sleigh::Sleigh::load(&crate::sleigh::Sleigh::sla_path("x86")).unwrap();
+            let mut counts = repair::RepairCounts::default();
+            let found = BTreeSet::from([0x40]);
+            let mut p = sl.new_parse();
+            let mut cx = repair::Repair::new(&img, &sl, &mut p, &mut owner, None, &mut changed, &mut counts);
+            // a location Function Start Search found is protected: nothing behind the call goes
+            if protect {
+                an.protected.insert(0x11);
+                an.repair_flow_damage(&mut cx, &found).unwrap();
+                assert!(an.insns.contains_key(&0x11) && an.insns.contains_key(&0x12) && an.bodies.contains_key(&0x60));
+                continue;
+            }
+            let again = an.repair_flow_damage(&mut cx, &found).unwrap();
+            assert_eq!(again, BTreeSet::from([0x11, 0x12, 0x60]));
+            assert!(an.insns.contains_key(&0x21) && !an.insns.contains_key(&0x11));
+            // 0x60 was called from the cleared code only: its function goes (ClearCmd)
+            assert!(!an.bodies.contains_key(&0x60) && an.bodies.contains_key(&0x40));
+            assert_eq!(owner[0x11..0x13], [0, 0]);
         }
-        an.code_hi = 0x80;
-        let mut owner = vec![0u8; 0x80];
-        for &a in an.insns.keys() {
-            owner[a as usize] = 1;
-        }
-        let text =
-            Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0, data: vec![0x90; 0x80] };
-        let img = Image { sections: vec![text], ..Image::default() };
-        let sl = crate::sleigh::Sleigh::load(&crate::sleigh::Sleigh::sla_path("x86")).unwrap();
-        let mut counts = repair::RepairCounts::default();
-        let found = BTreeSet::from([0x40]);
-        let mut p = sl.new_parse();
-        let mut cx = repair::Repair::new(&img, &sl, &mut p, &mut owner, None, &mut changed, &mut counts);
-        let again = an.repair_flow_damage(&mut cx, &found).unwrap();
-        assert_eq!(again, BTreeSet::from([0x11, 0x12, 0x60]));
-        assert!(an.insns.contains_key(&0x21) && !an.insns.contains_key(&0x11));
-        // 0x60 was called from the cleared code only: its function goes (ClearCmd)
-        assert!(!an.bodies.contains_key(&0x60) && an.bodies.contains_key(&0x40));
-        assert_eq!(owner[0x11..0x13], [0, 0]);
     }
 }

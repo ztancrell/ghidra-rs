@@ -7,17 +7,19 @@ use std::collections::{BTreeSet, HashSet};
 /// Ghidra's list for ELF (noReturnFunctionConstraints.xml), read as data at build time
 pub(super) const ELF_NORETURN: &str = include_str!("../../../../Ghidra/Features/Base/data/ElfFunctionsThatDoNotReturn");
 
-pub(super) const KNOWN_NORETURN: [&str; 9] = [
-    "ExitProcess",
-    "ExitThread",
-    "exit",
-    "_exit",
-    "abort",
-    "_amsg_exit",
-    "RaiseException",
-    "_CxxThrowException",
-    "FatalAppExitA",
-];
+/// Ghidra's list for a PE (noReturnFunctionConstraints.xml), read as data at build time
+pub(super) const PE_NORETURN: &str = include_str!("../../../../Ghidra/Features/Base/data/PEFunctionsThatDoNotReturn");
+
+/// NoReturnFunctionAnalyzer's test of a symbol's name against a list file
+/// (NoReturnFunctionAnalyzer.java:81-104, 229-251): leading `_`s are stripped from the name and
+/// from the file's lines, and a line that ends in `*` is a prefix.
+pub(super) fn listed_noreturn(list: &str, name: &str) -> bool {
+    let name = name.trim_start_matches('_');
+    let lines = list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
+    lines
+        .map(|l| l.trim_start_matches('_'))
+        .any(|l| l == name || l.strip_suffix('*').is_some_and(|p| name.starts_with(p)))
+}
 
 /// References by destination: sorted (destination, source).
 struct RefsTo(Vec<(u64, u64)>);
@@ -85,7 +87,12 @@ impl Analysis {
             if let Some(t) = self.call_flows(i) {
                 calls_to.push((t, a));
             }
-            data_to.extend(i.refs.iter().map(|&t| (t, a)));
+            // hasInconsistentRefsTo asks for a read or a write, not a DATA reference: the
+            // operands' own addresses (DEFAULT references), and once Constant Propagation has
+            // had the instruction, the ones it found. Before that a folded address is no
+            // reference in Java
+            let known = |k: &usize| i.own_refs || i.direct >> k.min(&7) & 1 == 1 && *k < 8;
+            data_to.extend(i.rw.iter().enumerate().filter(|(k, _)| known(k)).map(|(_, &t)| (t, a)));
         }
         let (calls_to, data_to) = (RefsTo::new(calls_to), RefsTo::new(data_to));
         let mut found = BTreeSet::new();
@@ -181,18 +188,29 @@ impl Analysis {
             if !matches!(i.flow, Flow::Call | Flow::CallInd) || self.call_return(a, i) {
                 continue;
             }
-            if !self.noreturn_indicators(a, data_to, calls_to, int3) {
-                continue;
-            }
+            let Some(why) = self.noreturn_reason(a, data_to, calls_to, int3) else { continue };
             let Some(t) = self.call_flows(i) else { continue };
+            // GHIDRA_RS_NORETURN_DEBUG=<hex target>: the calls that are evidence against it, as
+            // Java's reason list has them
+            let debug = std::env::var("GHIDRA_RS_NORETURN_DEBUG").is_ok_and(|v| u64::from_str_radix(&v, 16) == Ok(t));
+            let say = |call: u64, why: (&str, u64)| {
+                if debug {
+                    eprintln!(
+                        "noreturn {t:#x}: call {call:#x}: {} at {:#x} ({} functions)",
+                        why.0,
+                        why.1,
+                        self.bodies.len()
+                    );
+                }
+            };
+            say(a, why);
             let mut count = 1;
             for from in calls_to.get(t) {
                 if !checked.insert(from) || found.contains(&t) {
                     continue;
                 }
-                if !self.noreturn_indicators(from, data_to, calls_to, int3) {
-                    continue;
-                }
+                let Some(why) = self.noreturn_reason(from, data_to, calls_to, int3) else { continue };
+                say(from, why);
                 count += 1;
                 if count >= THRESHOLD {
                     found.insert(t);
@@ -214,32 +232,47 @@ impl Analysis {
     /// through: a function starts there or inside the instruction, no instruction is there
     /// (data), a read or write from earlier in the calling function (or from anywhere, outside
     /// a function) or a call refers to it (hasInconsistentRefsTo), an address table is there,
-    /// or it is an INT3.
-    fn noreturn_indicators(&self, call: u64, data_to: &RefsTo, calls_to: &RefsTo, int3: &dyn Fn(u64) -> bool) -> bool {
+    /// or it is an INT3. Returns Java's explanation and the address it is about.
+    fn noreturn_reason(
+        &self,
+        call: u64,
+        data_to: &RefsTo,
+        calls_to: &RefsTo,
+        int3: &dyn Fn(u64) -> bool,
+    ) -> Option<(&'static str, u64)> {
         // getFallThrough is null under a CALL_RETURN override: nothing to check
         if self.call_return(call, &self.insns[&call]) {
-            return false;
+            return None;
         }
         let caller = self.body_owner.get(&call).copied();
         let mut fall = call + self.insns[&call].len as u64;
         let next = self.bodies.range(fall..).next().map(|(&f, _)| f);
         loop {
             if next == Some(fall) {
-                return true;
+                return Some(("Function defined after call", fall));
             }
-            let Some(i) = self.insns.get(&fall) else { return true };
+            let Some(i) = self.insns.get(&fall) else { return Some(("Falls into data after call", call)) };
             if next.is_some_and(|n| n < fall + i.len as u64) {
-                return true;
+                return Some(("Function defined in instruction after call", fall));
             }
             let data = data_to.get(fall).any(|from| match caller {
                 Some(g) => from < fall && self.body_owner.get(&from) == Some(&g),
                 None => true,
             });
-            if data || calls_to.get(fall).next().is_some() || self.table_slots.contains_key(&fall) || int3(fall) {
-                return true;
+            if data {
+                return Some(("Data Reference after call", fall));
+            }
+            if calls_to.get(fall).next().is_some() {
+                return Some(("Call Reference after call", fall));
+            }
+            if self.table_slots.contains_key(&fall) {
+                return Some(("Data after call", fall));
+            }
+            if int3(fall) {
+                return Some(("INT3 interrupt after call", fall));
             }
             if i.flow != Flow::Fall {
-                return false;
+                return None;
             }
             fall += i.len as u64;
         }
@@ -363,6 +396,59 @@ mod tests {
             assert!(!an.call_return(0x60, &an.insns[&0x60]));
             assert_eq!(an.call_return(0x10, &an.insns[&0x10]), nr);
         }
+    }
+
+    #[test]
+    fn known_noreturn_names_are_the_list_files() {
+        use super::{listed_noreturn, PE_NORETURN};
+        for name in ["longjmp", "exit", "_exit", "ExitProcess", "_CxxThrowException", "__CxxFrameHandler3"] {
+            assert!(listed_noreturn(PE_NORETURN, name), "{name}");
+        }
+        for name in ["_amsg_exit", "RaiseException", "FatalAppExitA", "exits"] {
+            assert!(!listed_noreturn(PE_NORETURN, name), "{name}");
+        }
+        // a line that ends in `*` is a prefix; `#` lines and leading `_`s do not count
+        assert!(listed_noreturn("# list\n__abort*\n", "_abort_now") && !listed_noreturn("# abort\n", "abort"));
+    }
+
+    /// Before the functions at the calls are made, any read or write of the code behind a call
+    /// is evidence ("Data Reference after call"); once the call is in a function, only one
+    /// from earlier in that function. A DATA reference is none, nor a folded address before
+    /// Constant Propagation has had the instruction.
+    #[test]
+    fn a_read_behind_a_call_is_evidence_outside_a_function() {
+        // three calls of 0x40; 0x80, 0x81 and 0x82 refer to the instruction behind each
+        let code = [
+            (0x10, Flow::Call, Some(0x40)),
+            (0x11, Flow::Return, None),
+            (0x20, Flow::Call, Some(0x40)),
+            (0x21, Flow::Return, None),
+            (0x30, Flow::Call, Some(0x40)),
+            (0x31, Flow::Return, None),
+            (0x40, Flow::Return, None),
+            (0x80, Flow::Fall, None),
+            (0x81, Flow::Fall, None),
+            (0x82, Flow::Return, None),
+        ];
+        // kind: 0 a DATA reference, 1 a folded read, 2 a read of the operand's own address
+        let run = |funcs: &[u64], kind: u8| {
+            let (mut an, mut changed) = bare(&code, funcs);
+            for (from, to) in [(0x80, 0x11), (0x81, 0x21), (0x82, 0x31)] {
+                let i = an.insns.get_mut(&from).unwrap();
+                i.refs.push(to);
+                if kind > 0 {
+                    i.rw.push(to);
+                }
+                i.direct = (kind == 2) as u8;
+            }
+            an.find_noreturn(&mut changed, &mut HashSet::new(), &|_| false);
+            an.noreturn.contains(&0x40)
+        };
+        assert!(run(&[0x40], 2));
+        assert!(!run(&[0x40], 1));
+        assert!(!run(&[0x40], 0));
+        // the calls are in functions, the reads in another one
+        assert!(!run(&[0x40, 0x10, 0x20, 0x30, 0x80], 2));
     }
 
     /// A marked function that became a thunk of an unmarked one: the calls seen before keep their

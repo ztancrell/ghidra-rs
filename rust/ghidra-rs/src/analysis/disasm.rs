@@ -152,6 +152,16 @@ impl Analysis {
         let ops = sl.pcode(p).ok()?;
         // lean: x86 alone, where no register wider than a flag has a value at a function's entry
         // (CreateThunkFunctionCmd.addSetRegisters). Upgrade: the program context's registers
+        // the addresses the operands name themselves: a varnode in memory that is no flow
+        // target. Java has a DEFAULT reference to each as soon as the instruction is there
+        let named: Vec<u64> = ops
+            .iter()
+            .flat_map(|op| {
+                let flow = matches!(op.opc, 4 | 5 | 7);
+                let ins = op.ins.iter().enumerate().filter(move |(k, _)| !(flow && *k == 0)).map(|(_, v)| v);
+                ins.chain(op.out.as_ref()).filter(|v| v.space == sl.code_space()).map(|v| v.offset)
+            })
+            .collect();
         let regs = match img.lang.id.starts_with("x86:") {
             true => super::RegUse::of(&ops, self.reg_space, sl.code_space()),
             false => super::RegUse::BAD,
@@ -588,6 +598,7 @@ impl Analysis {
         if ops.iter().any(|op| matches!(op.opc, 4 | 5) && op.ins[0].space == code && op.ins[0].offset == a) {
             fold.to_next = None;
         }
+        let direct = rw.iter().take(8).enumerate().fold(0u8, |m, (k, t)| m | (named.contains(t) as u8) << k);
         Some(Ins {
             len: len as u8,
             flow,
@@ -603,6 +614,7 @@ impl Analysis {
             own_refs: false,
             walked: false,
             regs,
+            direct,
         })
     }
 

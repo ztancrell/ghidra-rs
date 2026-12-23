@@ -2,7 +2,7 @@
 //! auto-analysis orders them.
 
 use super::constprop::Listing;
-use super::noreturn::{ELF_NORETURN, KNOWN_NORETURN};
+use super::noreturn::{listed_noreturn, ELF_NORETURN, PE_NORETURN};
 use super::start_search::start_patterns;
 use super::{ptr_value, repair, Analysis, Flow, Format, Image, Refs};
 use crate::lang::{CallRules, StartSearch};
@@ -45,6 +45,7 @@ impl Analysis {
             computed_calls: BTreeSet::new(),
             call_refs: HashMap::new(),
             possible_starts: BTreeSet::new(),
+            protected: BTreeSet::new(),
             conventions: None,
             decomp_switch: Default::default(),
             start_after_defined: BTreeSet::new(),
@@ -149,7 +150,8 @@ impl Analysis {
         an.warnings.extend(img.macho_notes.iter().map(|n| format!("Mach-O loader: {n}")));
         // not on a PRX: Java reads no import of one, so no stub is no-return there by its name
         for (slot, (_, name)) in img.imports.iter().filter(|_| img.format == Format::Pe) {
-            if KNOWN_NORETURN.contains(&name.as_str()) {
+            // NoReturnFunctionAnalyzer with PEFunctionsThatDoNotReturn
+            if listed_noreturn(PE_NORETURN, name) {
                 an.noreturn.insert(*slot);
             }
         }
@@ -670,6 +672,80 @@ impl Analysis {
             if !matches!(task, Task::Purge) {
                 let known = std::mem::replace(&mut an.noreturn, std::mem::take(&mut body_noreturn));
                 let mut defined = BTreeSet::new();
+                // EntryPointAnalyzer makes the functions at its entries itself. Every other
+                // function of the task is made after the no-return analyzer has had the task's
+                // instructions: FindNoReturnFunctionsAnalyzer runs at DISASSEMBLY + 2, ahead of
+                // Subroutine References and of a search's CreateFunctionCmd (CODE_ANALYSIS). So
+                // a call it looks at is in no function yet, and any read or write of the code
+                // behind it is evidence (hasInconsistentRefsTo, "Data Reference after call")
+                if matches!(task, Task::EntryPoints) {
+                    for &f in &seeds {
+                        if an.create_function(f, allowed.as_ref(), &mut Vec::new(), &mut defined)
+                            && !pattern_sets.is_empty()
+                        {
+                            an.pattern_thunk(img, &pattern_sets, f);
+                        }
+                    }
+                }
+                // CreateThunkAnalyzer ("Create Thunks", BLOCK_ANALYSIS + 2; FunctionAnalyzer with
+                // createOnlyThunks): the target of a call that getThunkedAddr takes for a thunk
+                // is made a function ahead of the no-return analyzer, and with it the function
+                // it is a thunk of. A call of its own fallthrough is left out (fallthroughCall).
+                // lean: the targets of every call, where Java reads the calls of the
+                // instructions added; a jump through a slot is a thunk here only at an import.
+                // Upgrade: the task's instructions, and the references of a slot
+                if an.funcs.iter().any(|f| !an.bodies.contains_key(f)) {
+                    let called: HashSet<u64> = an
+                        .insns
+                        .iter()
+                        .filter(|(a, i)| i.flow == Flow::Call && i.target != Some(**a + i.len as u64))
+                        .filter_map(|(_, i)| i.target)
+                        .collect();
+                    let thunk = |f: u64| {
+                        let import = |i: &super::Ins| {
+                            i.flow == Flow::JumpInd && i.slot.is_some_and(|s| img.imports.contains_key(&s))
+                        };
+                        an.thunked_addr(f).is_some() || an.insns.get(&f).is_some_and(import)
+                    };
+                    let early: Vec<u64> = an
+                        .funcs
+                        .iter()
+                        .copied()
+                        .filter(|f| !an.bodies.contains_key(f) && called.contains(f) && thunk(*f))
+                        .collect();
+                    for f in early {
+                        if an.create_function(f, allowed.as_ref(), &mut Vec::new(), &mut defined)
+                            && !pattern_sets.is_empty()
+                        {
+                            an.pattern_thunk(img, &pattern_sets, f);
+                        }
+                    }
+                }
+                let mut found = an.find_noreturn(&mut defined, &mut noreturn_seen, &int3);
+                {
+                    // Repair Flow Damage, then what its disassembly feeds: Subroutine References'
+                    // functions at the new calls, the no-return analyzer on the instructions
+                    // cleared, re-disassembled or handed to codeDefined
+                    let mut cx =
+                        repair::Repair::new(img, sl, &mut p, &mut owner, allowed.as_ref(), &mut defined, &mut repair);
+                    while !found.is_empty() {
+                        let before = an.funcs.clone();
+                        let again = an.repair_flow_damage(&mut cx, &found)?;
+                        if again.is_empty() {
+                            break;
+                        }
+                        noreturn_seen.retain(|a| !again.contains(a));
+                        let new: Vec<u64> =
+                            an.funcs.difference(&before).copied().filter(|f| !an.bodies.contains_key(f)).collect();
+                        for f in new {
+                            an.create_function(f, allowed.as_ref(), &mut Vec::new(), cx.changed);
+                        }
+                        found = an.find_noreturn(cx.changed, &mut noreturn_seen, &int3);
+                    }
+                }
+                // a function whose entry the repair cleared is none: CreateFunctionCmd finds no
+                // instruction there
+                an.funcs.retain(|f| an.bodies.contains_key(f) || an.insns.contains_key(f));
                 let new: Vec<u64> = an.funcs.iter().copied().filter(|f| !an.bodies.contains_key(f)).collect();
                 // CreateFunctionCmd.resolveThunk on an entry the constant analyzer has had: its jump
                 // through a pointer has a reference by then
@@ -695,26 +771,6 @@ impl Analysis {
                         an.thunk_of.insert(f, t);
                         defined.insert(f);
                     }
-                }
-                let mut found = an.find_noreturn(&mut defined, &mut noreturn_seen, &int3);
-                // Repair Flow Damage, then what its disassembly feeds: Subroutine References'
-                // functions at the new calls, the no-return analyzer on the instructions
-                // cleared, re-disassembled or handed to codeDefined
-                let mut cx =
-                    repair::Repair::new(img, sl, &mut p, &mut owner, allowed.as_ref(), &mut defined, &mut repair);
-                while !found.is_empty() {
-                    let before = an.funcs.clone();
-                    let again = an.repair_flow_damage(&mut cx, &found)?;
-                    if again.is_empty() {
-                        break;
-                    }
-                    noreturn_seen.retain(|a| !again.contains(a));
-                    let new: Vec<u64> =
-                        an.funcs.difference(&before).copied().filter(|f| !an.bodies.contains_key(f)).collect();
-                    for f in new {
-                        an.create_function(f, allowed.as_ref(), &mut Vec::new(), cx.changed);
-                    }
-                    found = an.find_noreturn(cx.changed, &mut noreturn_seen, &int3);
                 }
                 body_noreturn = std::mem::replace(&mut an.noreturn, known);
                 mgr.notify(Kind::Function, &defined);

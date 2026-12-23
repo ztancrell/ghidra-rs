@@ -725,6 +725,7 @@ impl Analysis {
         sweep: bool,
     ) {
         for &a in &hits.funcs {
+            self.protected.insert(a);
             let undefined = hits.disassemble.contains(&a);
             if !(undefined && sweep) {
                 self.funcs.insert(a);
@@ -763,6 +764,7 @@ impl Analysis {
                     }
                     if pair_hit(d, o, &PRE_FILL, &POST_FILL) || pair_hit(d, o, &PRE_JMP, &POST_JMP) {
                         self.funcs.insert(a);
+                        self.protected.insert(a);
                         queue.push(a);
                         self.descend(img, sl, p, owner, queue, &mut Vec::new());
                     }

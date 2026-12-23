@@ -334,8 +334,8 @@ impl Analysis {
     }
 
     /// FindNoReturnFunctionsAnalyzer.added, the "Repair Flow Damage" step: for each address the
-    /// analyzer found (`found`, also the protected set with the analysis manager's protected
-    /// locations, none for a PE), ClearFlowAndRepairCmd on its repair locations. Returns the
+    /// analyzer found (`found`, also the protected set, with the analysis manager's protected
+    /// locations: `Analysis::protected`, Function Start Search's), ClearFlowAndRepairCmd on its repair locations. Returns the
     /// addresses of instructions cleared or handed to codeDefined, which the instruction
     /// analyzers see again.
     pub(super) fn repair_flow_damage(
@@ -346,11 +346,12 @@ impl Analysis {
         let mut again = BTreeSet::new();
         cx.data_ptrs = self.data_ptr_targets(cx.img);
         let mut refs = self.refs_to(cx.img);
+        let protected: BTreeSet<u64> = found.union(&self.protected).copied().collect();
         for &entry in found {
             let starts = self.repair_locations(cx, &refs, entry)?;
             if !starts.is_empty() {
                 cx.counts.runs += 1;
-                self.clear_flow_and_repair(cx, &refs, &starts, found, &mut again);
+                self.clear_flow_and_repair(cx, &refs, &starts, &protected, &mut again);
                 refs = self.refs_to(cx.img);
             }
         }
