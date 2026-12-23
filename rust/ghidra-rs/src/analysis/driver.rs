@@ -462,7 +462,9 @@ impl Analysis {
                 // Upgrade: background commands in the queue, and one table a turn
                 Task::AddressTables if after_code => {
                     op_refs.dests.extend(an.table_slots.values());
+                    std::mem::swap(&mut an.noreturn, &mut body_noreturn);
                     let mut targets = an.address_tables(img, sl, &mut p, &mut owner, &mut op_refs);
+                    std::mem::swap(&mut an.noreturn, &mut body_noreturn);
                     targets.extend(an.pointer_targets(img, sl, &mut p, &owner, &op_refs, &BTreeSet::new(), &mut asked));
                     targets.retain(|&t| owner[(t - an.code_lo) as usize] == 0);
                     data.extend(&targets);
@@ -585,6 +587,8 @@ impl Analysis {
                 Task::Reference => {
                     op_refs.dests.extend(an.table_slots.values());
                     let log: Vec<u64> = set.iter().copied().collect();
+                    // the checks go by every mark, the disassembly by the imports'
+                    std::mem::swap(&mut an.noreturn, &mut body_noreturn);
                     // checkedTargets is the call's own
                     let targets =
                         an.operand_targets(img, sl, &mut p, &mut owner, &mut op_refs, &mut HashSet::new(), &log);
@@ -594,6 +598,7 @@ impl Analysis {
                     // found, then the pointers'
                     queue.extend(an.pointer_targets(img, sl, &mut p, &owner, &op_refs, &slots, &mut asked));
                     queue.extend(targets.into_iter().rev());
+                    std::mem::swap(&mut an.noreturn, &mut body_noreturn);
                     an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
                 }
                 Task::ConstantWalks => {

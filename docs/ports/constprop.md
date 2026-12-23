@@ -205,8 +205,12 @@ What got worse on mercs2:
   (PseudoDisassembler.getNextTarget): one inside an instruction of the body is not walked and makes
   the subroutine invalid. Before, the bytes there were decoded over the instruction (`JMP 0x20fcd01`
   into the one at 0x20fccfd).
-- The no-return marks of 0x2ab0000 and 0x2ab0028, which Java has. 0x1b950a0 is marked before the
-  thunk step (600) makes it a thunk of 0x2ab0000. Java's order was not traced.
+- Superseded: the no-return marks of 0x2ab0000 and 0x2ab0028, which Java has, were missing. 0x1b950a0 is
+  marked before the thunk step (600) makes it a thunk of 0x2ab0000. A thunk has the flag of the function at
+  its end (`FunctionDB.isFunctionFlagSet`; `is_noreturn`): a call seen before the thunk was made keeps its
+  override, a new one falls through until the end is marked (`find_noreturn`), and gives evidence for it. The
+  checks of a possible subroutine go by every mark, not only the names of imports. 0x1fa79c8, a function of
+  Java's, is no longer found with this rule; 0x255f930 and 0x2562450 are. Not traced.
 - `func`: superseded: 115 functions had other
   locals (0x784260), as the walk that finds the stack slots kept ESP past a call through a pointer in
   writable memory. Java's Stack analyzer takes no value from there: run alone on 0x784260, with the

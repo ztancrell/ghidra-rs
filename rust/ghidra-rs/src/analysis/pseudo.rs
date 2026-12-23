@@ -207,8 +207,13 @@ impl Analysis {
                         block = go_on(None, &body, &mut untried);
                         break;
                     }
-                    // checkNonReturning, before the call is looked at
-                    (Flow::Call, Some(t)) if self.noreturn.contains(&t) => {
+                    // checkNonReturning, before the call is looked at (Function.hasNoReturn: of a mark
+                    // the analyzers found too)
+                    (Flow::Call, Some(t)) if self.is_noreturn(t) => {
+                        block = next_target(&body, &mut untried);
+                        break;
+                    }
+                    (Flow::CallInd, _) if i.slot.is_some_and(|s| self.noreturn.contains(&s)) => {
                         block = next_target(&body, &mut untried);
                         break;
                     }
@@ -289,6 +294,32 @@ mod tests {
             let valid =
                 an.valid_subroutine(&img, &sl, &mut sl.new_parse(), &owner, &BTreeSet::new(), 0x401010, false, true);
             assert_eq!(valid, want, "{last:x?}");
+        }
+    }
+
+    /// The check does not go on behind a call of a function marked as non-returning
+    /// (checkNonReturning).
+    #[test]
+    fn a_call_that_does_not_return_ends_the_block() {
+        let mut data = vec![0xc3]; // 401000 RET
+        data.resize(0x10, 0);
+        data.extend([
+            0x74, 0x06, // 401010 JZ 0x401018
+            0xe8, 0xe9, 0xff, 0xff, 0xff, // 401012 CALL 0x401000
+            0xb8, 0xc3, 0x90, 0x90, 0x90, 0xc3, // 401017 MOV EAX,0x909090c3; at 401018 RET
+        ]);
+        let text = Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data };
+        let img = Image { sections: vec![text], ..Image::default() };
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let mut an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+        let owner = an.listing(&img);
+        for marked in [false, true] {
+            if marked {
+                an.noreturn.insert(0x401000);
+            }
+            let valid =
+                an.valid_subroutine(&img, &sl, &mut sl.new_parse(), &owner, &BTreeSet::new(), 0x401010, false, true);
+            assert_eq!(valid, marked);
         }
     }
 }
