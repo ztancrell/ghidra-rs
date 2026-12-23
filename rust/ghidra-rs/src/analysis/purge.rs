@@ -40,14 +40,15 @@ impl Analysis {
         if !img.lang.callee_purge {
             return Vec::new();
         }
-        let before: Vec<Option<u32>> = set.iter().map(|f| self.callee_purges.get(f).copied()).collect();
+        let all: BTreeSet<u64> = set.iter().chain(self.thunk_of.keys()).copied().collect();
+        let before: Vec<Option<u32>> = all.iter().map(|f| self.callee_purges.get(f).copied()).collect();
         self.callee_purge(img, set, &self.noreturn.clone());
-        for &f in set.iter().filter(|f| self.bodies.contains_key(f)) {
+        for &f in all.iter().filter(|f| self.bodies.contains_key(f)) {
             if let Some(&n) = self.callee_purges.get(&self.thunked_end(f)) {
                 self.callee_purges.insert(f, n); // a thunk's is its thunked function's, as after `run`
             }
         }
-        set.iter().zip(before).filter(|(f, was)| self.callee_purges.get(f) != was.as_ref()).map(|(&f, _)| f).collect()
+        all.iter().zip(before).filter(|(f, was)| self.callee_purges.get(f) != was.as_ref()).map(|(&f, _)| f).collect()
     }
 
     /// findPurgeInstruction: the first RET or RETF of `body` by address, among its first 2048
@@ -78,7 +79,7 @@ impl Analysis {
     /// getPurgeValue of a CALL_RETURN flow: the purge of the function at its target, unless
     /// that function does not return.
     fn call_purge(&self, a: u64) -> Option<u32> {
-        let t = self.insns[&a].target.filter(|t| self.bodies.contains_key(t) && !self.noreturn.contains(t))?;
+        let t = self.insns[&a].target.filter(|&t| self.bodies.contains_key(&t) && !self.is_noreturn(t))?;
         self.callee_purges.get(&self.thunked_end(t)).copied()
     }
 
@@ -116,5 +117,33 @@ impl Analysis {
 
     pub fn purge(&self, f: u64) -> Option<u32> {
         self.purge.get(&f).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::analysis::{Analysis, Image, Section};
+    use crate::sleigh::Sleigh;
+    use std::collections::{BTreeSet, HashSet};
+
+    /// The purge behind a jump to a function: not that of one that does not return, and a thunk has
+    /// the flag of its end, whatever mark it had before (Function.hasNoReturn).
+    #[test]
+    fn the_purge_of_a_marked_thunk_is_its_ends() {
+        let mut code = vec![0x31, 0xc0, 0xeb, 0x0c]; // 401000 XOR EAX,EAX; JMP 0x401010
+        code.resize(0x10, 0);
+        code.extend([0xeb, 0x0e]); // 401010 JMP 0x401020
+        code.resize(0x20, 0);
+        code.extend([0xc2, 0x04, 0x00]); // 401020 RET 0x4
+        let text =
+            Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: code };
+        let img = Image { sections: vec![text], ..Image::default() };
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let mut an = Analysis::run(&img, &sl, &[0x401000, 0x401010, 0x401020], true).unwrap();
+        for (marks, want) in [([0x401010].as_slice(), Some(4)), (&[0x401010, 0x401020], None)] {
+            an.callee_purges.remove(&0x401000);
+            an.callee_purge(&img, &BTreeSet::from([0x401000]), &marks.iter().copied().collect::<HashSet<u64>>());
+            assert_eq!(an.callee_purges.get(&0x401000).copied(), want, "{marks:x?}");
+        }
     }
 }

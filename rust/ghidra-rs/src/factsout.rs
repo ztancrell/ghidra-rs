@@ -1311,16 +1311,16 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u64, Applied>, prot
     funcs
 }
 
-/// Java's CALL_RETURN flow override at the instruction `i` of function `f`: a jump to another
+/// Java's CALL_RETURN flow override at the instruction `i` at `a`, of function `f`: a jump to another
 /// function is a call followed by a return (Ghidra's Shared Return Calls analyzer; a thunk's
 /// jump is not), and so is a call of a function that does not return (the no-return analyzers).
-fn call_return(an: &Analysis, funcs: &BTreeMap<u64, Func>, f: Option<u64>, i: &Ins) -> bool {
+fn call_return(an: &Analysis, funcs: &BTreeMap<u64, Func>, f: Option<u64>, a: u64, i: &Ins) -> bool {
     if f.and_then(|f| funcs.get(&f)).is_some_and(|x| x.thunked.is_some() || x.import.is_some()) {
         return false;
     }
     match i.flow {
         Flow::Jump => i.target.is_some_and(|t| Some(t) != f && an.funcs.contains(&t)),
-        Flow::Call => i.target.is_some_and(|t| an.noreturn.contains(&t)),
+        Flow::Call => an.call_return(a, i),
         Flow::CallInd => i.slot.is_some_and(|s| an.noreturn.contains(&s)),
         _ => false,
     }
@@ -1342,7 +1342,7 @@ fn owners(an: &Analysis) -> HashMap<u64, u64> {
 pub fn call_returns(img: &Image, an: &Analysis, fid: &BTreeMap<u64, Applied>) -> BTreeSet<u64> {
     let funcs = name_functions(img, an, fid, &Protos::default());
     let owner = owners(an);
-    an.insns.iter().filter(|(a, i)| call_return(an, &funcs, owner.get(a).copied(), i)).map(|(&a, _)| a).collect()
+    an.insns.iter().filter(|(a, i)| call_return(an, &funcs, owner.get(a).copied(), **a, i)).map(|(&a, _)| a).collect()
 }
 
 /// `ApplyFunctionDataTypesCmd.getValidName`: the last identifier of a symbol's name.
@@ -1692,7 +1692,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     // reference from outside it stays)
     let mut after_noreturn: HashSet<u64> = HashSet::new();
     for (&a, i) in &an.insns {
-        if i.flow != Flow::Call || !i.target.is_some_and(|t| an.noreturn.contains(&t)) {
+        if i.flow != Flow::Call || !an.call_return(a, i) {
             continue;
         }
         let mut todo = vec![a + u64::from(i.len)];
@@ -1701,7 +1701,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
             if an.funcs.contains(&x) || !after_noreturn.insert(x) {
                 continue;
             }
-            if j.falls_through() && !(j.flow == Flow::Call && j.target.is_some_and(|t| an.noreturn.contains(&t))) {
+            if j.falls_through() && !(j.flow == Flow::Call && an.call_return(x, j)) {
                 todo.push(x + u64::from(j.len));
             }
             if matches!(j.flow, Flow::Jump | Flow::CondJump) {
@@ -1876,7 +1876,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         let func = ex.funcs[&f].clone();
         let end = func.thunked.unwrap_or(f);
         // a labelled start pattern with `noreturn` (`__break`) marks the function as well
-        let noreturn = an.noreturn.contains(&f)
+        let noreturn = an.is_noreturn(f)
             || func.import.is_some_and(|s| an.noreturn.contains(&s))
             || crate::analysis::start_label(img, f).is_some_and(|l| l.1);
         let size = ex.func_size(f);
@@ -2352,7 +2352,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
 
     // flow overrides (`call_return`)
     for (&a, i) in &an.insns {
-        if call_return(an, &ex.funcs, owner.get(&a).copied(), i) {
+        if call_return(an, &ex.funcs, owner.get(&a).copied(), a, i) {
             writeln!(out, "override\t{a:x}\tCALL_RETURN")?;
         }
     }
@@ -2571,5 +2571,50 @@ mod tests {
             "<mapsym><symbol name=\"a\" cat=\"0\" index=\"0x0\"><typeref name=\"undefined4\"/></symbol>\
              <mapsym><symbol name=\"local_8\" cat=\"-1\"><type/></symbol>"
         ));
+    }
+
+    /// The facts go by the flags as Java has them: a thunk's no-return flag is its end's, and a call
+    /// that kept its fallthrough has no CALL_RETURN.
+    #[test]
+    fn no_return_facts_of_a_thunk_marked_before_it_was_one() {
+        let mut data = vec![0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]; // 401000 CALL 0x401010; RET
+        data.resize(0x10, 0);
+        data.extend([0xeb, 0x0e]); // 401010 JMP 0x401020
+        data.resize(0x20, 0);
+        data.push(0xc3); // 401020 RET
+        let text = crate::analysis::Section {
+            name: ".text".into(),
+            exec: true,
+            readonly: true,
+            zero_tail: 0,
+            addr: 0x401000,
+            data,
+        };
+        let img = Image { sections: vec![text], ..Image::default() };
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let mut an = Analysis::run(&img, &sl, &[0x401000, 0x401010, 0x401020], true).unwrap();
+        an.noreturn.insert(0x401010);
+        assert_eq!(call_returns(&img, &an, &BTreeMap::new()), BTreeSet::from([0x401000]));
+        an.fallthru.insert(0x401000);
+        assert_eq!(call_returns(&img, &an, &BTreeMap::new()), BTreeSet::new());
+        let inputs = Inputs {
+            exports: None,
+            fid: &BTreeMap::new(),
+            protos: None,
+            analyzed: None,
+            purges: &HashMap::new(),
+            cspec: crate::analysis::X86_WIN_CSPEC,
+            strings: None,
+            dwarf: &BTreeMap::new(),
+            dwarf_types: &HashMap::new(),
+            archive: None,
+            eh_sites: None,
+            dwarf_pre: &[],
+        };
+        let mut out = Vec::new();
+        export(&img, &an, &sl, &inputs, &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        let func = out.lines().find(|l| l.starts_with("func\t401010\t")).unwrap();
+        assert!(!func.contains("noreturn=\"true\""), "{func}");
     }
 }

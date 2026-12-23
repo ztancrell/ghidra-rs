@@ -658,3 +658,69 @@ fn discover_functions_arm() {
     assert_eq!(an.insns.len(), 8);
     assert!(!an.insns.contains_key(&0x1_0028));
 }
+
+// The code behind a pointer of a mixed table calls a function the analysis found not to return, and
+// what follows the call is no code: valid all the same, as isValidSubroutine stops at every function
+// marked so far (PseudoDisassembler.checkNonReturning), not only at the imports.
+#[test]
+fn code_behind_a_pointer_may_end_in_a_call_that_does_not_return() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let mut text = vec![0xe8, 0x3b, 0x00, 0x00, 0x00, 0xc3]; // 401000 CALL 0x401040; 401005 RET, a function
+    text.resize(0x40, 0xcc);
+    text.extend([0xff, 0x15, 0x00, 0x21, 0x40, 0x00]); // 401040 CALL [ExitProcess]
+    text.resize(0x60, 0xcc);
+    text.extend([
+        0x74, 0x07, // 401060 JZ 0x401069
+        0xe8, 0xd9, 0xff, 0xff, 0xff, // 401062 CALL 0x401040
+        0x0f, 0x04, 0xc3, // 401067 no code; 401069 RET
+    ]);
+    text.resize(0x80, 0xcc);
+    let mut data = Vec::new();
+    for w in [0x402020u32, 0x401060, 0x402024, 0x401000] {
+        data.extend(w.to_le_bytes());
+    }
+    data.resize(0x110, 0);
+    let img = Image {
+        sections: vec![
+            Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: text },
+            Section { name: ".rdata".into(), exec: false, readonly: true, zero_tail: 0, addr: 0x402000, data },
+        ],
+        imports: [(0x402100, ("KERNEL32.DLL".into(), "ExitProcess".into()))].into(),
+        ..Image::default()
+    };
+    let an = Analysis::run(&img, &sl, &[0x401000, 0x401005], false).unwrap();
+    assert!(an.is_noreturn(0x401040));
+    assert_eq!(an.table_slots.get(&0x402004), Some(&0x401060));
+    assert!(an.insns.contains_key(&0x401062) && an.insns.contains_key(&0x401069));
+}
+
+// The same on ARM, for a pointer of the loader (`Image::elf_pointers`).
+#[test]
+fn code_behind_a_pointer_may_end_in_a_call_that_does_not_return_arm() {
+    let mut sl = Sleigh::arm_load(&Sleigh::arm_sla_path()).unwrap();
+    let mut words = [0u32; 16];
+    words[0] = 0xeb00_0002; // 10000 bl 0x10010
+    words[1] = 0xe12f_ff1e; // 10004 bx lr, a function
+    words[4] = 0xeb00_0002; // 10010 bl 0x10020
+    words[8] = 0xeaff_fffe; // 10020 b 0x10020: `abort`
+    words[12] = 0x0a00_0001; // 10030 beq 0x1003c
+    words[13] = 0xebff_fff5; // 10034 bl 0x10010
+    words[14] = 0xffff_ffff; // 10038 no code
+    words[15] = 0xe12f_ff1e; // 1003c bx lr
+    let section = |name: &str, exec, addr, words: &[u32]| {
+        let data = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        Section { name: name.into(), exec, readonly: true, zero_tail: 0, addr, data }
+    };
+    let img = Image {
+        sections: vec![section(".text", true, 0x1_0000, &words), section(".got", false, 0x2_0000, &[0x1_0030])],
+        lang: &ghidra_rs::lang::arm::ARM,
+        format: ghidra_rs::analysis::Format::Elf,
+        elf_funcs: vec![(0x1_0020, "abort".into())],
+        elf_pointers: vec![(0x2_0000, 0x1_0030)],
+        ..Image::default()
+    };
+    img.program_context(&mut sl).unwrap();
+    let an = Analysis::run(&img, &sl, &[0x1_0000, 0x1_0004, 0x1_0020], false).unwrap();
+    assert!(an.is_noreturn(0x1_0010));
+    assert!(an.insns.contains_key(&0x1_0034) && an.insns.contains_key(&0x1_003c));
+}

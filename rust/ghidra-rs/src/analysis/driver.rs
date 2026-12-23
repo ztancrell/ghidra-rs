@@ -469,10 +469,11 @@ impl Analysis {
                 // Upgrade: background commands in the queue, and one table a turn
                 Task::AddressTables if after_code => {
                     op_refs.dests.extend(an.table_slots.values());
+                    // the checks go by every mark, the disassembly by the imports'
                     std::mem::swap(&mut an.noreturn, &mut body_noreturn);
                     let mut targets = an.address_tables(img, sl, &mut p, &mut owner, &mut op_refs);
-                    std::mem::swap(&mut an.noreturn, &mut body_noreturn);
                     targets.extend(an.pointer_targets(img, sl, &mut p, &owner, &op_refs, &BTreeSet::new(), &mut asked));
+                    std::mem::swap(&mut an.noreturn, &mut body_noreturn);
                     targets.retain(|&t| owner[(t - an.code_lo) as usize] == 0);
                     data.extend(&targets);
                     queue.append(&mut targets);
@@ -556,7 +557,7 @@ impl Analysis {
                 // language's hook (`analysis/arm.rs`); the data it defines goes to After Data
                 Task::Constants if lang.constants.is_some() => {
                     if let Some(hook) = lang.constants {
-                        data.extend(hook(&mut an, img, sl, &mut p, &mut owner, &mut queue));
+                        data.extend(hook(&mut an, img, sl, &mut p, &mut owner, &mut queue, &mut body_noreturn));
                     }
                 }
                 // MIPS: the code Java disassembles at the code addresses instructions make
