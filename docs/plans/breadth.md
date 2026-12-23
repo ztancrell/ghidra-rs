@@ -4,7 +4,7 @@ Written 2026-12-14, on the user's decision of that day: bring all of Java Ghidra
 loaders and analyzers to ghidra-rs (`rust/`), headless only (no GUI, debugger or version
 tracking), in waves of eight agents. This is the Phase 0 inventory: what exists, what ghidra-rs
 has, what matters headless, and how each item can be checked. Nothing is built here. Measured
-on master `bf2913e187`; the source line numbers below are that commit's.
+on master `c5d2a6deb7`; the source line numbers below are that commit's.
 
 ## Summary
 
@@ -581,7 +581,7 @@ Queued first (2026-12-14, the user's decision), before item 1:
 
 1. Shared ELF loader: block permissions from `PT_LOAD` segments, `PT_GNU_RELRO` read-only, the
    `segment_N` header block, `_DYNAMIC`/`__DT_*` labels (Java's `ElfProgramBuilder`); re-measure
-   every ELF processor after. **Done** (2026-12-22, merged to master as `eda95cd7b8`;
+   every ELF processor after. **Done** (2026-12-22, merged to master as `7b6c9c43d9`;
    [ports/elf-loader.md](../ports/elf-loader.md)): blocks and permissions are Java's on every
    sample but for a `.bss` with a COPY relocation. Execute from the segment is kept apart
    (`Image::block_exec`): the analyzers move to it in items 1 and 4.

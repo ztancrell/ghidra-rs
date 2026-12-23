@@ -1,6 +1,9 @@
 <img src="Ghidra/Features/Base/src/main/resources/images/GHIDRA_3.png" width="400">
 
 # Ghidra Software Reverse Engineering Framework
+
+> *AI-assisted*: my changes in this fork. I direct, test and ship; AI helps with the work. [My other projects and their tags](https://github.com/ztancrell)
+
 Ghidra is a software reverse engineering (SRE) framework created and maintained by the 
 [National Security Agency][nsa] Research Directorate. This framework includes a suite of 
 full-featured, high-end software analysis tools that enable users to analyze compiled code on a 

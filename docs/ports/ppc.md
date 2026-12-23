@@ -205,7 +205,7 @@ that were left differ in one way, and stop loudly now (below).
     two). The reference has no such copy: it writes the CONCAT of the adjacent pieces at their
     address. Open: which step decides where that whole is written (docs/ports/ppc.md)
 
-Superseded (2026-12-14, the commit after `43b56b4f85`): until then these 8 printed C that
+Superseded (2026-12-14, the commit after `1993795b66`): until then these 8 printed C that
 differed from the reference's, without an error. What they printed, with the numbering of the
 variables taken out (0x2f530):
 
@@ -243,7 +243,7 @@ main loop.
 ### No regression on little endian
 
 - `CORPORA=m8 tools/bars.sh` with this branch's binary and with the binary of master
-  `6c1caf1317` (built from `git archive`): the same 57 summary lines (49 of them
+  `a677e2449d` (built from `git archive`): the same 57 summary lines (49 of them
   `identical 8 / 8` with nothing loud or silent). Run again after the stop for a piece copied
   onto itself, against the 57 lines kept from master's binary: the same.
 - `cargo test --release`: 255 passed, 0 failed. `cargo fmt --check` and
