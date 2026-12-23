@@ -1964,6 +1964,35 @@ mod tests {
         assert_eq!(an.not_walked(), []);
     }
 
+    /// A store's `thunk` record is a thunk to the analysis too: its purge is the end's, and its
+    /// callers are walked again. `off`, and a function that goes, take it away.
+    #[test]
+    fn a_thunk_of_a_store_is_a_thunk_of_the_analysis() {
+        let run = |body: &[u8], records: &str| {
+            let mut text = vec![0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]; // 401000 CALL 0x401010; RET
+            text.resize(0x10, 0);
+            text.extend(body); // 401010
+            text.resize(0x20, 0);
+            text.extend([0xc2, 0x04, 0x00]); // 401020 RET 0x4
+            let img = image(text, vec![0; 8]);
+            let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+            let mut an = Analysis::run(&img, &sl, &[0x401000, 0x401010, 0x401020], true).unwrap();
+            assert!(an.insns[&0x401000].walked);
+            edit(&mut an, &img, &sl, records);
+            an
+        };
+        // XOR EAX,EAX; RET 0x8
+        let an = run(&[0x31, 0xc0, 0xc2, 0x08, 0x00], "thunk 0x00401010 0x00401020\n");
+        assert_eq!(an.thunked_end(0x401010), 0x401020);
+        assert_eq!(an.callee_purges.get(&0x401010), Some(&4));
+        assert!(!an.insns[&0x401000].walked);
+        // JMP 0x401020
+        assert_eq!(run(&[0xeb, 0x0e], "").thunked_end(0x401010), 0x401020);
+        assert_eq!(run(&[0xeb, 0x0e], "thunk 0x00401010 off\n").thunked_end(0x401010), 0x401010);
+        assert_eq!(run(&[0xeb, 0x0e], "function 0x00401010 remove\n").thunked_end(0x401010), 0x401010);
+        assert_eq!(run(&[0xeb, 0x0e], "function 0x00401020 remove\n").thunked_end(0x401010), 0x401010);
+    }
+
     /// A LOAD of another size than a pointer is no reference of the listing (rust/README.md, "Not
     /// kept from change 1"), so the Reference analyzer does not see its target.
     #[test]

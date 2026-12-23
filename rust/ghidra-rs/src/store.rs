@@ -315,6 +315,7 @@ impl Store {
                 an.funcs.insert(f);
             } else {
                 an.funcs.remove(&f);
+                an.unthunk(f);
             }
         }
         for (kind, f) in self.bodies.keys().map(|f| ("body", f)).chain(self.thunks.keys().map(|f| ("thunk", f))) {
@@ -323,7 +324,27 @@ impl Store {
             }
         }
         an.fixed_bodies = self.bodies.clone();
-        an.thunks = self.thunks.iter().map(|(&f, &t)| (f, t)).collect();
+        an.thunks.clear();
+        for (&f, &t) in &self.thunks {
+            an.set_thunk(f, t);
+            an.callee_purges.remove(&f); // its own again, or the new end's
+        }
+        // a mark on a thunk is its end's. `Project::set_noreturn` writes a record for each function that
+        // shares the flag; a store made by hand may name the thunk alone
+        let marks: BTreeMap<u64, bool> = self
+            .steps
+            .iter()
+            .filter_map(|s| if let Step::NoReturn(a, on) = *s { Some((a, on)) } else { None })
+            .collect();
+        for (&f, &on) in &marks {
+            if an.thunk_of.contains_key(&f) && !marks.contains_key(&an.thunked_end(f)) {
+                for g in an.flag_group(f) {
+                    if if on { an.noreturn.insert(g) } else { an.noreturn.remove(&g) } {
+                        moved.insert(g);
+                    }
+                }
+            }
+        }
         touched.extend(self.functions.keys());
         // the records' functions, the ones a script fixed up (`reflow`) and the ones holding a
         // touched address; removing a function re-flows no other body (FunctionManagerDB)
@@ -637,13 +658,24 @@ impl<'a> Project<'a> {
         self.store.thunks.remove(&f);
         self.an.fixed_bodies.remove(&f);
         self.an.thunks.remove(&f);
+        self.an.unthunk(f);
         // FunctionManagerDB.removeFunction deletes the function only: the bodies that jump or
         // fall into it stay as they are until a script fixes them up (`reflow`, `set_body`)
         self.rebody([f]);
     }
 
-    /// `Function.setNoReturn`.
+    /// `Function.setNoReturn`: on a thunk, the flag of the function at its end, and so of every
+    /// thunk of that (`Analysis::flag_group`).
     pub fn set_noreturn(&mut self, f: u64, on: bool) {
+        for g in self.an.flag_group(f) {
+            if g == f || self.an.noreturn.contains(&g) != on {
+                self.mark(g, on);
+            }
+        }
+    }
+
+    /// The mark of the one function `f`, with its record.
+    fn mark(&mut self, f: u64, on: bool) {
         if on {
             self.an.noreturn.insert(f);
         } else {
@@ -663,8 +695,13 @@ impl<'a> Project<'a> {
 
     /// `Function.setThunkedFunction`.
     pub fn set_thunk(&mut self, f: u64, target: Option<u64>) {
-        self.an.thunks.insert(f, target);
+        self.an.set_thunk(f, target);
         self.store.thunks.insert(f, target);
+        // a thunk has the flag of its end, whatever mark it had
+        let on = self.an.is_noreturn(f);
+        if self.an.noreturn.contains(&f) != on {
+            self.mark(f, on);
+        }
     }
 
     /// `Function.setBody`: the body is these instructions, whatever the flow says. Java throws

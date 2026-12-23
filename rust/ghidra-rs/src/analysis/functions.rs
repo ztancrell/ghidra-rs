@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashSet};
 
 impl Analysis {
     /// The function a chain of thunks made by `resolve_thunk` ends at (`f` itself if none).
-    pub(super) fn thunked_end(&self, mut f: u64) -> u64 {
+    pub(crate) fn thunked_end(&self, mut f: u64) -> u64 {
         for _ in 0..16 {
             match self.thunk_of.get(&f) {
                 Some(&t) => f = t,
@@ -15,6 +15,31 @@ impl Analysis {
             }
         }
         f
+    }
+
+    /// The functions that share the no-return flag of `f`: the end of its thunks and every thunk of
+    /// that. FunctionDB.setNoReturn on a thunk sets its thunked function's flag, and
+    /// isFunctionFlagSet reads that one (FunctionDB.java:1160-1173, 1217-1225).
+    pub(crate) fn flag_group(&self, f: u64) -> BTreeSet<u64> {
+        let end = self.thunked_end(f);
+        self.thunk_of.keys().copied().filter(|&t| self.thunked_end(t) == end).chain([end]).collect()
+    }
+
+    /// Function.setThunkedFunction of an edit: `f` is a thunk of `t`, or none. A loop makes no thunk
+    /// (FunctionManagerDB.setThunkedFunction refuses it).
+    pub(crate) fn set_thunk(&mut self, f: u64, t: Option<u64>) {
+        self.thunks.insert(f, t);
+        self.thunk_of.remove(&f);
+        if let Some(t) = t.filter(|&t| self.thunked_end(t) != f) {
+            self.thunk_of.insert(f, t);
+        }
+    }
+
+    /// The function at `f` is gone after an edit: it is no thunk, and nothing is a thunk of it.
+    // lean: its thunks stay plain functions, where FunctionManagerDB.removeFunction removes them too.
+    // Upgrade: remove them, with a record each
+    pub(crate) fn unthunk(&mut self, f: u64) {
+        self.thunk_of.retain(|&k, t| k != f && *t != f);
     }
 
     /// CreateFunctionCmd at `f`, a function with an instruction and no body yet: the flow from

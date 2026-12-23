@@ -54,6 +54,10 @@ Java's analyzer is an INSTRUCTION_ANALYZER at `REFERENCE_ANALYSIS.before()` x4 =
   `walked` on what it edited and on the instructions that flow to a function it made, removed or marked
   (`walk_again`), also through a pointer (`CALL [global]`). The next pass walks every function whose body
   holds one: bodies a store set may share code. References already made stay, as in Java.
+- **Thunks and marks of a store.** A `thunk` record sets `thunk_of` (`Analysis::set_thunk`), so the purges, the
+  flags and the walks go by it. A no-return mark on a thunk is the flag of the function at its end, and of
+  every thunk of that (`flag_group`; FunctionDB.java:1160-1173). `Project::set_noreturn` writes a `noreturn`
+  record for each function whose flag changes, so a store gives the same flags whatever the order of the edits.
 
 `Task::SlotJumps` keeps only the thunk step, now at 600 (Java's Reference analyzer); the
 decode of the slots' targets is the walk's. On the other processors it stays whole, at 596.
