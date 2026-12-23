@@ -587,7 +587,7 @@ Queued first (2026-12-14, the user's decision), before item 1:
    (`Image::block_exec`): the analyzers move to it in items 1 and 4.
    Then, as its own commit (2026-12-22, the user's decision): load an ELF file with addresses past
    32 bits (`Image::from_elf`, `RelocCx`, `Reloc` and the handlers of `lang/`; section 4.1, "Left
-   as it was"). **Done** (2026-12-22, merged to master as `f436161f5f`; the same note, "Addresses
+   as it was"). **Done** (2026-12-22, merged to master as `613f74c4ac`; the same note, "Addresses
    past 32 bits"; Superseded: "Built, not merged"): files linked above 4 GiB import as in Java, and
    no sample below moves.
 2. Mach-O chained fixups (`LC_DYLD_CHAINED_FIXUPS`), measured on an lld-linked executable. Built
@@ -597,7 +597,7 @@ Queued first (2026-12-14, the user's decision), before item 1:
 | # | Item | Needs | Owns | Check and input | Java lines |
 |---|---|---|---|---|---|
 | 1 | Function Start Search for every family: the pre-search, After Code, After Data and the function variant, every pattern-file feature, the `patternconstraints.xml` trees | wave 1 item 2 | `analysis/startsearch.rs` | functions against Java on the samples of the 5 families in | about 1,300 |
-| 2 | `ConstantPropagationAnalyzer` with `SymbolicPropogator`, processor-neutral (first slice **done**, merged to master as `295fcdad1c`: x86, x86-64, AArch64; Superseded: "built on `w2-constprop`"; left: the run inside the queue at 596, with call fixups and the code found after the walks) | wave 1 item 2 | `analysis/constprop.rs` | references against Java, on the x86 PE and the x86-64 ELF first | about 4,200 |
+| 2 | `ConstantPropagationAnalyzer` with `SymbolicPropogator`, processor-neutral (first slice **done**, merged to master as `44f9ab39aa`: x86, x86-64, AArch64; Superseded: "built on `w2-constprop`"; left: the run inside the queue at 596, with call fixups and the code found after the walks) | wave 1 item 2 | `analysis/constprop.rs` | references against Java, on the x86 PE and the x86-64 ELF first | about 4,200 |
 | 3 | Thunks and entries: `CreateThunkAnalyzer` with all of `CreateThunkFunctionCmd`, `FunctionAnalyzer`, `ExternalEntryFunctionAnalyzer`, `EntryPointAnalyzer`'s do-later set, the generic GOT and PLT markup | wave 1 item 2 | `analysis/thunks.rs` | thunks against Java on the ELF samples | about 2,600 |
 | 4 | The reference analyzers: `OperandReferenceAnalyzer` in full, `ScalarOperandAnalyzer`, `ElfScalarOperandAnalyzer`, `DataOperandReferenceAnalyzer` | wave 1 item 2 | `analysis/refs.rs` | references against Java | about 1,800 |
 | 5 | The analyzers that run the decompiler: Decompiler Switch Analysis, Call Convention ID, Parameter ID; the Call-Fixup Installer and its change variant | the decompiler, x86 first | `analysis/decomp_driven.rs` | switch tables and conventions against Java on M500 | about 2,000 |
