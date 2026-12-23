@@ -1258,6 +1258,13 @@ impl Analysis {
     // decode it as they go, so a walk of a function sees no code of another's. Upgrade: none
     // while the result must not depend on the threads
     pub(super) fn constant_references(&mut self, img: &Image, sl: &Sleigh, cx: &mut Listing, set: &BTreeSet<u64>) {
+        // getFunctionsOverlapping: in the queue an instruction is in one body
+        let funcs: BTreeSet<u64> = set.iter().filter_map(|a| self.body_owner.get(a).copied()).collect();
+        self.walk_functions(img, sl, cx, set, funcs.into_iter().collect());
+    }
+
+    /// `constant_references` where the functions that hold one of `set` are `funcs`.
+    fn walk_functions(&mut self, img: &Image, sl: &Sleigh, cx: &mut Listing, set: &BTreeSet<u64>, funcs: Vec<u64>) {
         let Some(conv) = self.conventions.clone() else { return };
         let threads = threads();
         let starts: Vec<u64> = set.iter().copied().filter(|a| self.insns.contains_key(a)).collect();
@@ -1265,9 +1272,6 @@ impl Analysis {
             return;
         }
         self.own_references(img, sl, threads, &starts);
-        // getFunctionsOverlapping
-        let funcs: BTreeSet<u64> = starts.iter().filter_map(|a| self.body_owner.get(a).copied()).collect();
-        let funcs: Vec<u64> = funcs.into_iter().collect();
         let purge = |&f: &u64| Some((f, *self.callee_purges.get(&self.thunked_end(f))?));
         let shared = Shared {
             conv: &conv,
@@ -1377,10 +1381,14 @@ impl Analysis {
 
     /// Constant Propagation has yet to have the instructions `edited`, and the ones that flow to a
     /// function of `moved` or to a thunk of one: a store changed what a walk makes of them.
-    pub(crate) fn walk_again(&mut self, edited: &BTreeSet<u64>, moved: &BTreeSet<u64>) {
+    pub(crate) fn walk_again(&mut self, img: &Image, edited: &BTreeSet<u64>, moved: &BTreeSet<u64>) {
         let ends: BTreeSet<u64> = moved.iter().map(|&f| self.thunked_end(f)).collect();
         let hit = |t: u64| moved.contains(&t) || ends.contains(&self.thunked_end(t));
-        let flows = |i: &Ins| [i.target, i.computed, i.slot].into_iter().flatten().any(hit);
+        // `CALL [global]` flows to the function the pointer holds, an import's to its slot
+        let flows = |i: &Ins| {
+            let held = i.slot.and_then(|s| img.read_ptr(s));
+            [i.target, i.computed, i.slot, held].into_iter().flatten().any(hit)
+        };
         let again: Vec<u64> =
             self.insns.iter().filter(|(a, i)| edited.contains(a) || flows(i)).map(|(&a, _)| a).collect();
         for a in again {
@@ -1410,10 +1418,13 @@ impl Analysis {
         // `run` drops it at its end
         self.body_owner = self.bodies.iter().flat_map(|(&f, b)| b.iter().map(move |&a| (a, f))).collect();
         while from < log.len() {
-            let set = log[from..].iter().copied().collect();
+            let set: BTreeSet<u64> = log[from..].iter().copied().collect();
             from = log.len();
+            // the bodies a store set may share instructions: every function that holds one
+            let holds = |b: &Vec<u64>| b.iter().any(|a| set.contains(a));
+            let funcs = self.bodies.iter().filter(|(_, b)| holds(b)).map(|(&f, _)| f).collect();
             let mut cx = Listing { p, owner, refs, noreturn: &noreturn, log: Vec::new() };
-            self.constant_references(img, sl, &mut cx, &set);
+            self.walk_functions(img, sl, &mut cx, &set, funcs);
             log.append(&mut cx.log);
         }
         self.call_refs = HashMap::new(); // no Reference analyzer after the queue
@@ -1442,6 +1453,10 @@ impl Analysis {
     fn take_references(&mut self, img: &Image, cx: &mut Listing, refs: Vec<ConstRef>, targets: &mut Vec<u64>) {
         for r in refs.into_iter().filter(|r| !r.external && img.block_of(r.to).is_some()) {
             self.add_const_ref(img, r);
+            // no reference of the listing (`add_const_ref`)
+            if r.kind == RefKind::Read && r.load != 0 && r.load != self.width {
+                continue;
+            }
             cx.refs.dests.insert(r.to);
             if !self.is_code(img, r.to) {
                 continue;
@@ -1876,5 +1891,122 @@ mod tests {
         let mut an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
         edit(&mut an, &img, &sl, "code 0x00401020\nfunction 0x00401020 create\n");
         assert_eq!(an.callee_purges.get(&0x401020), Some(&4));
+    }
+
+    /// A store's mark reaches the call through a pointer to the function: a walk has it again.
+    #[test]
+    fn a_store_walks_calls_through_a_pointer_again() {
+        let mut text = vec![0xff, 0x15, 0x10, 0x20, 0x40, 0x00, 0xc3]; // 401000 CALL [0x402010]; RET
+        text.resize(0x20, 0);
+        text.push(0xc3); // 401020 RET
+        let mut rdata = vec![0; 0x10];
+        rdata.extend(0x401020u32.to_le_bytes());
+        let img = image(text, rdata);
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let mut an = Analysis::run(&img, &sl, &[0x401000, 0x401020], false).unwrap();
+        assert!(an.insns[&0x401000].walked);
+        edit(&mut an, &img, &sl, "noreturn 0x00401020 on\n");
+        assert!(!an.insns[&0x401000].walked);
+    }
+
+    /// Two functions share a call; a store changes what the call does, and both are walked again.
+    #[test]
+    fn every_function_that_shares_an_edited_call_is_walked_again() {
+        let mut text = vec![0xbe, 0x00, 0x20, 0x40, 0x00, 0xeb, 0x19]; // 401000 MOV ESI,0x402000; JMP 0x401020
+        text.resize(0x10, 0);
+        text.extend([0xbe, 0x08, 0x20, 0x40, 0x00, 0xeb, 0x09]); // 401010 MOV ESI,0x402008; JMP 0x401020
+        text.resize(0x20, 0);
+        // 401020 CALL 0x401040; LEA ECX,[ESI + 0x10]; RET
+        text.extend([0xe8, 0x1b, 0x00, 0x00, 0x00, 0x8d, 0x4e, 0x10, 0xc3]);
+        text.resize(0x40, 0);
+        text.push(0xc3); // 401040 RET
+        let img = image(text, vec![0; 0x20]);
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let mut an = Analysis::run(&img, &sl, &[0x401000, 0x401010, 0x401040], true).unwrap();
+        edit(&mut an, &img, &sl, "reflow 0x00401000\nreflow 0x00401010\n");
+        assert!([0x401000, 0x401010].iter().all(|f| an.bodies[f].contains(&0x401025)));
+        edit(&mut an, &img, &sl, "noreturn 0x00401040 on\n");
+        // the references of the walks with the mark only
+        an.insns.values_mut().for_each(|i| (i.own_refs, i.walked) = (false, false));
+        an.propagate(&img, &sl);
+        assert_eq!(an.insns[&0x401025].refs, []);
+        edit(&mut an, &img, &sl, "noreturn 0x00401040 off\n");
+        an.propagate(&img, &sl);
+        let mut refs = an.insns[&0x401025].refs.clone();
+        refs.sort_unstable();
+        assert_eq!(refs, [0x402010, 0x402018]);
+    }
+
+    /// What Repair Flow Damage hands to codeDefined goes to the instruction analyzers again, though
+    /// they had it before the repair: the constant that names cleared code brings it back.
+    #[test]
+    fn repaired_code_goes_to_the_analyzers_again() {
+        let mut text = vec![
+            0x68, 0x60, 0x10, 0x40, 0x00, // 401000 PUSH 0x401060
+            0x68, 0x20, 0x10, 0x40, 0x00, // 401005 PUSH 0x401020
+            0xe8, 0x31, 0x00, 0x00, 0x00, // 40100a CALL 0x401040
+            0xeb, 0x0f, // 40100f JMP 0x401020
+        ];
+        text.resize(0x20, 0);
+        text.extend([0x33, 0xc0, 0xc3]); // 401020 XOR EAX,EAX; RET
+        text.resize(0x40, 0);
+        text.extend([0xff, 0x15, 0x00, 0x21, 0x40, 0x00]); // 401040 CALL [ExitProcess]
+        text.resize(0x60, 0);
+        // 401060 CALL 0x401040; INT3; RET: the evidence, decoded by the Reference analyzer
+        text.extend([0xe8, 0xdb, 0xff, 0xff, 0xff, 0xcc, 0xc3]);
+        text.resize(0x80, 0);
+        let mut img = image(text, vec![0; 0x110]);
+        img.imports.insert(0x402100, ("KERNEL32.DLL".into(), "ExitProcess".into()));
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let an = Analysis::run(&img, &sl, &[0x401000], false).unwrap();
+        assert!(an.is_noreturn(0x401040) && !an.insns.contains_key(&0x40100f));
+        assert!(an.insns.contains_key(&0x401020));
+        assert_eq!(an.not_walked(), []);
+    }
+
+    /// A store's `thunk` record is a thunk to the analysis too: its purge is the end's, and its
+    /// callers are walked again. `off`, and a function that goes, take it away.
+    #[test]
+    fn a_thunk_of_a_store_is_a_thunk_of_the_analysis() {
+        let run = |body: &[u8], records: &str| {
+            let mut text = vec![0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]; // 401000 CALL 0x401010; RET
+            text.resize(0x10, 0);
+            text.extend(body); // 401010
+            text.resize(0x20, 0);
+            text.extend([0xc2, 0x04, 0x00]); // 401020 RET 0x4
+            let img = image(text, vec![0; 8]);
+            let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+            let mut an = Analysis::run(&img, &sl, &[0x401000, 0x401010, 0x401020], true).unwrap();
+            assert!(an.insns[&0x401000].walked);
+            edit(&mut an, &img, &sl, records);
+            an
+        };
+        // XOR EAX,EAX; RET 0x8
+        let an = run(&[0x31, 0xc0, 0xc2, 0x08, 0x00], "thunk 0x00401010 0x00401020\n");
+        assert_eq!(an.thunked_end(0x401010), 0x401020);
+        assert_eq!(an.callee_purges.get(&0x401010), Some(&4));
+        assert!(!an.insns[&0x401000].walked);
+        // JMP 0x401020
+        assert_eq!(run(&[0xeb, 0x0e], "").thunked_end(0x401010), 0x401020);
+        assert_eq!(run(&[0xeb, 0x0e], "thunk 0x00401010 off\n").thunked_end(0x401010), 0x401010);
+        assert_eq!(run(&[0xeb, 0x0e], "function 0x00401010 remove\n").thunked_end(0x401010), 0x401010);
+        assert_eq!(run(&[0xeb, 0x0e], "function 0x00401020 remove\n").thunked_end(0x401010), 0x401010);
+    }
+
+    /// A LOAD of another size than a pointer is no reference of the listing (rust/README.md, "Not
+    /// kept from change 1"), so the Reference analyzer does not see its target.
+    #[test]
+    fn a_narrow_load_is_no_reference_of_the_listing() {
+        // 401000 MOV EAX,0x402000; MOVZX ECX,byte ptr [EAX + 3]; MOV EDX,[EAX + 8]; RET
+        let text = vec![0xb8, 0x00, 0x20, 0x40, 0x00, 0x0f, 0xb6, 0x48, 0x03, 0x8b, 0x50, 0x08, 0xc3];
+        let img = image(text, vec![0; 0x10]);
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let mut an = Analysis::run(&img, &sl, &[0x401000], false).unwrap();
+        let (mut p, mut owner, mut refs, noreturn) =
+            (sl.new_parse(), an.listing(&img), Default::default(), an.noreturn.clone());
+        let mut cx = Listing { p: &mut p, owner: &mut owner, refs: &mut refs, noreturn: &noreturn, log: Vec::new() };
+        an.constant_references(&img, &sl, &mut cx, &BTreeSet::from([0x401000]));
+        assert_eq!(an.insns[&0x401005].rw, [0x402003]);
+        assert!(refs.dests.contains(&0x402008) && !refs.dests.contains(&0x402003));
     }
 }

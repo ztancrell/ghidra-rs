@@ -231,3 +231,50 @@ fn every_record_round_trips_past_32_bits() {
         assert!(Store::parse(&format!("{H}{record}\n")).unwrap_err().contains(why), "{record}");
     }
 }
+
+// Function.setNoReturn on a thunk sets the flag of the function at its end (FunctionDB.java:1160),
+// and so of every thunk of it. The store gives the same flags again, also where a thunk is made or
+// taken away between two marks, and where a hand-made store marks the thunk alone.
+#[test]
+fn a_mark_on_a_thunk_is_its_ends() {
+    let mut text = vec![0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]; // 401000 CALL 0x401010; RET
+    text.resize(0x10, 0xcc);
+    text.extend([0xeb, 0x0e]); // 401010 JMP 0x401020
+    text.resize(0x20, 0xcc);
+    text.push(0xc3); // 401020 RET
+    text.resize(0x30, 0xcc);
+    text.push(0xc3); // 401030 RET
+    let text = Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: text };
+    let img = Image { sections: vec![text], ..Image::default() };
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let base = Analysis::run(&img, &sl, &[0x401000, 0x401010, 0x401020, 0x401030], true).unwrap();
+    let flags = |an: &Analysis| [0x401010, 0x401020, 0x401030].map(|f| an.is_noreturn(f));
+    let project = || Project::new(&img, &sl, base.clone(), Store::default());
+
+    let mut p = project();
+    p.set_noreturn(0x401010, true);
+    assert_eq!(flags(&p.an), [true, true, false]);
+    p.set_noreturn(0x401020, false);
+    assert_eq!(flags(&p.an), [false, false, false]);
+    assert!(!p.call_return(0x401000));
+    p.finish(base.clone()).unwrap();
+
+    // marked, then made a thunk of a function that returns; and no thunk any more, then marked
+    let mut p = project();
+    p.set_noreturn(0x401010, true);
+    p.set_thunk(0x401010, Some(0x401030));
+    assert_eq!(flags(&p.an), [false, true, false]);
+    p.set_thunk(0x401010, None);
+    p.set_noreturn(0x401010, true);
+    p.reflow(0x401000); // as the scripts do after a mark
+    assert_eq!(flags(&p.an), [true, true, false]);
+    let store = p.finish(base.clone()).unwrap();
+    let mut again = base.clone();
+    store.apply(&mut again, &img, &sl).unwrap();
+    assert_eq!(flags(&again), [true, true, false]);
+
+    let hand = Store::parse(&format!("{}noreturn 0x00401010 on\n", Store::default())).unwrap();
+    let mut an = base.clone();
+    hand.apply(&mut an, &img, &sl).unwrap();
+    assert_eq!(flags(&an), [true, true, false]);
+}

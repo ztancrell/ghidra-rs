@@ -177,8 +177,8 @@ impl Analysis {
                         break;
                     }
                     Flow::Return => break,
-                    Flow::Call if ins.target.is_some_and(|t| self.noreturn.contains(&t)) => break,
-                    Flow::CallInd if ins.slot.is_some_and(|s| self.noreturn.contains(&s)) => break,
+                    // getFallThrough: null under a CALL_RETURN override
+                    Flow::Call | Flow::CallInd if self.call_return(a, ins) => break,
                     _ => {}
                 }
                 a += ins.len as u64;
@@ -231,6 +231,28 @@ mod tests {
                 }
             });
             assert_eq!(esp, want, "read-only {readonly}, the stack's walk {stack_and}");
+        }
+    }
+
+    /// A call of a marked function that kept its fallthrough (`fallthru`), or has the override NONE,
+    /// is walked past.
+    #[test]
+    fn the_walk_goes_past_a_call_that_falls_through() {
+        let mut code = vec![0xe8, 0x1b, 0x00, 0x00, 0x00, 0x90, 0xc3]; // 401000 CALL 0x401020; NOP; RET
+        code.resize(0x20, 0);
+        code.push(0xc3); // 401020 RET
+        let text =
+            Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: code };
+        let img = Image { sections: vec![text], ..Image::default() };
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let base = Analysis::run(&img, &sl, &[0x401000, 0x401020], true).unwrap();
+        for (fallthru, over, want) in [(false, None, false), (true, None, true), (false, Some(false), true)] {
+            let mut an = base.clone();
+            an.noreturn.insert(0x401020);
+            an.fallthru.extend(fallthru.then_some(0x401000));
+            an.overrides.extend(over.map(|o| (0x401000, o)));
+            let out = an.flow_walk(&img, &sl, &mut sl.new_parse(), 0x401000, false, &mut |_, _| {});
+            assert_eq!(out.iter().any(|o| o.0 == 0x401005), want, "{fallthru} {over:?}");
         }
     }
 }

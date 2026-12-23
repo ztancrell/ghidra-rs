@@ -9,7 +9,7 @@ use crate::analysis::elf::ElfMachine;
 use crate::analysis::{Analysis, Image};
 use crate::sleigh::Sleigh;
 use object::Architecture;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 pub mod aarch64;
@@ -98,8 +98,15 @@ pub type PltSlotFn = fn(&Image, u64) -> Option<u64>;
 /// The constant analyzer of a processor as a task of the queue: the bytes of the executable
 /// blocks by what holds them (`owner`) and the addresses to disassemble; returns the addresses
 /// of the data it defined.
-pub type ConstantsFn =
-    fn(&mut Analysis, &Image, &Sleigh, &mut crate::sleigh::Parse, &mut [u8], &mut Vec<u64>) -> BTreeSet<u64>;
+pub type ConstantsFn = fn(
+    &mut Analysis,
+    &Image,
+    &Sleigh,
+    &mut crate::sleigh::Parse,
+    &mut [u8],
+    &mut Vec<u64>,
+    &mut HashSet<u64>,
+) -> BTreeSet<u64>;
 
 /// The check of an ELF header that a language has of its own, on the bytes of the file: an Err
 /// refuses the file.

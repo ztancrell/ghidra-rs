@@ -244,6 +244,7 @@ pub(crate) fn constants(
     p: &mut Parse,
     owner: &mut [u8],
     queue: &mut Vec<u64>,
+    body_noreturn: &mut HashSet<u64>,
 ) -> BTreeSet<u64> {
     let mut data = BTreeSet::new();
     let Some(mode) = img.lang.mode_bit else { return data };
@@ -304,6 +305,8 @@ pub(crate) fn constants(
         dests.extend(i.refs.iter().copied());
         dests.extend(i.target);
     }
+    // the checks go by every mark (`body_noreturn`), the disassembly by the names'
+    std::mem::swap(&mut an.noreturn, body_noreturn);
     for slot in slots {
         let Some(v) = img.read_u32(slot).map(u64::from).filter(|&v| v >= 4096) else { continue };
         let (t, thumb) = (v & !1, v & 1 == 1);
@@ -330,6 +333,7 @@ pub(crate) fn constants(
             queue.push(t);
         }
     }
+    std::mem::swap(&mut an.noreturn, body_noreturn);
     // a call through a register whose value the fold knows (a COMPUTED_CALL reference, then
     // Subroutine References' function): at code that is there, or at the address a pointer in
     // data names, in the mode of its low bit (the fold's own value has lost the bit)

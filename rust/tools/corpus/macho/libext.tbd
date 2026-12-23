@@ -1,0 +1,12 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ x86_64-macos, arm64-macos ]
+install-name:    '/usr/lib/libext.dylib'
+exports:
+  - targets:         [ x86_64-macos, arm64-macos ]
+    symbols:         [ _printf, _ext_counter, _ext_table, dyld_stub_binder,
+                       _miss_a0, _miss_a1, _miss_a2, _miss_a3, _miss_a4, _miss_a5, _miss_a6,
+                       _miss_a7, _miss_a8, _miss_a9, _miss_b0, _miss_b1, _miss_b2, _miss_b3,
+                       _miss_b4, _miss_b5, _miss_b6, _miss_b7, _miss_b8, _miss_b9 ]
+    weak-symbols:    [ _weak_fn ]
+...
