@@ -104,6 +104,7 @@ A later After Data call searches nothing: its set is defined data, where no acti
 | the first call of After Code where only Java's loader makes code | `PowerPC_ElfExtension.markupGotBLRL` | `a_blrl_in_the_got_is_code_at_load` |
 | `validcode="function"`, the breadcrumbs, the function variant | `checkPreRequisites` (:241-248), `FunctionStartFuncAnalyzer.added` | `a_function_pattern_waits_for_its_function` |
 | `label`, `noreturn` | `setFunctionLabel`, `applyActionToSet` (:327-347) | `a_function_pattern_waits_for_its_function` |
+| the same on the functions a project store makes, and a store that turns the mark off | `FunctionStartFuncAnalyzer.added`, `FunctionDB.setNoReturn` | `a_start_pattern_and_the_edits_of_a_store` |
 | `section` | `checkPreRequisites` (:225-234) | `what_must_stand_before_a_match`, `every_feature_of_a_pattern_reads` |
 | the protected locations | `codeLocations` (:167-182, :292-325) | `every_accepted_match_is_a_protected_location` |
 | the search of a set by its marks | `ProgramMemorySearcher`, `BulkPatternSearcher` | `start_match_at_an_instruction_outside_every_function` |
@@ -120,6 +121,13 @@ data. The bytes of a pointer of an address table are defined data (owner state 4
 Java's test. The x86 and AArch64 searches tested `state != 3` and protected those bytes too; the one
 engine tests `state < 3` everywhere.
 
+**The edits of a project store.** `Store::apply` gives the functions the store makes to the function variant
+(`start_at_made`, `start_search.rs:493`), as Java's analysis manager tells it of every function added: one at a
+breadcrumb gets the label and the `noreturn` mark (`__security_check_cookie`). This runs ahead of the store's
+`noreturn` records, so an edit has the last word. `noreturn <addr> off` takes a mark a pattern made too
+(`Analysis::set_noreturn`, `start_noreturn`). A `thunk` record does not: `flag_of_thunk` leaves the flag of the
+function at its end, as FunctionDB.setThunkedFunction does.
+
 ## What a processor supplies
 
 - `Language::compiler`: the id of its compiler spec. `x86:LE:32:default` is `windows` and
@@ -135,7 +143,7 @@ engine tests `state < 3` everywhere.
 | what | why | effect on the samples |
 |---|---|---|
 | `thunk="true"` at the match | thunks are item 3 of wave 2. `pattern_thunk` still applies it when the function is made, where the language has `plt_slot` | none on AArch64 and ARM (439 / 439, 278 / 283 as before); on PowerPC and MIPS a stub a pattern finds is a plain function, as before |
-| `noreturn` reaching the callers | the mark is the function's flag in the output; the flow of its callers does not see it, as before | not measured |
+| `noreturn` reaching the callers | the mark is the function's flag in the output; the flow of its callers does not see it, as before. Nor does a thunk of the function show it, where Java's has the flag of its end | not measured |
 | a pattern with `<setcontext>` on a language without context by address | MIPS: `ISA_MODE` (mips16), which the disassembly does not follow either. The pattern is skipped | not measured: the three MIPS samples were not checked for mips16 code |
 | `validcode="true"` or `"subroutine"`, `contiguous="false"` | no pattern file of the repository has one. They read; the first asks `valid_subroutine` without `validcodemax`, the second is checked as `"true"` | none |
 | `<compiler name>`, `<executable_format>`, `<property>` constraints | no constraint file of the repository has one; reading one fails | none |

@@ -6,7 +6,7 @@ use super::patterns::{self, Action, After, FuncStart, StartSet};
 use super::{Analysis, Image, Section};
 use crate::lang::Language;
 use crate::sleigh::{Parse, Sleigh};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// The pattern lists of a language (Patterns.findPatternFiles, FunctionStartAnalyzer.initialize
 /// and readPatterns, FunctionStartAnalyzer.java:897-953).
@@ -484,6 +484,28 @@ impl Analysis {
         };
         let hits = self.start_hits(img, sl, p, owner, sets, marks.as_ref(), &pure);
         self.start_apply(img, sl, p, owner, queue, pass, hits);
+    }
+
+    /// The function variant on the functions `made` an edit makes, which the analysis manager
+    /// tells FunctionStartFuncAnalyzer of like any other: the label and the `noreturn` mark of
+    /// the patterns that match at one. A pattern asks for the function at its match, so each
+    /// gets its body here.
+    pub(crate) fn start_at_made(&mut self, img: &Image, sl: &Sleigh, made: &BTreeSet<u64>) -> Result<(), String> {
+        let added: BTreeSet<u64> = made.intersection(&self.start_potential).copied().collect();
+        if added.is_empty() {
+            return Ok(());
+        }
+        let pats = StartPatterns::of(img.lang)?;
+        self.body_owner = self.bodies.iter().flat_map(|(&f, b)| b.iter().map(move |&a| (a, f))).collect();
+        for &f in &added {
+            let body = self.body_of(f);
+            self.body_owner.extend(body.iter().map(|&a| (a, f)));
+            self.bodies.insert(f, body);
+        }
+        let (mut p, mut owner, mut queue) = (sl.new_parse(), self.listing(img), Vec::new());
+        self.start_task(img, sl, &mut p, &mut owner, &mut queue, &pats, StartPass::Functions, &added, false);
+        self.body_owner = HashMap::new(); // as `run` leaves it
+        Ok(())
     }
 }
 

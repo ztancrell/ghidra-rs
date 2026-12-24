@@ -323,6 +323,9 @@ impl Store {
             an.set_thunk(img, f, t).map_err(|e| format!("store: {e}"))?;
             an.callee_purges.remove(&f); // its own again, or the new end's
         }
+        // what a start pattern says of a function made, ahead of the marks: an edit's wins
+        let made = self.functions.iter().filter(|f| *f.1).map(|f| *f.0).collect();
+        an.start_at_made(img, sl, &made)?;
         // One flag for a function and its thunks: the last record of any of them, else the one a thunk
         // record brings in. A store `Project` wrote names every function whose mark changed, so this
         // changes nothing; one made by hand may name one of them.
@@ -340,7 +343,7 @@ impl Store {
         }
         for &f in self.thunks.keys() {
             if done.insert(an.thunked_end(f)) {
-                marked.extend(an.set_noreturn(f, an.is_noreturn(f)));
+                marked.extend(an.flag_of_thunk(f).map(|on| an.set_noreturn(f, on)).unwrap_or_default());
             }
         }
         moved.extend(&marked);
@@ -704,9 +707,12 @@ impl<'a> Project<'a> {
         self.an.set_thunk(self.img, f, target)?;
         self.store.thunks.insert(f, target);
         // a thunk has the flag of its end, whatever mark it had, and so have its own thunks
-        let on = self.an.is_noreturn(f);
-        if self.an.flag_group(f).iter().any(|g| self.an.noreturn.contains(g) != on) {
-            self.set_noreturn(f, on);
+        let an = &self.an;
+        if let Some(on) = an.flag_of_thunk(f) {
+            let differs = |g: &u64| an.noreturn.contains(g) != on || !on && an.start_noreturn.contains(g);
+            if an.flag_group(f).iter().any(differs) {
+                self.set_noreturn(f, on);
+            }
         }
         Ok(())
     }

@@ -26,7 +26,8 @@ impl Analysis {
     }
 
     /// Function.setNoReturn of an edit, live and on replay: the mark of every function that shares the
-    /// flag of `f`. The functions whose mark changed.
+    /// flag of `f`; off takes the mark of a start pattern (`start_noreturn`) too. The functions whose
+    /// mark changed.
     // The flag is Java's: one, on the end, which `is_noreturn` reads. The marks of the thunks say
     // something else, whether a call of that address has the CALL_RETURN override, and Java leaves the
     // overrides of a thunk's calls as they are. lean: an edit makes them all the same, so a function
@@ -34,7 +35,19 @@ impl Analysis {
     // of a call in the analysis, not derived from the mark
     pub(crate) fn set_noreturn(&mut self, f: u64, on: bool) -> Vec<u64> {
         let group = self.flag_group(f).into_iter();
-        group.filter(|g| if on { self.noreturn.insert(*g) } else { self.noreturn.remove(g) }).collect()
+        let mark = |g: &u64| match on {
+            true => self.noreturn.insert(*g),
+            false => self.noreturn.remove(g) | self.start_noreturn.remove(g),
+        };
+        group.filter(mark).collect()
+    }
+
+    /// The flag `f` has once an edit makes it a thunk or none (FunctionDB.setThunkedFunction): its
+    /// end's, for `set_noreturn`. None where a start pattern marked the end: that flag stays on,
+    /// and `is_noreturn` does not read it.
+    pub(crate) fn flag_of_thunk(&self, f: u64) -> Option<bool> {
+        let on = self.is_noreturn(f);
+        (on || !self.start_noreturn.contains(&self.thunked_end(f))).then_some(on)
     }
 
     /// Function.setThunkedFunction of an edit, live and on replay: `f` is a thunk of `t`, or none. A
