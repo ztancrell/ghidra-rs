@@ -670,10 +670,10 @@ impl Analysis {
                 // Pointers in referenced data first (the operand analyzer runs before
                 // Create Address Tables), then address tables over what is still undefined;
                 // code either reaches is checked for code constants again.
-                let mut queue = self.pointer_targets(img, sl, &mut p, &owner, &refs, &refs.dests, &mut asked);
+                let mut queue = self.pointer_targets(img, sl, &mut p, &owner, &refs, &refs.dests, &mut asked, false);
                 if queue.is_empty() {
                     queue = self.address_tables(img, sl, &mut p, &mut owner, &mut refs);
-                    queue.extend(self.pointer_targets(img, sl, &mut p, &owner, &refs, &refs.dests, &mut asked));
+                    queue.extend(self.pointer_targets(img, sl, &mut p, &owner, &refs, &refs.dests, &mut asked, false));
                 }
                 queue.retain(|&t| owner[(t - self.code_lo) as usize] == 0);
                 self.descend(img, sl, &mut p, &mut owner, &mut queue, &mut log);

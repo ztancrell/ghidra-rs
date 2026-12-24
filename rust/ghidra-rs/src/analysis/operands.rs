@@ -105,7 +105,13 @@ impl Analysis {
     /// destructors). The pointers of address tables (`table_slots`) go the same way
     /// (DataOperandReferenceAnalyzer), so a table that mixes code and data pointers still
     /// reaches its code. `slots` are the referenced addresses to look at. Returns those
-    /// targets; `asked` holds the ones already asked.
+    /// targets; `asked` holds the ones already asked. With `in_code` a slot may lie in an
+    /// executable block, as Java takes it: no instruction may hold the address
+    /// (getInstructionContaining, OperandReferenceAnalyzer.java:363) nor a byte of the pointer
+    /// (clearAllUndefined, java:1021). The stubs of a packer keep addresses next to their code.
+    // lean: `in_code` is the Reference task's (x86-32). The pass after the queue (x86-64) keeps
+    // to the blocks that are not executable: in a relocatable program Java takes only a word
+    // with a relocation (isValidRelocationAddress), which is not ported. Upgrade: that check
     /// ponytail: no string check at the slot (checkForAscii/Unicode) and no pointer chains.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn pointer_targets(
@@ -117,12 +123,17 @@ impl Analysis {
         refs: &Refs,
         slots: &BTreeSet<u64>,
         asked: &mut HashSet<u64>,
+        in_code: bool,
     ) -> Vec<u64> {
         let dests = &refs.dests;
         // checkForPointer: a value of 4096 up, and no reference into the rest of the slot, of
         // getDefaultPointerSize bytes (OperandReferenceAnalyzer.java:961-972)
         let w = img.ptr_size();
-        let pointers = slots.iter().filter(|&&t| !self.is_code(img, t)).filter_map(|&t| {
+        let undefined = |t: u64| {
+            let free = |b: u64| b < self.code_hi && owner[(b - self.code_lo) as usize] == 0;
+            !self.is_code(img, t) || in_code && (t..t + u64::from(w)).all(free)
+        };
+        let pointers = slots.iter().filter(|&&t| undefined(t)).filter_map(|&t| {
             img.read_ptr(t).filter(|&v| v >= 4096 && dests.range(t + 1..t.saturating_add(w.into())).next().is_none())
         });
         let mut out = Vec::new();

@@ -474,7 +474,16 @@ impl Analysis {
                     // the checks go by every mark, the disassembly by the imports'
                     std::mem::swap(&mut an.noreturn, &mut body_noreturn);
                     let mut targets = an.address_tables(img, sl, &mut p, &mut owner, &mut op_refs);
-                    targets.extend(an.pointer_targets(img, sl, &mut p, &owner, &op_refs, &BTreeSet::new(), &mut asked));
+                    targets.extend(an.pointer_targets(
+                        img,
+                        sl,
+                        &mut p,
+                        &owner,
+                        &op_refs,
+                        &BTreeSet::new(),
+                        &mut asked,
+                        false,
+                    ));
                     std::mem::swap(&mut an.noreturn, &mut body_noreturn);
                     targets.retain(|&t| owner[(t - an.code_lo) as usize] == 0);
                     data.extend(&targets);
@@ -602,11 +611,16 @@ impl Analysis {
                     // checkedTargets is the call's own
                     let targets =
                         an.operand_targets(img, sl, &mut p, &mut owner, &mut op_refs, &mut HashSet::new(), &log);
-                    let slots: BTreeSet<u64> =
-                        log.iter().filter_map(|a| an.insns.get(a)).flat_map(|i| i.refs.iter().copied()).collect();
+                    // not a word taken for code (`!disTargets.contains(target)`, java:472)
+                    let slots: BTreeSet<u64> = log
+                        .iter()
+                        .filter_map(|a| an.insns.get(a))
+                        .flat_map(|i| i.refs.iter().chain(&i.code_imms).copied())
+                        .filter(|s| !targets.contains(s))
+                        .collect();
                     // `descend` takes the last first: the code constants' targets in the order
                     // found, then the pointers'
-                    queue.extend(an.pointer_targets(img, sl, &mut p, &owner, &op_refs, &slots, &mut asked));
+                    queue.extend(an.pointer_targets(img, sl, &mut p, &owner, &op_refs, &slots, &mut asked, true));
                     queue.extend(targets.into_iter().rev());
                     std::mem::swap(&mut an.noreturn, &mut body_noreturn);
                     an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());

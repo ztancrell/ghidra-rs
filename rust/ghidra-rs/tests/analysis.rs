@@ -827,3 +827,36 @@ fn functions_at_the_entries_are_made_in_address_order() {
         assert_eq!(an.bodies[&0x1_0020], [0x1_0020, 0x1_0024], "{seeds:x?}");
     }
 }
+
+// The word an operand refers to may lie in an executable block: OperandReferenceAnalyzer asks
+// only that no instruction holds it (OperandReferenceAnalyzer.java:347-375) and that the pointer
+// fits in undefined bytes (clearAllUndefined, java:1021). A stub of a packer keeps its
+// addresses next to its code, so the code they name is reached through such a word alone.
+#[test]
+fn pointer_in_undefined_bytes_of_an_executable_block_x86_32() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let mut text = vec![
+        0x35, 0x10, 0x10, 0x40, 0x00, // 401000 XOR EAX,0x401010
+        0xc3, // 401005 RET
+    ];
+    text.resize(0x10, 0);
+    text.extend(0x401020u32.to_le_bytes()); // 401010: the address of the code below
+    text.resize(0x20, 0);
+    text.extend([0x8b, 0xc1, 0xc3]); // 401020 MOV EAX,ECX; RET
+    text.resize(0x30, 0xcc);
+    let img = Image {
+        sections: vec![Section {
+            name: ".text".into(),
+            exec: true,
+            readonly: true,
+            zero_tail: 0,
+            addr: 0x401000,
+            data: text,
+        }],
+        ..Image::default()
+    };
+    let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+    assert!(an.insns.contains_key(&0x401020) && an.insns.contains_key(&0x401022));
+    // the word itself stays undefined bytes: no instruction is made of it
+    assert!(!an.insns.contains_key(&0x401010));
+}
