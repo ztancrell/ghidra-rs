@@ -154,7 +154,7 @@ pub fn inspect_boundaries(p: &Project, addresses: &[&str], out: &mut dyn Write) 
         for f in [own, before].into_iter().flatten() {
             let r = ranges(p, f);
             let (min, max) = (r[0].0, r[r.len() - 1].1);
-            let noreturn = p.an.noreturn.contains(&f);
+            let noreturn = p.an.is_noreturn(f);
             writeln!(out, "FUNCTION {f:08x} count={} min={min:08x} max={max:08x} noreturn={noreturn}", size(&r))
                 .map_err(io)?;
             for (lo, hi) in r {

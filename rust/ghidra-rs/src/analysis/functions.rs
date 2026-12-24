@@ -25,14 +25,35 @@ impl Analysis {
         self.thunk_of.keys().copied().filter(|&t| self.thunked_end(t) == end).chain([end]).collect()
     }
 
-    /// Function.setThunkedFunction of an edit: `f` is a thunk of `t`, or none. A loop makes no thunk
-    /// (FunctionManagerDB.setThunkedFunction refuses it).
-    pub(crate) fn set_thunk(&mut self, f: u64, t: Option<u64>) {
-        self.thunks.insert(f, t);
-        self.thunk_of.remove(&f);
-        if let Some(t) = t.filter(|&t| self.thunked_end(t) != f) {
+    /// Function.setNoReturn of an edit, live and on replay: the mark of every function that shares the
+    /// flag of `f`. The functions whose mark changed.
+    // The flag is Java's: one, on the end, which `is_noreturn` reads. The marks of the thunks say
+    // something else, whether a call of that address has the CALL_RETURN override, and Java leaves the
+    // overrides of a thunk's calls as they are. lean: an edit makes them all the same, so a function
+    // that is a thunk no more keeps the last flag, where Java's has its own back. Upgrade: the override
+    // of a call in the analysis, not derived from the mark
+    pub(crate) fn set_noreturn(&mut self, f: u64, on: bool) -> Vec<u64> {
+        let group = self.flag_group(f).into_iter();
+        group.filter(|g| if on { self.noreturn.insert(*g) } else { self.noreturn.remove(g) }).collect()
+    }
+
+    /// Function.setThunkedFunction of an edit, live and on replay: `f` is a thunk of `t`, or none. A
+    /// function the program does not have and a loop are errors, as in
+    /// FunctionManagerDB.setThunkedFunction (FunctionManagerDB.java:301-346).
+    pub(crate) fn set_thunk(&mut self, img: &Image, f: u64, t: Option<u64>) -> Result<(), String> {
+        if let Some(t) = t {
+            if !self.funcs.contains(&t) && !img.imports.contains_key(&t) {
+                return Err(format!("thunk 0x{f:08x} 0x{t:08x}: no function at 0x{t:08x}"));
+            }
+            if self.thunked_end(t) == f {
+                return Err(format!("thunk 0x{f:08x} 0x{t:08x}: a loop of thunks"));
+            }
             self.thunk_of.insert(f, t);
+        } else {
+            self.thunk_of.remove(&f);
         }
+        self.thunks.insert(f, t);
+        Ok(())
     }
 
     /// The function at `f` is gone after an edit: it is no thunk, and nothing is a thunk of it.
