@@ -123,7 +123,7 @@ engine tests `state < 3` everywhere.
 
 **The edits of a project store.** `Store::apply` gives the functions the store makes to the function variant
 (`start_at_made`, `start_search.rs:493`), as Java's analysis manager tells it of every function added: one at a
-breadcrumb gets the label and the `noreturn` mark (`__security_check_cookie`). This runs ahead of the store's
+breadcrumb gets the label and the `noreturn` mark (`__break`, `__security_check_cookie`). This runs ahead of the store's
 `noreturn` records, so an edit has the last word. `noreturn <addr> off` takes a mark a pattern made too
 (`Analysis::set_noreturn`, `start_noreturn`). A `thunk` record does not: `flag_of_thunk` leaves the flag of the
 function at its end, as FunctionDB.setThunkedFunction does.
@@ -207,8 +207,8 @@ PowerPC. The search itself does there what Java's would at undefined bytes.
 
 ## Final checks
 
-On the final tree (desktop, 2026-12-24; the outputs are in `rust/target/start-search/final.out` and
-`final/`):
+On the tree `4a6694a08d`, before the fixes of the next section (desktop, 2026-12-24; the outputs are in
+`rust/target/start-search/final.out` and `final/`):
 
 - `cargo fmt --check` and `cargo clippy --release --all-targets -- -D warnings` are clean.
   `cargo test --release`: 373 passed, 0 failed, 1 ignored in 22 result lines.
@@ -231,6 +231,33 @@ On the final tree (desktop, 2026-12-24; the outputs are in `rust/target/start-se
 - **The fair C row was not run.** `tools/ghidra-diff.sh` refuses a `GHIDRA_REF` whose path has a component
   that starts with `.`, as this worktree's has, and nothing may be written outside the worktree. The facts
   it needs are `rust/target/facts/mercs2.facts` of this worktree.
+
+## Seven fixes after the review
+
+A review of `4a6694a08d` found seven differences from Java, fixed on 2026-12-24 (`b8ba872eba`, `dbc2b5b699`,
+`edbca46881`). The tests of the table above failed on the old code, but for the one of the `.got`, which asks a
+function the old code did not have. The outputs are in `rust/target/start-search/after/`, against a kept build
+of `4a6694a08d`.
+
+- **No function and no instruction changed**: not on mercs2, `ls` x86-64 or `ls` AArch64 (functions and
+  instructions), nor on the 18 samples of `tools/start-search-check.sh` (functions). The facts of mercs2 are the
+  same line for line, and so are the 57 m8 bars.
+- Why, counted on mercs2: its one Function Start Search has 12,588 definite starts and 1 possible one to
+  disassemble (Java's trace has the same two numbers), and the two do not meet; After Data has 2 and 53. One
+  match lies inside an instruction of the function above (0x1eff2db). No match is refused for repeated bytes.
+- **mercs2 against Java**: functions 30,341 in both, 70 only Java's, 333 only here; instructions 2,398,918 in
+  both, 10,041 only Java's, 47,734 only here. Superseded: "the instructions of mercs2 were not compared".
+- **C rows** (`print C` identical to Java's of the functions it finishes): 385 of 408 on the fair reference, 265
+  and 261 of 499 on the project opened by 12.3 and 12.2, as before. Superseded: "the fair C row was not run".
+- **A mercs2 store**: `noreturn 0x00407653 off` now takes the mark off `__break` there, and
+  `edit create-function 0x402d53` (one `CC`) now gives `__break` with the mark, `FUN_00402d53` before. The
+  `noreturn` record was written by hand: no `edit` command makes one for a mark of a pattern
+  (`clear-false-noreturn` goes by `is_noreturn`). The other pattern with a label at
+  a function, `__security_check_cookie`, has no match in mercs2: its function at 0x9eec5e has the bytes of an
+  older compiler (`75 02 f3 c3`, the pattern wants `75 01 c3`) and its name from Function ID.
+- One thread and many write the same purges and references on mercs2 and `ls` AArch64.
+- Time of mercs2, the kept build then this one, twice each: 134.0 and 132.5 s; 131.8 and 132.3 s.
+- `cargo fmt --check` and clippy are clean; `cargo test --release`: 378 passed, 0 failed, 1 ignored.
 
 ## How to check
 
