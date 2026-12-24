@@ -581,7 +581,15 @@ impl Analysis {
                 if covered == 3 {
                     continue;
                 }
-                let act = sets.iter().find(|s| s.hit(&sec.data, o)).map(|s| s.act);
+                // the first pattern that matches gives the start; CodeBoundaryAction.apply protects
+                // the address of any that has it, whatever else that asks for
+                let mut act = None;
+                for set in sets.iter().filter(|s| s.hit(&sec.data, o)) {
+                    if set.act.boundary {
+                        self.protected.insert(a);
+                    }
+                    act = act.or(Some(set.act));
+                }
                 // `codeLocations`, also at code
                 if let Some(StartActs {
                     kind: StartAct::Func | StartAct::PossibleFunc,
@@ -966,5 +974,56 @@ mod tests {
         owner[0x10] = 1;
         an.start_search_mips(xml, &img, &sl, &mut sl.new_parse(), &mut owner, &mut Vec::new()).unwrap();
         assert_eq!(an.protected, BTreeSet::from([0x10, 0x20, 0x30]));
+
+        // the patterns of Ghidra: `stwu r1; mfspr r0,lr` has `<codeboundary/>` and a start that wants
+        // defined bytes before it. Here it is code right behind a call
+        let xml = include_str!("../../../../Ghidra/Processors/PowerPC/data/patterns/PPC_BE_patterns.xml");
+        let mut data = vec![0u8; 0x40];
+        for (o, w) in [(0x10, 0x4800_0021u32), (0x14, 0x9421_fff0), (0x18, 0x7c08_02a6), (0x1c, 0x4e80_0020)] {
+            data[o..o + 4].copy_from_slice(&w.to_be_bytes());
+        }
+        let img = Image { sections: vec![section(data)], lang: &crate::lang::ppc::PPC32BE, ..Image::default() };
+        let code = [(0x10, Flow::Call, Some(0x30)), (0x14, Flow::Fall, None), (0x18, Flow::Fall, None), ret(0x1c)];
+        let (mut an, _) = bare(&code, &[0x10]);
+        an.code_hi = 0x40;
+        let mut owner = [0u8; 0x40];
+        [0x10, 0x14, 0x18, 0x1c].iter().for_each(|&a: &usize| owner[a] = 1);
+        an.start_search_mips(xml, &img, &sl, &mut sl.new_parse(), &mut owner, &mut Vec::new()).unwrap();
+        assert_eq!(an.protected, BTreeSet::from([0x14]));
+
+        // AArch64 and ARM: a start and a boundary, each at an instruction of a function, at undefined
+        // bytes and at defined data, which is none
+        let a64 = [0xa9bf_7bfdu32, 0xd503_233f, 0xd65f_03c0]; // STP x29,x30,[SP,#-16]!; PACIASP; RET
+        let arm = [0xe92d_4010u32, 0xe1a0_c00d, 0xe12f_ff1e]; // PUSH {r4,lr}; MOV r12,sp; BX LR
+        for (lang, [start, boundary, end]) in [(&crate::lang::aarch64::AARCH64, a64), (&crate::lang::arm::ARM, arm)] {
+            let bytes = |w: u32| w.to_le_bytes().iter().fold(String::from("0x"), |s, b| s + &format!("{b:02x}"));
+            let xml = format!(
+                "<patternlist><pattern><data>{}</data><funcstart/></pattern>\
+                 <pattern><data>{}</data><codeboundary/></pattern></patternlist>",
+                bytes(start),
+                bytes(boundary)
+            );
+            let sets = start_patterns(&xml).unwrap();
+            let mut data = vec![0u8; 0x60];
+            for o in [0x10, 0x20, 0x30] {
+                for (n, w) in [start, end, boundary].into_iter().enumerate() {
+                    data[o + 4 * n..o + 4 * n + 4].copy_from_slice(&w.to_le_bytes());
+                }
+            }
+            let img = Image { sections: vec![section(data)], lang, ..Image::default() };
+            let sl = Sleigh::load(&lang.sla_path()).unwrap();
+            let (mut an, _) = bare(&[(0x10, Flow::Fall, None), ret(0x14), (0x18, Flow::Fall, None)], &[0x10]);
+            an.code_hi = 0x60;
+            let mut owner = [0u8; 0x60];
+            [0x10, 0x14, 0x18].iter().for_each(|&a: &usize| owner[a] = 1);
+            owner[0x30..0x3c].fill(3);
+            let mut p = sl.new_parse();
+            let hits = match lang.mode_bit {
+                Some(_) => an.start_hits_arm(&img, &sl, &mut p, &owner, &sets, None),
+                None => an.start_hits_aarch64(&img, &sl, &mut p, &owner, &sets, 0..0x60, &HashSet::new()),
+            };
+            an.start_apply(&img, &sl, &mut p, &mut owner, &mut Vec::new(), hits, false);
+            assert_eq!(an.protected, BTreeSet::from([0x10, 0x18, 0x20, 0x28]), "{}", lang.sla_path().display());
+        }
     }
 }

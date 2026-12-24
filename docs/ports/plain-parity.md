@@ -189,7 +189,9 @@ None) every folded one counts, as no walk will confirm it. `noreturn_reason` ret
 `listed_noreturn` reads `PEFunctionsThatDoNotReturn`, as the ELF path reads its file; the
 hand-written list of nine names is gone. `Analysis::protected` holds every accepted match
 of the start searches, as `codeLocations` does (possible starts and matches at existing code too, on
-every processor), and `repair_flow_damage` protects them.
+every processor; no defined data), and `repair_flow_damage` protects them. A `<codeboundary/>` protects
+its address whatever else the pattern asks for (`CodeBoundaryAction.apply`). Superseded (2026-12-24): from
+`50e856af4e` on ARM protected nothing, and PowerPC and MIPS left the boundaries out.
 Limits (`lean:` in the code): Create Thunks takes the targets of every call, not only of the
 instructions added; of jumps through a slot only an import's is a thunk there. With a function
 list (`--functions-from`) the functions are the entries, so the order does not change there.

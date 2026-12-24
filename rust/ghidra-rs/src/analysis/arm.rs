@@ -140,6 +140,10 @@ impl Analysis {
                     continue;
                 }
                 let act = &set.act;
+                // `codeLocations`: a boundary, and below every accepted match, but no defined data
+                if act.boundary && state < 3 {
+                    hits.protected.insert(a);
+                }
                 if act.boundary && state == 0 {
                     hits.disassemble.insert(a);
                 }
@@ -189,6 +193,9 @@ impl Analysis {
                 // applyActionToSet
                 if !a.is_multiple_of(img.lang.insn_align.into()) {
                     continue;
+                }
+                if state < 3 {
+                    hits.protected.insert(a);
                 }
                 let take = match state {
                     0 => {
