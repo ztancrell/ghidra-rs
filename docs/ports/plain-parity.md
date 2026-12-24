@@ -180,7 +180,8 @@ others.
   (`setProtectedLocations(codeLocations)`), which Repair Flow Damage does not clear.
 
 **The port** (`rust/ghidra-rs/src/analysis/driver.rs`, the block after a task): the functions at
-the entries (Disassemble Entry Points makes them itself, in address order) or of the vftables
+the entries (Disassemble Entry Points makes them itself; here in address order, which is not Java's, see
+"Open, from the reviews") or of the vftables
 (the RTTI analyzer, `EHDataTypeUtilities.createFunctionIfNeeded`), then Create Thunks (an entry
 instruction without p-code is stepped over, as the ENDBR64 of `.plt.sec`), then
 `find_noreturn` and the repair, then the task's other functions. Before, every function of the
@@ -302,8 +303,8 @@ Desktop, 2026-12-23, one `heavy-run`. "Merge" is `5f01107feb`: this branch with 
   search makes them; the repair used to clear them by accident, and protects them now, as Java protects a
   match. In Java they are code but no functions: each starts an FDE of `.eh_frame`, so GCC Exception
   Handlers had the code first, and a match there is "already in a function above". That analyzer is off
-  on x86-64 (`Language::eh_frame_refs`). Tried once with it on, not committed: no function is ghidra-rs's
-  only, and 302 instructions Java's only in place of 448.
+  on x86-64 (`Language::eh_frame_refs`). With it on no function is ghidra-rs's only, and 302 instructions
+  Java's only in place of 448; it stays off, because other samples get worse (the next section).
 - `ls` AArch64: 439 of 439 functions. ARM 278 of 283, PowerPC 414 of 433, MIPS (`mips-elf-ref`) 326 of 338, mipsel
   312 of 325 and mips64el 260 of 344: the same as master, so the folded evidence that counts there again
   changes none of them.
@@ -314,6 +315,65 @@ Desktop, 2026-12-23, one `heavy-run`. "Merge" is `5f01107feb`: this branch with 
   121.6 and 122.2 s (+48%). In a `perf` profile the first cost of both is the scan of `find_noreturn` over
   every instruction for those it has not seen (`analysis/noreturn.rs`, `let set`), once a task: 17% of
   the samples on master and 23% here, where the queue has more tasks.
+
+## After the last review fixes (`2eb99d6bd2`)
+
+Desktop, 2026-12-24. The fixes: one no-return flag for a function and its thunks, live and on replay of a
+store ([constprop.md](constprop.md), "Thunks and marks of a store"); protected locations on ARM, and code
+boundaries on PowerPC and MIPS; a thunk stays one when an edit clears its jump.
+
+- **No number against Java moves.** The instructions, purges and references of mercs2, `ls` x86-64 and `ls`
+  AArch64, the purges of `ls` on ARM, PowerPC, MIPS, mipsel and mips64el, and both facts files of mercs2 are
+  byte for byte those of `50e856af4e`. So the C rows were not run again (385 / 408; 261 and 265 / 499). The
+  facts of the 14 x86-64 samples and of `ls` have the same equal records.
+- The 57 lines of `CORPORA=m8 tools/bars.sh` are master's. One thread and many write the same references
+  and purges (mercs2, both `ls`) and facts (mercs2, `ls` x86-64).
+- `cargo test --release`: 367 passed, 0 failed, 1 ignored; fmt and `clippy -D warnings` clean.
+- **mercs2's edit commands**, in the order of "The store row" of the README on one fresh store: every
+  command saves its store. `export-bindings --recover` makes 501 functions, `recover-functions` 15,946,
+  the audit removes none, `fold-slot-fragments` removes 2,174 and refits 1,443, `add-relocated-entries`
+  adds 35 and `clear-false-noreturn` clears 1 (0x401740, 458 call sites, 186,399 bytes). The store has
+  24,573 records, and store and reports are those of `50e856af4e`. Alone on a fresh store
+  `clear-false-noreturn` has the same store and report as there too (457 call sites, 843 records).
+- **Time of the analysis of mercs2: no difference shows, on a desktop that was not idle.** In turns with last
+  round's build: `50e856af4e` 132.8 and 129.7 s, here 129.7 and 141.9 s, the last with another analysis
+  running beside it. On an idle desktop `50e856af4e` had 121.6 and 122.2 s; this build was not timed on one.
+
+**GCC Exception Handlers on x86-64: measured, not turned on.** `Language::eh_frame_refs` for x86-64, facts
+against Java's on every sample (records equal before and wrong with it / the other way):
+
+| sample | lost / gained | what is lost |
+|---|---|---|
+| `ls` | 8 / 87 | 1 `func`, 1 `body`, 2 `data`, 1 `label`, 2 `undef`, 1 `tracked` |
+| `t1`, `t1-pie` | 3 / 0 each | 1 `body`, 2 `override` |
+| `t1-cet` | 5 / 0 | 1 `body`, 2 `override`, 2 `undef` |
+| `t2`, `t2-pie` | 2 / 0 each | 1 `body`, 1 `override` |
+| `t2-cet` | 3 / 0 | 1 `body`, 1 `override`, 1 `undef` |
+| `cpp3-gcc` | 3 / 0 | 2 `data`, 1 `undef` |
+| `cpp3-clang` | 1 / 0 | 1 `undef` |
+| `cpp1`, `cpp2`, `cpp4`, clang and gcc | 0 / 0 | |
+
+On `ls` the 18 functions Java does not have go away and the instructions only Java has fall from 448 to 302.
+On `t1` two calls lose their CALL_RETURN (0x4010a0 in `main`, 0x401371), so the bodies run on into what is
+behind them: the function at 0x401350 ends at 0x40137f and not at 0x401375, as in Java. On `cpp3-gcc` two pointers at 0x123558 and 0x123560 become undefined. Why is not traced.
+
+## Open, from the reviews
+
+- **The order of the functions at the entries.** An ELF's function symbols get their bodies in address order
+  here, in the order of a `HashSet` in Java (`EntryPointAnalyzer.fixDummyFunctionBodies`). It decides which
+  of two functions gets the code they share.
+- **A `thunk` record of a store on a function that has a name** (an export, a symbol, a Function ID name) does
+  not reach the facts: `name_functions` (`factsout.rs`) looks at the name first.
+- **A function of a vftable made early** (`driver.rs`, the functions made ahead of the no-return analyzer) is
+  not among the functions the slot-thunk step after a task looks at, so a `JMP [slot]` there becomes a thunk
+  at `Task::SlotJumps` only.
+- **`CALL [abort]` on x86-64.** The Stack walk goes on behind it (`propagate.rs`: `call_return` gives no
+  override to a call through a slot there), while the facts write CALL_RETURN for it (`factsout.rs`,
+  `call_return`).
+- **Ten functions of mercs2 are lost** against master (0x740900 and the nine more under cause 2). Six were
+  traced: none is a match of a start pattern ported here, and how Java keeps them is not found.
+- **The analysis of mercs2 takes 48% longer than on master.** The first cost of a profile is the scan of
+  `find_noreturn` over every instruction once a task (17% on master, 23% here); the rest is not broken down.
 
 ## What is left
 

@@ -155,11 +155,11 @@ impl Analysis {
                 an.noreturn.insert(*slot);
             }
         }
-        // PowerPC and AArch64: the pointers the ELF loader made of the `.got*` entries are pointer data, and
+        // PowerPC, AArch64, RISC-V: the pointers the ELF loader made of the `.got*` entries are pointer data, and
         // GCC Exception Handlers' references to code are the listing's (Repair Flow Damage goes
         // by both); the analyzer's disassembly is its task below.
-        // lean: not on x86-64, where Java has the same markup and analyzer. Upgrade: there too,
-        // measured on its samples
+        // lean: not on the other languages, where Java has the same markup and analyzer
+        // (`Language::eh_frame_refs`). Upgrade: there too; x86-64 was measured, and some samples lose
         let frames = if lang.eh_frame_refs { crate::gccexcept::frames(img) } else { Default::default() };
         if lang.eh_frame_refs {
             an.table_slots.extend(img.elf_pointers.iter().copied());
@@ -673,8 +673,11 @@ impl Analysis {
             if !matches!(task, Task::Purge) {
                 let known = std::mem::replace(&mut an.noreturn, std::mem::take(&mut body_noreturn));
                 let mut defined = BTreeSet::new();
-                // EntryPointAnalyzer makes the functions at its entries itself, in address order (an
-                // AddressSet), and RttiAnalyzer those of the vftables (createFunctionIfNeeded). Every other
+                // EntryPointAnalyzer makes the functions at its entries itself, and RttiAnalyzer those of
+                // the vftables (createFunctionIfNeeded). lean: in address order, which is not Java's: an
+                // ELF's symbols have functions of one byte by then, and those get their bodies in the
+                // order of a HashSet (fixDummyFunctionBodies), so which of two functions gets the code
+                // they share can differ. Upgrade: that order. Every other
                 // function of the task is made after the no-return analyzer has had the task's
                 // instructions: FindNoReturnFunctionsAnalyzer runs at DISASSEMBLY + 2, ahead of
                 // Subroutine References and of a search's CreateFunctionCmd (CODE_ANALYSIS). So

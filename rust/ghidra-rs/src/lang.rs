@@ -202,7 +202,8 @@ pub struct Language {
     /// GCC Exception Handlers as a task of the queue (PowerPC, AArch64, RISC-V): its references to code
     /// (`.eh_frame_hdr`'s table, the PcBegin of each FDE) and the loader's `.got*` pointers
     /// (`Image::elf_pointers`) are the listing's, and the code at each FDE's PcBegin is
-    /// disassembled. lean: off for x86-64, where it is not measured. Upgrade: on every ELF language
+    /// disassembled. lean: off for the other languages. On x86-64 `ls` is nearer to Java with it, and eight
+    /// smaller samples lose a few records (docs/ports/plain-parity.md). Upgrade: on every ELF language
     pub eh_frame_refs: bool,
     /// `StartSearch::Pairs`: a `<possiblefuncstart/>` match at an instruction in no function is
     /// a possible start too (FunctionStartAnalyzer.java:296-323). lean: off for Allegrex
