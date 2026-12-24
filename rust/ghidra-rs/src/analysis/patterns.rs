@@ -199,10 +199,13 @@ pub(crate) fn ditted(text: &str) -> Result<(Bits, Option<usize>), String> {
             if mode == Mode::Start && !matches!(c1, '0' | '1' | '.') {
                 return Err(bad());
             }
-            mode = Mode::Bits;
+            // a word that starts with `0` sets no mode (:389-397): the byte behind it is read as a
+            // word's start, so `01.01...0x..` in ARM_BE_patterns.xml is a bit byte and a hex byte
+            if c1 != '0' {
+                mode = Mode::Bits;
+            }
             let (mut value, mut mask) = (0u8, 0u8);
-            // past its first character a bit word takes anything but `0` and `.` for a 1
-            // (:428-447): ARM_BE_patterns.xml has `01.01...0x..` and four blanks as two bytes
+            // past its first character a bit word takes anything but `0` and `.` for a 1 (:428-447)
             for &d in c.get(i..i + 8).ok_or_else(bad)? {
                 let (v, m) = match d {
                     '0' => (0, 1),
@@ -737,8 +740,10 @@ mod tests {
         // a comment to the end of the line, and the mark
         assert_eq!(ditted("0xc3 # ret\n * 0x55").unwrap(), (vec![(0xc3, 0xff), (0x55, 0xff)], Some(1)));
         assert!(ditted("0x4").is_err() && ditted("0101").is_err() && ditted("0xzz").is_err() && ditted("2").is_err());
-        // Java's reading of a bit word that runs into the next word
-        assert_eq!(bits("01.01...0x..     0xb5"), [(0x48, 0xd8), (0x4f, 0xcf), (0xb5, 0xff)]);
+        // a bit word that starts with `0` runs into the next word, which is read as its own
+        assert_eq!(bits("01.01...0x..     0xb5"), [(0x48, 0xd8), (0, 0), (0xb5, 0xff)]);
+        // one that starts with `1` or `.` goes on in bits: `0x......` is `01......`
+        assert_eq!(bits("1..1....0x......"), [(0x90, 0x90), (0x40, 0xc0)]);
     }
 
     /// x86-64gcc_patterns.xml: a pair needs its bits, a `<codeboundary/>` is an action of its

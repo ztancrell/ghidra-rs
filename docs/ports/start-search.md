@@ -18,11 +18,11 @@ processor.
 
 From the pattern file to a function:
 
-1. **Which files.** `patterns::pattern_files` (`rust/ghidra-rs/src/analysis/patterns.rs:648`) walks the
+1. **Which files.** `patterns::pattern_files` (`rust/ghidra-rs/src/analysis/patterns.rs:651`) walks the
    decision tree of the modules' `patternconstraints.xml` with the language id and the id of the compiler
    spec (`Language::compiler`: `windows`, `gcc`, `default`). The file of the deepest node that fits wins
    (`DecisionNode.populateDecisions`). With `pre` it walks `prepatternconstraints.xml`.
-2. **What a file says.** `patterns::read` (`patterns.rs:329`) turns a file into sets. A set is one
+2. **What a file says.** `patterns::read` (`patterns.rs:332`) turns a file into sets. A set is one
    `<pattern>`, or one `<postpatterns>` block of a `<patternpairs>` with the pair's prepatterns: the bytes
    that end right before the match, the bytes that start at it, the `<align>` rules and the actions in the
    file's order.
@@ -80,7 +80,7 @@ A later After Data call searches nothing: its set is defined data, where no acti
 |---|---|---|
 | the constraint trees: `<language id>` with `*` fields, `<compiler id>`, equal constraints of two files as one node, the deepest file | `Patterns.findPatternFiles`, `DecisionNode` (:64-82), `LanguageConstraint` (:38-56) | `pattern_files_of_a_program` |
 | every pattern file of the repository reads (53 files of 18 modules, 246 sets) | `Pattern.readPatterns` | `every_pattern_file_of_the_repository_reads` |
-| ditted sequences: hex and bit words, `.`, `#` comments, the `*` mark; a bit word that runs into the next word, as `ARM_BE_patterns.xml` has one | `DittedBitSequence` (:365-460) | `ditted_sequences_read_as_java_reads_them` |
+| ditted sequences: hex and bit words, `.`, `#` comments, the `*` mark; behind a bit word that starts with `0` a new word starts without a blank, as in the `01.01...0x..` of `ARM_BE_patterns.xml` (a bit byte, then a hex byte: `(48,d8)`, `(00,00)`) | `DittedBitSequence` (:365-460) | `ditted_sequences_read_as_java_reads_them` |
 | `<patternpairs>`: `totalbits`, `postbits` (0 where missing, as `Hexagon_patterns.xml`), several `<postpatterns>` | `PatternPairSet` (:73-150) | `gcc64_patterns_read_as_java_reads_them`, `every_feature_of_a_pattern_reads` |
 | `<pattern>` with a mark | `Pattern.restoreXml` | `every_feature_of_a_pattern_reads` |
 | `<align>`, asked about the start of the pattern | `AlignRule`, `MemoryBytePatternSearcher.processMatch` | `every_feature_of_a_pattern_reads`, `what_must_stand_before_a_match` |
@@ -98,6 +98,9 @@ A later After Data call searches nothing: its set is defined data, where no acti
 The tests were written with the features. They were not each seen to fail first: the old functions they
 would have run against are gone with this change. The reader test did fail on two files first
 (`ARM_BE_patterns.xml`, `Hexagon_patterns.xml`), which is how those two readings of Java were found.
+Superseded: the first of them, `01.01...0x..` as `(48,d8)` then `(4f,cf)`. A word that starts with `0` leaves
+Java's mode at -1 (DittedBitSequence.java:389-409), so its `0x` starts a hex word. No sample has the file: the
+unit test is the proof.
 
 **Protected locations.** Java protects a match at undefined bytes or in an instruction, never in defined
 data. The bytes of a pointer of an address table are defined data (owner state 4), so `state < 3` is
