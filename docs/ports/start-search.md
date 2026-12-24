@@ -26,7 +26,7 @@ From the pattern file to a function:
    `<pattern>`, or one `<postpatterns>` block of a `<patternpairs>` with the pair's prepatterns: the bytes
    that end right before the match, the bytes that start at it, the `<align>` rules and the actions in the
    file's order.
-3. **When it runs.** The queue of `Analysis::run` has the five analyzers (`driver.rs:520`); each calls
+3. **When it runs.** The queue of `Analysis::run` has the five analyzers (`driver.rs:521`); each calls
    `Analysis::start_task` (`start_search.rs:437`) with its pass and the addresses the queue hands it.
 4. **What a match does.** `start_hits` (`start_search.rs:337`) goes over the addresses and `start_at`
    (`start_search.rs:245`) applies the actions of every set that matches there: `<setcontext>` gathers a
@@ -69,7 +69,7 @@ disassembles `.plt`; a PE loader disassembles nothing; both define their headers
 - After Data 18,159 runs: its first set is 53,947,130 addresses, the whole program.
 
 So the first After Code call has the whole program where `Analysis::insns` is not empty before the queue
-starts (`driver.rs:412`), and After Data's first call always. Superseded: "the first call of each has the
+starts (`driver.rs:413`), and After Data's first call always. Superseded: "the first call of each has the
 whole program" ([aarch64.md](aarch64.md)); that holds on AArch64, whose `.plt` is code at load.
 
 A later After Data call searches nothing: its set is defined data, where no action does anything.
