@@ -1138,14 +1138,14 @@ change is still a small diff. `Store::apply` replays the file from top to bottom
 ```text
 ghidra-rs-store 2 binary 0x<16 hex> seeds 0x<16 hex>
 clear <first>-<last>               instructions overlapping the range are removed
-noreturn <addr> on|off             the no-return flag of a function (or import slot)
+noreturn <addr> on|off             the no-return flag of a function and its thunks (or import slot)
 switch <jump> <target>...          the targets of a computed jump
 code <addr>                        disassemble from here (flow is followed)
 override <addr> call_return|none   the flow override of an instruction
 reflow <entry>                     fixupFunctionBody: the body is the flow from the entry again
 function <entry> create|remove     a function analysis lacks, or one it has
 body <entry> <first>-<last>...     a fixed body in place of the flow from the entry
-thunk <entry> off|<target>         the function is (not) a thunk
+thunk <entry> off|<target>         the function is (not) a thunk; of a function or import slot, no loop
 name <entry> <name>                the function's name (console `rename`)
 var <entry> <from> <to>            the variable the decompiler names <from> is named <to>
 proto <entry> <declaration>        the function's locked prototype (console `retype` of a parameter)
@@ -1288,7 +1288,7 @@ overrides, references made by hand.
 | `add-relocated-entries <securom_functions.csv>` | AddRelocatedEntries.java | a function at each entry (first column) that lies in none |
 | `define-table-functions <start> <end>...` | DefineTableFunctions.java | a function at every `.text` pointer of the data ranges that lies in none |
 | `recover-functions <audit.csv>` | RecoverFunctions.java | functions from pointer runs in `.rdata`/`.data` and direct calls; same audit CSV |
-| `clear-false-noreturn <report.csv>` | ClearFalseNoReturn.java | clears no-return where a RET is reached without a call, decodes behind the calls, to a fixpoint |
+| `clear-false-noreturn <report.csv>` | ClearFalseNoReturn.java | clears no-return where a RET is reached without a call, decodes behind the calls and those of its thunks, to a fixpoint |
 | `fold-slot-fragments <functions-original.csv> <slot-rewrites.csv> <report.csv>` | FoldSlotFragments.java | folds wrapper-exit fragments into their owners |
 | `create-function <addr>`, `remove-function <addr>`, `reflow <addr>` | | single edits |
 | `export-bindings <out.csv> --recover` | ExportBindings.java `--recover` | the bindings CSV, and a function at each table target that lies in none |

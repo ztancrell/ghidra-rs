@@ -55,9 +55,20 @@ Java's analyzer is an INSTRUCTION_ANALYZER at `REFERENCE_ANALYSIS.before()` x4 =
   (`walk_again`), also through a pointer (`CALL [global]`). The next pass walks every function whose body
   holds one: bodies a store set may share code. References already made stay, as in Java.
 - **Thunks and marks of a store.** A `thunk` record sets `thunk_of` (`Analysis::set_thunk`), so the purges, the
-  flags and the walks go by it. A no-return mark on a thunk is the flag of the function at its end, and of
-  every thunk of that (`flag_group`; FunctionDB.java:1160-1173). `Project::set_noreturn` writes a `noreturn`
-  record for each function whose flag changes, so a store gives the same flags whatever the order of the edits.
+  flags and the walks go by it. A function and its thunks have one no-return flag, that of the function at
+  the end (FunctionDB.java:1160-1173). An edit and the replay of its record set it with the same function,
+  `Analysis::set_noreturn`, for the whole group (`flag_group`), and what refers to any of them gets a new
+  body in both. `Project::set_noreturn` writes a `noreturn` record for each function whose mark changed; in a
+  store made by hand one record is enough, and the last one for any function of a group holds. The marks of
+  the thunks stay in the analysis, because `call_return` derives the override of a call from the mark of the
+  address it calls: a call of a thunk marked before it was one keeps its override. Limits: a function that is
+  a thunk no more keeps the last flag, where Java's has its own back; a `code` record of a hand-made store
+  sees only the marks of the functions it names.
+  A thunk of no function and a loop of thunks are errors (FunctionManagerDB.java:301-346). Removing a function
+  makes its thunks plain functions (`thunk ... off`; Java removes them too), and a function removed and made
+  again gets a record of the thunk its code makes it. `edit clear-false-noreturn` takes a function with its
+  thunks: the calls of the thunks are cleared, decoded and their callers fixed up as well, where Java's
+  script leaves the CALL_RETURN override on them.
 
 `Task::SlotJumps` keeps only the thunk step, now at 600 (Java's Reference analyzer); the
 decode of the slots' targets is the walk's. On the other processors it stays whole, at 596.
