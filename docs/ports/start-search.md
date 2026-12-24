@@ -195,8 +195,11 @@ On the final tree (desktop, 2026-12-24; the outputs are in `rust/target/start-se
 - One thread and many write the same purges and references on mercs2, `ls` x86-64 and `ls` AArch64.
 - **Time** of the analysis of mercs2, the base build then this one, three times each: 129.4, 128.7 and
   128.7 s; 137.9, 139.5 and 137.2 s (+7%).
-- The 57 m8 bars and the fair C row (`rust/target/start-search/final2.sh`) were running when this note
-  was written; their outputs go to `final/bars.out` and `final/c-m500.out`.
+- **The 57 m8 bars** (`CORPORA=m8 tools/bars.sh`, with the reference build of the main checkout): the 57
+  result lines are those of `rust/target/constprop-ref/bars.out`.
+- **The fair C row was not run.** `tools/ghidra-diff.sh` refuses a `GHIDRA_REF` whose path has a component
+  that starts with `.`, as this worktree's has, and nothing may be written outside the worktree. The facts
+  it needs are `rust/target/facts/mercs2.facts` of this worktree.
 
 ## How to check
 
