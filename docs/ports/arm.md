@@ -86,7 +86,7 @@ OUT=$T tools/arm-ref.sh target/corpus-armhf/x/usr/bin/ls     # reuses ls.java an
 
 | what | Java source | where |
 |---|---|---|
-| Function Start Search with `ARM_LE_patterns.xml`: `<align>`, `<setcontext>` (TMode stored at a match before it is disassembled), `after="defined"`, `"data"`, `"ptr"`, `"function"`, `validcode` with `validcodemax`, the validity check in a context of its own | `FunctionStartAnalyzer` (:205-345, :395-440, :795-833), `PseudoDisassemblerContext` | `Analysis::start_hits_arm` (`analysis/arm.rs`), the parser `start_patterns` (`analysis/start_search.rs`), `Sleigh::trial_context` (`sleigh.rs`) |
+| Function Start Search with `ARM_LE_patterns.xml`: `<align>`, `<setcontext>` (TMode stored at a match before it is disassembled), `after="defined"`, `"data"`, `"ptr"`, `"function"`, `validcode` with `validcodemax`, the validity check in a context of its own | `FunctionStartAnalyzer` (:205-345, :395-440, :795-833), `PseudoDisassemblerContext` | `Analysis::start_at` (`analysis/start_search.rs`: every processor's since 2026-12-24, [start-search.md](start-search.md); Superseded: `Analysis::start_hits_arm` in `analysis/arm.rs`), the reader `patterns::read` (`analysis/patterns.rs`; Superseded: `start_patterns`), `Sleigh::trial_context` (`sleigh.rs`) |
 | the PLT stubs as thunks of their external function: the thunk pattern, the slot from the stub's three words | `FunctionStartAction` (`thunk="true"`), `CreateThunkFunctionCmd` | `plt_slot` (`lang/arm.rs`), `Analysis::pattern_thunk` |
 | the loader's `.got*` pointers | `ElfDefaultGotPltMarkup.processGOTSections` | `ArmElf::process_got_plt` (`lang/arm.rs`) |
 | the code behind a pointer in data, Thumb where it has the low bit | `DataOperandReferenceAnalyzer`, `OperandReferenceAnalyzer` (:539), `PseudoDisassembler.setTargetContextForDisassembly` | `analysis::arm::constants`; the runs of pointers stay in the queue's Create Address Tables task (`analysis/driver.rs`, `analysis/address_tables.rs`) |
@@ -199,7 +199,8 @@ its C, where ghidra-rs printed `(char *)0x8`.
 
 - **Analysis:** the ARM analyzer's constant flow (the mode of a `bx`/`blx` through a register,
   `ldr pc`, the LR-set calls, the flow overrides, its references to code as constants and
-  parameters); the decompiler's jump-table recovery in `analyze` and `ARM_switch_patterns.xml`;
+  parameters); the decompiler's jump-table recovery in `analyze` (Function Start Pre Search reads
+  `ARM_switch_patterns.xml` since 2026-12-24; Superseded: "and `ARM_switch_patterns.xml`");
   the code an instruction's constant names (Reference analyzer, 54 ranges in Java); the GCC
   exception tables (nothing in the sample); Function ID; DWARF; the purge of external functions.
 - **Decompiler:** the facts of an ARM file (`--facts`), the project store, the call fixups

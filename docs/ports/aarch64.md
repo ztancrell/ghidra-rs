@@ -39,6 +39,9 @@ Analysis (`analyze`), each traced in Java first with `rust/tools/ghidra/TraceCod
   allow, After Data's the starts right after those. A later call of After Code has the
   instructions added; a later call of After Data searches nothing (`lean:`, no analyzer here
   defines data in an AArch64 executable block).
+  Superseded (2026-12-24, `w2-start-search`): the search is every processor's (`Analysis::start_task`,
+  [start-search.md](start-search.md)). After Code's first call has the whole program only where the
+  image has instructions at load, as AArch64's `.plt`; on a PE it has the instructions made so far.
 - **Shared Return Calls after the no-return analyzer** (`SharedReturnAnalysisCmd.createFunction`,
   `checkIfCouldHaveFallThruTo`): the task reads a call of a function the no-return analyzer
   has flagged as not falling through, as Java's listing has it (the registry column
@@ -212,4 +215,5 @@ AARCH64:LE:64:v8A").
   sample of 100 has no thunk and no function with a locked prototype. `analyze` on the other
   languages is covered by `cargo test` only: the changes are behind AArch64's registry columns,
   but for the first whole-program call of After Code and After Data, which runs for
-  `StartSearch::Patterns` (AArch64 alone).
+  `StartSearch::Patterns` (AArch64 alone). Superseded (2026-12-24): every language with
+  pattern files ([start-search.md](start-search.md)).

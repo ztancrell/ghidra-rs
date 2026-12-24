@@ -195,7 +195,10 @@ hand-written list of nine names is gone. `Analysis::protected` holds every accep
 of the start searches, as `codeLocations` does (possible starts and matches at existing code too, on
 every processor; no defined data), and `repair_flow_damage` protects them. A `<codeboundary/>` protects
 its address whatever else the pattern asks for (`CodeBoundaryAction.apply`). Superseded (2026-12-24): from
-`50e856af4e` on ARM protected nothing, and PowerPC and MIPS left the boundaries out.
+`50e856af4e` on ARM protected nothing, and PowerPC and MIPS left the boundaries out. Since
+`w2-start-search` one engine tests `state < 3` on every processor: the bytes of an address-table pointer
+(state 4) are defined data, as in Java, and no longer protected on x86 and AArch64
+([start-search.md](start-search.md)).
 Limits (`lean:` in the code): Create Thunks takes the targets of every call, not only of the
 instructions added; of jumps through a slot only an import's is a thunk there. With a function
 list (`--functions-from`) the functions are the entries, so the order does not change there.
@@ -233,7 +236,8 @@ moves some marks to a later pass, as in Java; nothing refers to 0x740900 in Java
 Function Start Search finds it there. Protecting every accepted
 match (`50e856af4e`) brings none of the ten back. Six were traced (0x482b00, 0x544850, 0x73df60, 0x7402c0,
 0x740900, 0x256af90), and none is a match of the patterns searched here; whether one of the patterns of
-x86win_patterns.xml that are not ported (`start_hits_x86`) matches is not checked. The
+x86win_patterns.xml that are not ported (`start_hits_x86`) matches is not checked (Superseded 2026-12-24:
+every pattern of the file is searched, [start-search.md](start-search.md)). The
 search's task makes five of them functions from the code it brings, and its own repair clears 0x544850,
 0x73df60, 0x7402c0 and 0x740900 at once; 0x482b00 and 0x256af90 are no functions any more after the
 Reference analyzer's task. How Java keeps them is not found.

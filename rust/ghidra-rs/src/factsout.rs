@@ -1280,9 +1280,9 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u64, Applied>, prot
             }
         }
         // the label of a labelled start pattern is the primary symbol, ahead of Function ID's
-        // name (`analysis::start_label`); a symbol that has the label in its name keeps it
+        // name (`Analysis::start_labels`); a symbol that has the label in its name keeps it
         // (`setFunctionLabel`, FunctionStartAnalyzer.java:356-361)
-        if let Some((label, _)) = crate::analysis::start_label(img, f) {
+        if let Some(label) = an.start_labels.get(&f).map(String::as_str) {
             if func.name != label && !exports.get(&f).is_some_and(|e| e.contains(label)) {
                 func.name = label.to_string();
             }
@@ -1890,7 +1890,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         // a labelled start pattern with `noreturn` (`__break`) marks the function as well
         let noreturn = an.is_noreturn(f)
             || func.import.is_some_and(|s| an.noreturn.contains(&s))
-            || crate::analysis::start_label(img, f).is_some_and(|l| l.1);
+            || an.start_noreturn.contains(&f);
         let size = ex.func_size(f);
         // an import without a prototype of the archives has the purge the loader gave it
         let loader = match func.import {

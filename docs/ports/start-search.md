@@ -1,0 +1,220 @@
+# Function Start Search on every processor
+
+Wave 2, item 1 of [the breadth plan](../plans/breadth.md) (section 4.2). Branch `w2-start-search`, on
+`d51227a62b`. Desktop, 2026-12-24.
+
+Java: `FunctionStartAnalyzer.java` (1,037 lines) with `FunctionStartPreFuncAnalyzer`,
+`FunctionStartPostAnalyzer`, `FunctionStartDataPostAnalyzer` and `FunctionStartFuncAnalyzer`; `Pattern`,
+`PatternPairSet`, `DittedBitSequence`, `AlignRule`, `MemoryBytePatternSearcher`, `ProgramMemorySearcher`,
+`BulkPatternSearcher`; `Patterns`, `DecisionTree`, `DecisionNode` and the three program constraints;
+`AutoAnalysisManager.reAnalyzeAll`.
+
+Before, each processor had its own search: four hand-written pattern pairs on the 32-bit PE, a sweep on
+x86-64, the `<patternpairs>` only on MIPS and PowerPC, one function each for AArch64 and ARM, none on
+RISC-V. Now one engine reads the pattern files Java reads and runs Java's five analyzers on every
+processor.
+
+## How it works
+
+From the pattern file to a function:
+
+1. **Which files.** `patterns::pattern_files` (`rust/ghidra-rs/src/analysis/patterns.rs:648`) walks the
+   decision tree of the modules' `patternconstraints.xml` with the language id and the id of the compiler
+   spec (`Language::compiler`: `windows`, `gcc`, `default`). The file of the deepest node that fits wins
+   (`DecisionNode.populateDecisions`). With `pre` it walks `prepatternconstraints.xml`.
+2. **What a file says.** `patterns::read` (`patterns.rs:329`) turns a file into sets. A set is one
+   `<pattern>`, or one `<postpatterns>` block of a `<patternpairs>` with the pair's prepatterns: the bytes
+   that end right before the match, the bytes that start at it, the `<align>` rules and the actions in the
+   file's order.
+3. **When it runs.** The queue of `Analysis::run` has the five analyzers (`driver.rs:520`); each calls
+   `Analysis::start_task` (`start_search.rs:437`) with its pass and the addresses the queue hands it.
+4. **What a match does.** `start_hits` (`start_search.rs:337`) goes over the addresses and `start_at`
+   (`start_search.rs:245`) applies the actions of every set that matches there: `<setcontext>` gathers a
+   context, `<codeboundary/>` disassembles and protects, a function action asks its prerequisites
+   (`start_prerequisites`: the block's name, a function there, what stands before, valid code behind) and
+   then takes the address or not, by what is there (undefined bytes, an instruction, defined data).
+5. **What comes of it.** `start_apply` (`start_search.rs:402`) disassembles the starts in address order and
+   hands them to `CreateFunctionCmd`, disassembles the possible starts and leaves them to the delayed
+   creator, and keeps the protected locations, the labels, the `noreturn` marks and the breadcrumbs.
+
+## The five analyzers
+
+| analyzer | kind, priority | patterns | what it searches |
+|---|---|---|---|
+| Function Start Pre Search | byte, 199 | `prepatternconstraints.xml` | the executable blocks, once |
+| Function Start Search | byte, 402 | `patternconstraints.xml` | the executable blocks, once |
+| Function Start Search After Code | instruction, 898 | the same | the instructions added; the whole program first where the image has instructions at load |
+| Function Start Search After Data | data, 898 | the same | the whole program on its first call |
+| Function Start Search (the function variant) | function, 498 | the same | the functions added that have a breadcrumb |
+
+After Code runs where a pattern must follow code or data, After Data where one must follow data, the
+function variant where one has `validcode="function"` (their `canAnalyze`). The function variant has the
+name of the byte analyzer in Java.
+
+A search reports a match whose **mark** lies in the set it was given. The bytes of a prepattern come from
+before the set and the rest of the pattern from behind it, inside the block
+(`ProgramMemorySearcher.searchRange`, `BulkPatternSearcher.addMatchesFilteredByEffectiveStart`).
+Superseded: "a match starts inside the set" with a reach of 32 bytes (`SEARCH_REACH`, `analysis/arm.rs`).
+
+**The first call of After Code and After Data.** `AutoAnalysisManager.reAnalyzeAll`
+(AutoAnalysisManager.java:325-348) tells the instruction analyzers of the whole program only where the
+program has instructions by then, and the data analyzers where it has defined data. An ELF loader
+disassembles `.plt`; a PE loader disassembles nothing; both define their headers. Java's trace of mercs2
+(`rust/target/missing-funcs/jt/trace.log`, made by the agent of `w2-missing-funcs`) has:
+
+- Function Start Pre Search 4 runs and Function Start Search 171: once the whole program, three small
+  sets, and for the second name 167 runs of the function variant;
+- After Code 20,005 runs, none of the whole program: its first set is 7,170,294 addresses, the
+  instructions made by then;
+- After Data 18,159 runs: its first set is 53,947,130 addresses, the whole program.
+
+So the first After Code call has the whole program where `Analysis::insns` is not empty before the queue
+starts (`driver.rs:412`), and After Data's first call always. Superseded: "the first call of each has the
+whole program" ([aarch64.md](aarch64.md)); that holds on AArch64, whose `.plt` is code at load.
+
+A later After Data call searches nothing: its set is defined data, where no action does anything.
+
+## What is ported
+
+| feature | Java | test |
+|---|---|---|
+| the constraint trees: `<language id>` with `*` fields, `<compiler id>`, equal constraints of two files as one node, the deepest file | `Patterns.findPatternFiles`, `DecisionNode` (:64-82), `LanguageConstraint` (:38-56) | `pattern_files_of_a_program` |
+| every pattern file of the repository reads (53 files of 18 modules, 246 sets) | `Pattern.readPatterns` | `every_pattern_file_of_the_repository_reads` |
+| ditted sequences: hex and bit words, `.`, `#` comments, the `*` mark; a bit word that runs into the next word, as `ARM_BE_patterns.xml` has one | `DittedBitSequence` (:365-460) | `ditted_sequences_read_as_java_reads_them` |
+| `<patternpairs>`: `totalbits`, `postbits` (0 where missing, as `Hexagon_patterns.xml`), several `<postpatterns>` | `PatternPairSet` (:73-150) | `gcc64_patterns_read_as_java_reads_them`, `every_feature_of_a_pattern_reads` |
+| `<pattern>` with a mark | `Pattern.restoreXml` | `every_feature_of_a_pattern_reads` |
+| `<align>`, asked about the start of the pattern | `AlignRule`, `MemoryBytePatternSearcher.processMatch` | `every_feature_of_a_pattern_reads`, `what_must_stand_before_a_match` |
+| `<setcontext>` | `ContextAction`, `setCurrentContext`, `postMatchApply` | `a_match_is_disassembled_with_its_context` |
+| `<codeboundary/>` | `CodeBoundaryAction` | `every_accepted_match_is_a_protected_location` |
+| `<funcstart>`, `<possiblefuncstart>`: undefined bytes, an instruction in no function, in a function, defined data | `applyActionToSet` (:289-348) | `start_match_at_an_instruction_outside_every_function` |
+| `after="function"`, `"instruction"`, `"data"`, `"ptr"`, `"defined"` | `checkAfterName` (:379-445) | `what_must_stand_before_a_match` |
+| `validcode="N"`, `validcodemax` | `checkPreRequisites` (:256-284) | `valid_code_behind_a_match` |
+| `validcode="function"`, the breadcrumbs, the function variant | `checkPreRequisites` (:241-248), `FunctionStartFuncAnalyzer.added` | `a_function_pattern_waits_for_its_function` |
+| `label`, `noreturn` | `setFunctionLabel`, `applyActionToSet` (:327-347) | `a_function_pattern_waits_for_its_function` |
+| `section` | `checkPreRequisites` (:225-234) | `what_must_stand_before_a_match`, `every_feature_of_a_pattern_reads` |
+| the protected locations | `codeLocations` (:167-182, :292-325) | `every_accepted_match_is_a_protected_location` |
+| the search of a set by its marks | `ProgramMemorySearcher`, `BulkPatternSearcher` | `start_match_at_an_instruction_outside_every_function` |
+
+The tests were written with the features. They were not each seen to fail first: the old functions they
+would have run against are gone with this change. The reader test did fail on two files first
+(`ARM_BE_patterns.xml`, `Hexagon_patterns.xml`), which is how those two readings of Java were found.
+
+**Protected locations.** Java protects a match at undefined bytes or in an instruction, never in defined
+data. The bytes of a pointer of an address table are defined data (owner state 4), so `state < 3` is
+Java's test. The x86 and AArch64 searches tested `state != 3` and protected those bytes too; the one
+engine tests `state < 3` everywhere.
+
+## What a processor supplies
+
+- `Language::compiler`: the id of its compiler spec. `x86:LE:32:default` is `windows` and
+  `x86:LE:64:default` is `gcc` here, the two this build loads.
+- `Language::insn_align`: a function action applies at instruction alignment only.
+- `Language::context_by_address`: whether a `<setcontext>` can be stored (ARM).
+- `Language::plt_slot`: the slot of a PLT stub, for `thunk="true"` (AArch64, ARM).
+
+`Language::start_search` and `Language::pairs_in_code` are gone.
+
+## Left out
+
+| what | why | effect on the samples |
+|---|---|---|
+| `thunk="true"` at the match | thunks are item 3 of wave 2. `pattern_thunk` still applies it when the function is made, where the language has `plt_slot` | none on AArch64 and ARM (439 / 439, 278 / 283 as before); on PowerPC and MIPS a stub a pattern finds is a plain function, as before |
+| `noreturn` reaching the callers | the mark is the function's flag in the output; the flow of its callers does not see it, as before | not measured |
+| a pattern with `<setcontext>` on a language without context by address | MIPS: `ISA_MODE` (mips16), which the disassembly does not follow either. The pattern is skipped | not measured: the three MIPS samples were not checked for mips16 code |
+| `validcode="true"` or `"subroutine"`, `contiguous="false"` | no pattern file of the repository has one. They read; the first asks `valid_subroutine` without `validcodemax`, the second is checked as `"true"` | none |
+| `<compiler name>`, `<executable_format>`, `<property>` constraints | no constraint file of the repository has one; reading one fails | none |
+| regular expressions past `(?i)`, groups, `\|`, `?`, `*`, `+`, `.` | the two `section` values of the files need no more; reading another form fails | none |
+| a match inside an instruction of no function | Java asks `CreateFunctionCmd`, which makes nothing there | none |
+| the later calls of the two byte analyzers | Java's trace of mercs2 has three small sets after the first call; where they come from was not traced | not measured |
+| the pattern files of the families `ghidra-rs` cannot load | they read (the test above); 21 files are built in | none |
+
+The compiler spec of a 32-bit x86 ELF and of a 64-bit PE: `ghidra-rs` has no language record for them, so
+`x86gcc_patterns.xml` and `x86-64win_patterns.xml` are read by the test only.
+
+## Results
+
+Functions against Java 12.3 (`tools/start-search-check.sh`): in both / only Java / only `ghidra-rs`.
+
+| sample | Java | before | after |
+|---|---|---|---|
+| mercs2 (x86-32 PE) | 30,411 | 30,246 / 165 / 319 | **30,341 / 70 / 333** |
+| `ls` AArch64 | 439 | 439 / 0 / 0 | 439 / 0 / 0 |
+| `ls` ARM | 283 | 278 / 5 / 8 | 278 / 5 / 8 |
+| `ls` PowerPC | 433 | 414 / 19 / 10 | **420 / 13 / 17** |
+| `ls` PowerPC 64 BE | 436 | 433 / 3 / 0 | 433 / 3 / 0 |
+| `ls` PowerPC 64 LE | 285 | 274 / 11 / 1 | 274 / 11 / 1 |
+| `ls` RISC-V 64 | 306 | 277 / 29 / 0 | **292 / 14 / 1** |
+| Go `hello` RISC-V 64 | 1,720 | 1,717 / 3 / 0 | 1,717 / 3 / 0 |
+| `t32.so`, `t64.so` RISC-V | 8, 8 | 8 / 0 / 0 each | the same |
+| `ls` MIPS | 338 | 326 / 12 / 0 | **330 / 8 / 2** |
+| `ls` mipsel | 325 | 312 / 13 / 0 | **316 / 9 / 4** |
+| `ls` mips64el | 344 | 260 / 84 / 0 | **341 / 3 / 0** |
+| `t1`, `t1-cet`, `t1-pie`, `t2`, `t2-cet`, `t2-pie` (x86-64) | 22, 19, 20, 24, 21, 22 | all in both | the same |
+
+`ls` x86-64 has no kept Java result in `rust/target`: its functions were compared with the base build
+only (below).
+
+**The functions only `ghidra-rs` has now.** Each was traced to the pass and the pattern that took it:
+
+- mercs2, 14 more: 11 are `PUSH EBP : MOV EBP,ESP` right behind a switch table
+  (`<funcstart after="data"/>`), found by After Data's first call at undefined bytes (0x6dab90, 0x6dbd50
+  and others); the other 3 follow from their code. Java's trace has 0x6dab90 disassembled earlier, at a
+  pointer in data (`OperandReferenceAnalyzer`, no function made), and no function made there later. Why
+  its own After Data call takes nothing there was not traced.
+- `ls` PowerPC, 7 more (0x162e8, 0x19250 and others): `stwu r1 : mflr` behind something defined
+  (`<possiblefuncstart after="defined"/>`), a prologue in the middle of a function. Java has these
+  instructions and no function; at Java's search they were code already. Here the 56 bytes at 0x162e8
+  were undefined until the pattern found them (they are in the base build's list of gaps).
+- `ls` MIPS and mipsel, 2 and 4: `addiu sp : sw gp` with six valid instructions
+  (`<funcstart validcode="6"/>`), at undefined bytes. Java has an instruction and no function at four of
+  the six.
+- `ls` RISC-V, 1 (0x106028): a `<possiblefuncstart/>` pair at undefined bytes where Java has code.
+
+In each family the cause is code Java has before its search and `ghidra-rs` has not: GCC Exception
+Handlers and the address analyzers are not ported on MIPS and RISC-V, and the flow leaves gaps on
+PowerPC. The search itself does there what Java's would at undefined bytes.
+
+## Final checks
+
+On the final tree (desktop, 2026-12-24; the outputs are in `rust/target/start-search/final.out` and
+`final/`):
+
+- `cargo fmt --check` and `cargo clippy --release --all-targets -- -D warnings` are clean.
+  `cargo test --release`: 373 passed, 0 failed, 1 ignored in 22 result lines.
+- **mercs2**: 30,341 of Java's 30,411 functions, 70 only Java's, 333 only here (before: 30,246, 165, 319).
+  References of Java's 225,248 (`tools/refs-diff.sh`): 214,108 in both, 13,382 only here (before: 213,973
+  and 16,726). Its facts against Java's (`tools/facts-diff.sh`): `func` 29,173 equal, 1,362 different,
+  96 missing, 139 extra of 30,631.
+- The instructions of mercs2 were not compared with Java's: how the earlier notes counted them (12,536
+  only Java's) was not found.
+- **`ls` x86-64** (Java's list: `rust/target/constprop-ref/java/ls.funcs`): 174 of 176 functions, 19 only
+  here (before: 173 and 18).
+- **The facts of the 14 x86-64 samples**: 12 are byte for byte the base build's. `cpp3-clang` differs in 4
+  lines and `cpp3-gcc` in 22. Against Java's facts: `cpp3-clang` base 191 of 377 equal `func` records, 4659 equal records in all; this build 192 of 377 equal `func` records, 4663 equal records in all;
+  `cpp3-gcc` base 119 of 317 equal `func` records, 4768 equal records in all; this build 123 of 317 equal `func` records, 4786 equal records in all.
+- One thread and many write the same purges and references on mercs2, `ls` x86-64 and `ls` AArch64.
+- **Time** of the analysis of mercs2, the base build then this one, three times each: 129.4, 128.7 and
+  128.7 s; 137.9, 139.5 and 137.2 s (+7%).
+- The 57 m8 bars and the fair C row (`rust/target/start-search/final2.sh`) were running when this note
+  was written; their outputs go to `final/bars.out` and `final/c-m500.out`.
+
+## How to check
+
+```
+cargo build --release
+REF=/home/zpt/projects/ghidra-rs/rust/target MERCS2=<the PE> \
+    rust/tools/start-search-check.sh rust/target/release/ghidra-rs rust/target/start-search/new
+```
+
+`REF` is where the samples and Java's results are (`corpus-*`, `*-ref`, `elf64`, `ghidra-ref-plain`); a
+sample name after the two arguments runs that one only. The `.sla` files are build products: a fresh
+worktree needs them built (`rust/build-sla.sh`) or linked from a checkout that has them.
+
+## Open
+
+- The 70 functions of mercs2 only Java has: 14 are `<funcstart>` matches of After Code (13 at code in no
+  function here), 11 possible starts of After Code, and 45 have other causes (the classes of the agent of
+  `w2-missing-funcs`).
+- The three small sets Java's byte analyzers get after their first call.
+- `thunk="true"` in the search and in the function variant, with `CreateThunkFunctionCmd` (item 3).
+- A reference store for `pureDataReferencesOnly` (`pure_data_refs` is the fold's constants).

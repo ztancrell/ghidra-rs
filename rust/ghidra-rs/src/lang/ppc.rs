@@ -4,7 +4,7 @@
 //! PowerPC:LE:64:A2ALT and PowerPC:BE:64:A2ALT, of an ELF64 of machine 21, are at the end of
 //! the file: docs/ports/ppc64.md.
 
-use super::{CallRules, Language, Pspec, StartSearch};
+use super::{CallRules, Language, Pspec};
 use crate::analysis::elf::{ElfMachine, ElfSym, Reloc, RelocCx, Table, Tables};
 use crate::analysis::Image;
 use object::elf;
@@ -29,10 +29,8 @@ pub static PPC32BE: Language = Language {
     fid: true,
     sp: "r1",
     call_rules: CallRules::Cspec(crate::analysis::PPC32_CSPEC),
-    not_ported: Some("not ported for PowerPC: Function Start Search's `<pattern>`s (PPC_BE_patterns.xml: `after=\"defined\"`, the `blrl` label, the PLT thunks; its two `<patternpairs>` are searched), Decompiler Switch Analysis as a task of its own (the cases of a `bctr` are the decompiler's, asked for when the flow reaches it), the PowerPC address analyzer's references and computed calls (`lis`/`addi` pairs, `bctrl`) with the code Java disassembles at a pointer they lead to, the thunks of the PLT call stubs (a stub is a function only where a call names it), the pointers and references the Reference analyzer and Create Address Tables make in data (runs of 2+ code pointers stand in for the tables' disassembly), PowerPC_ElfExtension's `get_pc_thunk_lr` function at the `blrl` of `.got`, GCC Exception Handlers' call sites and landing pads (their disassembly and protected locations; the disassembly at the FDEs and the references to code are made), Function ID, DWARF"),
-    start_search: StartSearch::Pairs(crate::analysis::PPC_BE_PATTERNS),
+    not_ported: Some("not ported for PowerPC: the `thunk` mark of Function Start Search's patterns (a PLT call stub they find is a function, no thunk), Decompiler Switch Analysis as a task of its own (the cases of a `bctr` are the decompiler's, asked for when the flow reaches it), the PowerPC address analyzer's references and computed calls (`lis`/`addi` pairs, `bctrl`) with the code Java disassembles at a pointer they lead to, the thunks of the PLT call stubs (a stub is a function only where a call names it), the pointers and references the Reference analyzer and Create Address Tables make in data (runs of 2+ code pointers stand in for the tables' disassembly), PowerPC_ElfExtension's `get_pc_thunk_lr` function at the `blrl` of `.got`, GCC Exception Handlers' call sites and landing pads (their disassembly and protected locations; the disassembly at the FDEs and the references to code are made), Function ID, DWARF"),
     eh_frame_refs: true,
-    pairs_in_code: true,
     switch_table: Some(crate::analysis::hooks::decompiler_switch),
     ..Language::BASE
 };
@@ -108,11 +106,9 @@ impl ElfMachine for Ppc32Elf {
 }
 
 /// The compiler specs of PowerPC:LE:64:A2ALT and PowerPC:BE:64:A2ALT (`default` in
-/// ppc.ldefs), and the pattern file of a little-endian PowerPC (patternconstraints.xml), read as
-/// data at build time
+/// ppc.ldefs), read as data at build time
 const PPC64_LE_CSPEC: &str = include_str!("../../../../Ghidra/Processors/PowerPC/data/languages/ppc_64_le.cspec");
 const PPC64_BE_CSPEC: &str = include_str!("../../../../Ghidra/Processors/PowerPC/data/languages/ppc_64_be.cspec");
-const PPC_LE_PATTERNS: &str = include_str!("../../../../Ghidra/Processors/PowerPC/data/patterns/PPC_LE_patterns.xml");
 
 /// What PowerPC:LE:64:A2ALT and PowerPC:BE:64:A2ALT share. PowerPC.opinion gives both an
 /// ELF64 of machine 21, as it does every 64-bit PowerPC language of the file's byte order; these
@@ -128,9 +124,8 @@ const PPC64: Language = Language {
     bad_step: 4,
     stage: "a 64-bit PowerPC file (docs/ports/ppc64.md: decode and load)",
     sp: "r1",
-    not_ported: Some("not ported for 64-bit PowerPC (docs/ports/ppc64.md): the register values PowerPC64_ElfExtension gives the code (r2 as TOC_BASE, r12 at a global entry) and with them the PowerPC address analyzer's references and computed calls (loads through the TOC, `bctrl`) and the thunks of the PLT call stubs, the thunk from an ELFv2 global entry to its local entry, Function Start Search's `<pattern>`s (the two `<patternpairs>` of the pattern file are searched), switch recovery (the cases of a `bctr` are not followed), the pointers and references the Reference analyzer and Create Address Tables make in data, GCC Exception Handlers' call sites and landing pads, Function ID, DWARF, the decompiler"),
+    not_ported: Some("not ported for 64-bit PowerPC (docs/ports/ppc64.md): the register values PowerPC64_ElfExtension gives the code (r2 as TOC_BASE, r12 at a global entry) and with them the PowerPC address analyzer's references and computed calls (loads through the TOC, `bctrl`) and the thunks of the PLT call stubs, the thunk from an ELFv2 global entry to its local entry, the `thunk` mark of Function Start Search's patterns, switch recovery (the cases of a `bctr` are not followed), the pointers and references the Reference analyzer and Create Address Tables make in data, GCC Exception Handlers' call sites and landing pads, Function ID, DWARF, the decompiler"),
     eh_frame_refs: true,
-    pairs_in_code: true,
     ..Language::BASE
 };
 
@@ -139,7 +134,6 @@ pub static PPC64LE: Language = Language {
     sla: "../../Ghidra/Processors/PowerPC/data/languages/ppc_64_isa_altivec_le.sla",
     cspec: "ppc_64_le.cspec",
     call_rules: CallRules::Cspec(PPC64_LE_CSPEC),
-    start_search: StartSearch::Pairs(PPC_LE_PATTERNS),
     ..PPC64
 };
 
@@ -149,7 +143,6 @@ pub static PPC64BE: Language = Language {
     cspec: "ppc_64_be.cspec",
     big_endian: true,
     call_rules: CallRules::Cspec(PPC64_BE_CSPEC),
-    start_search: StartSearch::Pairs(crate::analysis::PPC_BE_PATTERNS),
     ..PPC64
 };
 
