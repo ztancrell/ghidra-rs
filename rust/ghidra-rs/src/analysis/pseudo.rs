@@ -17,9 +17,13 @@ impl Analysis {
     /// run from the entry (getLastCheckValidInstructionCount), or `None` where the code is not
     /// valid: an instruction that does not decode, a conditional jump to its own fallthrough,
     /// a call out of the executable blocks, a jump into the middle of an instruction, defined
-    /// data in the body.
+    /// data in the body, more than four instructions in a row made of one repeated byte
+    /// (`valid_subroutine`).
     // lean: checkPseudoBody's offcut references are not tested (no reference store).
     // Upgrade: with `valid_subroutine`'s `dests`
+    // lean: only the instructions counted are looked at. Java decodes `max` instructions from the
+    // start of each block (pseudoDisassembleBlock), so behind a call or a jump a bad one past the
+    // count refuses the code too. Upgrade: decode the block ahead
     pub(super) fn valid_code_run(
         &self,
         img: &Image,
@@ -51,6 +55,9 @@ impl Analysis {
         let (mut targets, mut untried) = (Vec::new(), Vec::new());
         let mut fold = Fold::default();
         let (mut count, mut run_end) = (0, entry);
+        // the repeated byte of the last instructions of the block and how many they are, and
+        // where the block goes on: it ends at a call and where nothing falls through
+        let (mut run, mut block_next) = ((0u8, 0u32), None);
         let mut target = Some(entry);
         for _ in 0..max {
             let Some(a) = target else { break };
@@ -59,6 +66,18 @@ impl Analysis {
             }
             let i = self.decode(img, sl, p, a, &mut fold)?;
             let next = a + u64::from(i.len);
+            if block_next != Some(a) {
+                run.1 = 0;
+            }
+            match Self::repeated_byte(img, a, i.len) {
+                Some(b) if b == run.0 => run.1 += 1,
+                Some(b) => run = (b, 1),
+                None => run.1 = 0,
+            }
+            if run.1 > MAX_REPEAT_BYTES_LIMIT {
+                return None;
+            }
+            block_next = (i.falls_through() && !matches!(i.flow, Flow::Call | Flow::CallInd)).then_some(next);
             if a == run_end {
                 run_end = next;
                 count += 1;

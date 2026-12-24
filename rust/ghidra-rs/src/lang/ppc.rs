@@ -103,6 +103,17 @@ impl ElfMachine for Ppc32Elf {
         img.elf_pointers = pointers;
         Ok(())
     }
+
+    /// PowerPC_ElfExtension.markupGotBLRL and findBLRL (155-242), at the end of processGotPlt: the
+    /// `blrl` of an executable `.got*` block, its last word that is not 0, the first word of the
+    /// block left out.
+    fn code_at_load(&self, img: &Image) -> bool {
+        img.sections.iter().filter(|s| s.name.starts_with(".got") && img.block_exec(s)).any(|s| {
+            let words = (1..s.data.len()).rev().filter(|&o| (s.addr + o as u64).is_multiple_of(4));
+            let mut words = words.filter_map(|o| s.data.get(o..o + 4)).filter(|w| **w != [0; 4]);
+            words.next() == Some(&[0x4e, 0x80, 0x00, 0x21])
+        })
+    }
 }
 
 /// The compiler specs of PowerPC:LE:64:A2ALT and PowerPC:BE:64:A2ALT (`default` in

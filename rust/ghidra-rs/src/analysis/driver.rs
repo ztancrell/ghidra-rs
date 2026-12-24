@@ -408,9 +408,11 @@ impl Analysis {
         // has defined data (the headers, in every format). Function Start Search After Code and
         // After Data are then queued from the start, in this order, and that first call has all
         // of memory; without it After Code's first call has the instructions added so far.
+        // What a loader disassembles and this one does not (`ElfMachine::code_at_load`) counts.
         // Java's trace of mercs2: After Data's first set is 53,947,130 addresses, After Code's
         // 7,170,294, the instructions of the program by then (docs/ports/start-search.md)
-        let code_at_load = !an.insns.is_empty();
+        let elf = lang.elf_machine.filter(|_| img.format == Format::Elf);
+        let code_at_load = !an.insns.is_empty() || elf.is_some_and(|m| m.code_at_load(img));
         if search_code {
             let all: BTreeSet<u64> = exec().map(|s| s.addr).collect();
             if code_at_load {

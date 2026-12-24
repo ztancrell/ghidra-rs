@@ -123,6 +123,12 @@ impl Analysis {
         (owner[o] == 1).then(|| self.code_lo + o as u64)
     }
 
+    /// `Listing.getFunctionContaining`: the function whose body holds the instruction at or
+    /// around `a`.
+    fn function_containing(&self, owner: &[u8], a: u64) -> Option<u64> {
+        self.instruction_containing(owner, a).and_then(|i| self.body_owner.get(&i)).copied()
+    }
+
     /// FunctionStartAction.checkAlreadyInFunctionAbove (FunctionStartAnalyzer.java:475-530).
     /// With a function right above (holding the byte before `a`): whether `a` is in that same
     /// function. Without one: whether the instruction before falls through to `a`, or a
@@ -131,7 +137,7 @@ impl Analysis {
     pub(super) fn in_function_above(&self, owner: &[u8], a: u64, flows: &HashSet<u64>) -> bool {
         let before = a.checked_sub(1).and_then(|b| self.instruction_containing(owner, b));
         if let Some(above) = before.and_then(|b| self.body_owner.get(&b)) {
-            return self.body_owner.get(&a) == Some(above);
+            return self.function_containing(owner, a) == Some(*above);
         }
         let falls = |b: u64| {
             self.insns.get(&b).is_some_and(|i| i.falls_through() && !self.call_return(b, i) && b + i.len as u64 == a)
@@ -156,9 +162,9 @@ impl Analysis {
         let pure = || pr.pure_data.contains(&a) && !pr.flows.contains(&a);
         match after {
             After::None => true,
-            After::Function => {
-                before.and_then(|b| self.body_owner.get(&b)).is_some_and(|f| self.body_owner.get(&a) != Some(f))
-            }
+            After::Function => before
+                .and_then(|b| self.body_owner.get(&b))
+                .is_some_and(|f| self.function_containing(pr.owner, a) != Some(*f)),
             After::Instruction => before.is_some(),
             After::Data => data(),
             After::Ptr => pure(),
@@ -286,8 +292,7 @@ impl Analysis {
                             Prerequisites::NotMet => {}
                             Prerequisites::Met if !a.is_multiple_of(align) => {}
                             Prerequisites::Met => {
-                                let func =
-                                    self.instruction_containing(pr.owner, a).and_then(|i| self.body_owner.get(&i));
+                                let func = self.function_containing(pr.owner, a);
                                 let take = match state {
                                     0 => {
                                         store(&mut ctx);
@@ -304,7 +309,7 @@ impl Analysis {
                                     let result = if f.possible { &mut hits.possible } else { &mut hits.funcs };
                                     result.insert(a);
                                 }
-                                if let (Some(&func), true) = (func, f.noreturn) {
+                                if let (Some(func), true) = (func, f.noreturn) {
                                     hits.noreturn.insert(func);
                                 }
                                 if let Some(label) = &f.label {
@@ -394,11 +399,18 @@ impl Analysis {
     }
 
     /// What FunctionStartAnalyzer.added does with its search's results
-    /// (FunctionStartAnalyzer.java:835-861): the function starts are disassembled now, in
-    /// address order, and made functions (by the caller's CreateFunctionCmd); the possible
-    /// starts are disassembled after them and left in `possible_starts` for the delayed
-    /// creator; the code locations are protected. The labels, the `noreturn` marks and the
-    /// breadcrumbs of the function variant are kept.
+    /// (FunctionStartAnalyzer.java:835-861): the function starts are disassembled, in address
+    /// order, and made functions (by the caller's CreateFunctionCmd); the possible starts are
+    /// disassembled and left in `possible_starts` for the delayed creator; the code locations
+    /// are protected. The labels, the `noreturn` marks and the breadcrumbs of the function
+    /// variant are kept.
+    ///
+    /// Both disassemblies are commands of the analysis manager's queue: the possible starts' at
+    /// DISASSEMBLY (300), the function starts' at the priority of the analyzer less 2
+    /// (getDisassemblyPriority). So the possible starts come first, but for Pre Search's (197).
+    // lean: both inside the task; Java runs what lies between the two priorities on the code of the
+    // first ahead of the second. Upgrade: background commands in the queue
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn start_apply(
         &mut self,
         img: &Image,
@@ -406,6 +418,7 @@ impl Analysis {
         p: &mut Parse,
         owner: &mut [u8],
         queue: &mut Vec<u64>,
+        pass: StartPass,
         hits: StartHits,
     ) {
         self.protected.extend(&hits.protected);
@@ -413,11 +426,11 @@ impl Analysis {
         self.start_noreturn.extend(&hits.noreturn);
         self.start_labels.extend(hits.labels);
         self.funcs.extend(&hits.funcs);
-        // `descend` takes the last first
-        queue.extend(hits.funcs.iter().rev().filter(|a| hits.disassemble.contains(a)));
-        self.descend(img, sl, p, owner, queue, &mut Vec::new());
-        queue.extend(hits.disassemble.iter().rev().filter(|a| !hits.funcs.contains(a)));
-        self.descend(img, sl, p, owner, queue, &mut Vec::new());
+        for definite in [pass == StartPass::Pre, pass != StartPass::Pre] {
+            // `descend` takes the last first
+            queue.extend(hits.disassemble.iter().rev().filter(|a| hits.funcs.contains(a) == definite));
+            self.descend(img, sl, p, owner, queue, &mut Vec::new());
+        }
         self.possible_starts = hits.possible;
     }
 
@@ -470,7 +483,7 @@ impl Analysis {
             _ => self.pure_data_refs(),
         };
         let hits = self.start_hits(img, sl, p, owner, sets, marks.as_ref(), &pure);
-        self.start_apply(img, sl, p, owner, queue, hits);
+        self.start_apply(img, sl, p, owner, queue, pass, hits);
     }
 }
 
@@ -597,6 +610,98 @@ mod tests {
         assert_eq!(search(&an, &img, &sl, &owner, &sets).funcs, BTreeSet::from([0x10, 0x20]));
     }
 
+    /// PseudoDisassembler.MAX_REPEAT_BYTES_LIMIT: five instructions in a row of one repeated byte
+    /// are no valid code, four are.
+    #[test]
+    fn a_run_of_one_repeated_byte_is_no_valid_code() {
+        let (mut an, _) = bare(&[], &[]);
+        an.code_hi = 0x40;
+        let mut data = vec![0u8; 0x40];
+        data[0x10..0x17].copy_from_slice(&[0x55, 0x90, 0x90, 0x90, 0x90, 0x90, 0xc3]); // PUSH EBP; NOP x5; RET
+        data[0x20..0x27].copy_from_slice(&[0x55, 0x90, 0x90, 0x90, 0x90, 0x40, 0xc3]); // NOP x4; INC EAX
+        data[0x30..0x37].copy_from_slice(&[0x55, 0x90, 0x90, 0x90, 0x40, 0x40, 0xc3]); // NOP x3; INC EAX x2
+        let img = Image { sections: vec![section(".text", data)], ..Image::default() };
+        let sets = list("<pattern><data>0x55</data><funcstart validcode=\"6\"/></pattern>");
+        let sl = x86();
+        assert_eq!(search(&an, &img, &sl, &[0u8; 0x40], &sets).funcs, BTreeSet::from([0x20, 0x30]));
+    }
+
+    /// A match inside an instruction of the function above is in that function
+    /// (getFunctionContaining): it is not taken, and no protected location.
+    #[test]
+    fn a_match_inside_an_instruction_is_in_its_function() {
+        let (mut an, _) = bare(&[ret(0x10)], &[0x10]);
+        an.code_hi = 0x40;
+        an.insns.get_mut(&0x10).unwrap().len = 2;
+        let mut owner = [0u8; 0x40];
+        owner[0x10..0x12].copy_from_slice(&[1, 2]);
+        let mut data = vec![0u8; 0x40];
+        data[0x11] = 0x56;
+        let img = Image { sections: vec![section(".text", data)], ..Image::default() };
+        let sl = x86();
+        for after in ["function", "defined"] {
+            let sets = list(&format!("<pattern><data>0x56</data><funcstart after=\"{after}\"/></pattern>"));
+            assert_eq!(search(&an, &img, &sl, &owner, &sets), StartHits::default(), "{after}");
+        }
+    }
+
+    /// FunctionStartAnalyzer.added (:835-845): the possible starts are disassembled at DISASSEMBLY
+    /// (300), the definite ones at the task's priority less 2, which only after Pre Search (197)
+    /// is ahead of it. The first of two starts that overlap gets its bytes.
+    #[test]
+    fn possible_starts_are_disassembled_ahead_of_definite_ones() {
+        let mut data = vec![0u8; 0x40];
+        // a definite start: MOV EAX,0x90c35690; RET. A possible one in its constant: PUSH ESI; RET
+        data[0x10..0x16].copy_from_slice(&[0xb8, 0x90, 0x56, 0xc3, 0x90, 0xc3]);
+        let img = Image { sections: vec![section(".text", data)], ..Image::default() };
+        let sets = || {
+            list(
+                "<pattern><data>0xb890</data><funcstart/></pattern>\
+                 <pattern><data>0x56c3</data><possiblefuncstart/></pattern>",
+            )
+        };
+        let pats = StartPatterns { main: sets(), pre: sets(), ..StartPatterns::default() };
+        let sl = x86();
+        for (pass, code) in [
+            (StartPass::Pre, [0x10, 0x15]),
+            (StartPass::Search, [0x12, 0x13]),
+            (StartPass::AfterCode, [0x12, 0x13]),
+            (StartPass::AfterData, [0x12, 0x13]),
+        ] {
+            let (mut an, _) = bare(&[], &[]);
+            an.code_hi = 0x40;
+            let (mut p, mut owner) = (sl.new_parse(), [0u8; 0x40]);
+            an.start_task(&img, &sl, &mut p, &mut owner, &mut Vec::new(), &pats, pass, &BTreeSet::new(), true);
+            assert_eq!(an.insns.keys().copied().collect::<Vec<_>>(), code, "{pass:?}");
+        }
+    }
+
+    /// AutoAnalysisManager.reAnalyzeAll: the first call of After Code has the whole program where
+    /// the loader left an instruction, such as the `blrl` of an executable `.got` of PowerPC 32
+    /// (PowerPC_ElfExtension.markupGotBLRL, findBLRL).
+    #[test]
+    fn a_blrl_in_the_got_is_code_at_load() {
+        let blrl = 0x4e80_0021u32;
+        for (name, exec, got, code) in [
+            (".got", true, [1, 2, blrl, 0], true),
+            (".got.plt", true, [1, 2, 3, blrl], true),
+            (".got", false, [1, 2, blrl, 0], false),
+            (".data", true, [1, 2, blrl, 0], false),
+            // a word behind it, and the first word of the block
+            (".got", true, [1, 2, blrl, 1], false),
+            (".got", true, [blrl, 0, 0, 0], false),
+        ] {
+            let data = got.iter().flat_map(|w| w.to_be_bytes()).collect();
+            let img = Image {
+                sections: vec![Section { addr: 0x2000, exec: false, ..section(name, data) }],
+                lang: &crate::lang::ppc::PPC32BE,
+                segment_exec: [(0x2000, exec)].into(),
+                ..Image::default()
+            };
+            assert_eq!(img.lang.elf_machine.unwrap().code_at_load(&img), code, "{name} {exec} {got:x?}");
+        }
+    }
+
     /// x86win_patterns.xml, `CC` with `validcode="function" label="__break" noreturn="true"`:
     /// at a function it labels and marks it; where no function is it leaves a breadcrumb, and
     /// the function variant comes back to it once a function is made there.
@@ -618,7 +723,7 @@ mod tests {
         assert_eq!(hits.potential, BTreeSet::from([0x20, 0x30]));
         assert!(hits.funcs.is_empty() && hits.possible.is_empty());
         let (mut p, mut queue) = (sl.new_parse(), Vec::new());
-        an.start_apply(&img, &sl, &mut p, &mut owner, &mut queue, hits);
+        an.start_apply(&img, &sl, &mut p, &mut owner, &mut queue, StartPass::Search, hits);
         // functions are made at 0x20 and 0x30; the breadcrumb of 0x30 was dropped meanwhile
         for f in [0x20, 0x30] {
             an.bodies.insert(f, vec![f]);
@@ -647,7 +752,7 @@ mod tests {
         let sets = list("<pattern><data>0x10b5</data><setcontext name=\"TMode\" value=\"1\"/><funcstart/></pattern>");
         let hits = search(&an, &img, &sl, &owner, &sets);
         assert_eq!(hits.funcs, BTreeSet::from([0x10]));
-        an.start_apply(&img, &sl, &mut sl.new_parse(), &mut owner, &mut Vec::new(), hits);
+        an.start_apply(&img, &sl, &mut sl.new_parse(), &mut owner, &mut Vec::new(), StartPass::Search, hits);
         assert_eq!(an.insns.get(&0x10).map(|i| i.len), Some(2));
         assert_eq!(owner[0x10..0x14], [1, 2, 1, 2]);
     }
@@ -711,7 +816,7 @@ mod tests {
         let mut owner = [0u8; 0x40];
         owner[0x10] = 1;
         let hits = search(&an, &img, &sl, &owner, &sets);
-        an.start_apply(&img, &sl, &mut sl.new_parse(), &mut owner, &mut Vec::new(), hits);
+        an.start_apply(&img, &sl, &mut sl.new_parse(), &mut owner, &mut Vec::new(), StartPass::Search, hits);
         assert_eq!(an.protected, BTreeSet::from([0x10, 0x20, 0x30]));
 
         // the patterns of Ghidra: `stwu r1; mfspr r0,lr` has `<codeboundary/>` and a start that wants
@@ -758,7 +863,7 @@ mod tests {
             owner[0x30..0x38].fill(3);
             owner[0x38..0x3c].fill(4);
             let hits = search(&an, &img, &sl, &owner, &sets);
-            an.start_apply(&img, &sl, &mut sl.new_parse(), &mut owner, &mut Vec::new(), hits);
+            an.start_apply(&img, &sl, &mut sl.new_parse(), &mut owner, &mut Vec::new(), StartPass::Search, hits);
             assert_eq!(an.protected, BTreeSet::from([0x10, 0x18, 0x20, 0x28]), "{}", lang.sla_path().display());
         }
     }

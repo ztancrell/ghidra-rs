@@ -26,16 +26,20 @@ From the pattern file to a function:
    `<pattern>`, or one `<postpatterns>` block of a `<patternpairs>` with the pair's prepatterns: the bytes
    that end right before the match, the bytes that start at it, the `<align>` rules and the actions in the
    file's order.
-3. **When it runs.** The queue of `Analysis::run` has the five analyzers (`driver.rs:521`); each calls
-   `Analysis::start_task` (`start_search.rs:437`) with its pass and the addresses the queue hands it.
-4. **What a match does.** `start_hits` (`start_search.rs:337`) goes over the addresses and `start_at`
-   (`start_search.rs:245`) applies the actions of every set that matches there: `<setcontext>` gathers a
+3. **When it runs.** The queue of `Analysis::run` has the five analyzers (`driver.rs:523`); each calls
+   `Analysis::start_task` (`start_search.rs:450`) with its pass and the addresses the queue hands it.
+4. **What a match does.** `start_hits` (`start_search.rs:342`) goes over the addresses and `start_at`
+   (`start_search.rs:251`) applies the actions of every set that matches there: `<setcontext>` gathers a
    context, `<codeboundary/>` disassembles and protects, a function action asks its prerequisites
    (`start_prerequisites`: the block's name, a function there, what stands before, valid code behind) and
    then takes the address or not, by what is there (undefined bytes, an instruction, defined data).
-5. **What comes of it.** `start_apply` (`start_search.rs:402`) disassembles the starts in address order and
-   hands them to `CreateFunctionCmd`, disassembles the possible starts and leaves them to the delayed
-   creator, and keeps the protected locations, the labels, the `noreturn` marks and the breadcrumbs.
+5. **What comes of it.** `start_apply` (`start_search.rs:414`) disassembles the possible starts and leaves
+   them to the delayed creator, then disassembles the starts and hands them to `CreateFunctionCmd`, each in
+   address order, and keeps the protected locations, the labels, the `noreturn` marks and the breadcrumbs.
+   Java queues the first disassembly at `DISASSEMBLY` (300) and the second at the analyzer's priority less 2
+   (FunctionStartAnalyzer.java:835-845), so only Pre Search (197) has them the other way round. Java's trace
+   of mercs2 has it: events 443 and 444 queue the two, and the first code of the search (447) is the possible
+   start 0x1fa29d0. Superseded: "the starts first" for every pass.
 
 ## The five analyzers
 
@@ -69,7 +73,12 @@ disassembles `.plt`; a PE loader disassembles nothing; both define their headers
 - After Data 18,159 runs: its first set is 53,947,130 addresses, the whole program.
 
 So the first After Code call has the whole program where `Analysis::insns` is not empty before the queue
-starts (`driver.rs:413`), and After Data's first call always. Superseded: "the first call of each has the
+starts (`driver.rs:415`), and After Data's first call always. An instruction Java's loader makes and this one
+does not counts too (`ElfMachine::code_at_load`): the `blrl` at the end of an executable `.got*` of PowerPC 32,
+which PowerPC_ElfExtension.markupGotBLRL (:155-212) disassembles at load (ElfProgramBuilder.java:177), before
+`reAnalyzeAll` (HeadlessAnalyzer.java:1062). No sample has one, and the result would hardly show it: the starts of
+`PPC_BE_patterns.xml` that want something defined before them have a `<codeboundary/>`, which disassembles
+them wherever they match (the other two are 64-bit PLT stubs). So the test asks `code_at_load` only. Superseded: "the first call of each has the
 whole program" ([aarch64.md](aarch64.md)); that holds on AArch64, whose `.plt` is code at load.
 
 A later After Data call searches nothing: its set is defined data, where no action does anything.
@@ -88,7 +97,11 @@ A later After Data call searches nothing: its set is defined data, where no acti
 | `<codeboundary/>` | `CodeBoundaryAction` | `every_accepted_match_is_a_protected_location` |
 | `<funcstart>`, `<possiblefuncstart>`: undefined bytes, an instruction in no function, in a function, defined data | `applyActionToSet` (:289-348) | `start_match_at_an_instruction_outside_every_function` |
 | `after="function"`, `"instruction"`, `"data"`, `"ptr"`, `"defined"` | `checkAfterName` (:379-445) | `what_must_stand_before_a_match` |
+| a match inside an instruction of the function above is in that function: not taken, not protected | `checkAlreadyInFunctionAbove` (:485-502, `getFunctionContaining`) | `a_match_inside_an_instruction_is_in_its_function` |
 | `validcode="N"`, `validcodemax` | `checkPreRequisites` (:256-284) | `valid_code_behind_a_match` |
+| no valid code: more than four instructions in a row of one repeated byte | `PseudoDisassembler.MAX_REPEAT_BYTES_LIMIT` (:70, :879), `RepeatInstructionByteTracker` | `a_run_of_one_repeated_byte_is_no_valid_code` |
+| the possible starts disassembled ahead of the definite ones | `added` (:835-845) | `possible_starts_are_disassembled_ahead_of_definite_ones` |
+| the first call of After Code where only Java's loader makes code | `PowerPC_ElfExtension.markupGotBLRL` | `a_blrl_in_the_got_is_code_at_load` |
 | `validcode="function"`, the breadcrumbs, the function variant | `checkPreRequisites` (:241-248), `FunctionStartFuncAnalyzer.added` | `a_function_pattern_waits_for_its_function` |
 | `label`, `noreturn` | `setFunctionLabel`, `applyActionToSet` (:327-347) | `a_function_pattern_waits_for_its_function` |
 | `section` | `checkPreRequisites` (:225-234) | `what_must_stand_before_a_match`, `every_feature_of_a_pattern_reads` |
@@ -127,6 +140,8 @@ engine tests `state < 3` everywhere.
 | `validcode="true"` or `"subroutine"`, `contiguous="false"` | no pattern file of the repository has one. They read; the first asks `valid_subroutine` without `validcodemax`, the second is checked as `"true"` | none |
 | `<compiler name>`, `<executable_format>`, `<property>` constraints | no constraint file of the repository has one; reading one fails | none |
 | regular expressions past `(?i)`, groups, `\|`, `?`, `*`, `+`, `.` | the two `section` values of the files need no more; reading another form fails | none |
+| instructions past the `N` of `validcode="N"` | Java decodes `N` instructions from the start of each block (`pseudoDisassembleBlock`), so behind a call or a jump a bad one past the count refuses the code too; here only the `N` counted are looked at | not measured |
+| what Java runs between the two disassemblies of a search | the possible starts' at 300 and the definite ones' at the analyzer's priority less 2 are commands of the queue, with the no-return analyzer and Subroutine References in between; here both are inside the task | not measured |
 | a match inside an instruction of no function | Java asks `CreateFunctionCmd`, which makes nothing there | none |
 | the later calls of the two byte analyzers | Java's trace of mercs2 has three small sets after the first call; where they come from was not traced | not measured |
 | the pattern files of the families `ghidra-rs` cannot load | they read (the test above); 21 files are built in | none |
@@ -161,9 +176,14 @@ only (below).
 
 - mercs2, 14 more: 11 are `PUSH EBP : MOV EBP,ESP` right behind a switch table
   (`<funcstart after="data"/>`), found by After Data's first call at undefined bytes (0x6dab90, 0x6dbd50
-  and others); the other 3 follow from their code. Java's trace has 0x6dab90 disassembled earlier, at a
-  pointer in data (`OperandReferenceAnalyzer`, no function made), and no function made there later. Why
-  its own After Data call takes nothing there was not traced.
+  and others); the other 3 follow from their code. **The cause at 0x6dab90**: `after="data"` counts the bytes
+  of a switch table (owner state 3) as defined data (`check_after`, `start_search.rs:155`) as soon as the flow
+  has reached the jump. In Java the table is data only once Decompiler Switch Analysis has made it: After
+  Data's call with the whole program is event 89773 of the trace, and the table before 0x6dab90
+  (0x6dab7c-0x6dab8f) is first told to the analyzers at 93748. After Data's call for it (93780) has the table
+  only, not 0x6dab90. The code there came earlier, at a pointer in data (69910, `OperandReferenceAnalyzer`),
+  and made no function. The fix is Decompiler Switch Analysis as a task of its own (wave 2, item 5): the
+  search does what Java's does. 0x6dbd50 is probably the same; the other 9 of the 11 were not checked.
 - `ls` PowerPC, 7 more (0x162e8, 0x19250 and others): `stwu r1 : mflr` behind something defined
   (`<possiblefuncstart after="defined"/>`), a prologue in the middle of a function. Java has these
   instructions and no function; at Java's search they were code already. Here the 56 bytes at 0x162e8
