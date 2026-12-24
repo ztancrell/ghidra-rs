@@ -20,6 +20,7 @@ mod image;
 pub mod macho;
 mod noreturn;
 mod operands;
+mod patterns;
 mod pe;
 mod plt_thunks;
 mod propagate;
@@ -35,7 +36,6 @@ mod vftables;
 
 pub use disasm::{Fixups, Fold, Mark, Val};
 pub use image::{External, Format, Image, Section};
-pub(crate) use start_search::{start_label, AARCH64_PATTERNS, ALLEGREX_PATTERNS, PPC_BE_PATTERNS};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -62,6 +62,98 @@ pub struct Ins {
     pub nop: bool,             // no p-code (ENDBR64), which getThunkedAddr steps over
     pub inner: bool,           // a p-code branch inside the instruction (MINSS, CMOVcc): it splits a basic block
     pub load: u8,              // bytes of a LOAD, not a pointer's size, through a folded address: READ in `rw` only
+    pub own_refs: bool, // constprop.rs: `refs`, `rw`, `code_imms` and `computed` are its operands' and the walks', not the local fold's
+    pub walked: bool,   // Constant Propagation has had it (a walk, or its turn in the analyzer's set)
+    pub regs: RegUse,   // what a thunk may hold of it (CreateThunkFunctionCmd.getThunkedAddr); x86 only
+    pub direct: u8,     // bit k: `rw[k]` is an operand's own address (Java's DEFAULT reference), not a folded one
+}
+
+/// The registers an instruction's p-code reads and writes, as CreateThunkFunctionCmd's
+/// getThunkedAddr asks them of each instruction it walks (addRegisterUsage,
+/// CreateThunkFunctionCmd.java:865-913): up to three events in p-code order, packed in 21
+/// bits each (kind, offset, size). A register of one byte is left out: a flag
+/// (`allow8bitNonUse`).
+// lean: an instruction with more than three events, or with a register past 31 bytes or past
+// 16383 in the register space, is `BAD` as one with a STORE or a COPY into memory is: no
+// thunk holds it. Upgrade: a list of events
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct RegUse(u64);
+
+impl RegUse {
+    /// No thunk holds the instruction; also where its p-code is not known.
+    pub const BAD: RegUse = RegUse(1 << 63);
+    const READ: u64 = 1; // read by an op with a smaller output: the value does not count as used
+    const USE: u64 = 2;
+    const WRITE: u64 = 3;
+
+    /// `ops`: the instruction's p-code as decoded (`Instruction.getPcode(false)`); `reg`,
+    /// `ram`: the register space and the default one.
+    pub fn of(ops: &[crate::sleigh::PcodeOp], reg: u32, ram: u32) -> RegUse {
+        let mut events: Vec<(u64, u64)> = Vec::new(); // the register (offset and size), the kind
+        let wide = |v: &crate::sleigh::Varnode| v.space == reg && v.size > 1;
+        let key =
+            |v: &crate::sleigh::Varnode| (v.size <= 31 && v.offset < 1 << 14).then_some(v.offset << 5 | v.size as u64);
+        for op in ops {
+            match (op.opc, op.out) {
+                (3, _) => return Self::BAD,                                 // a STORE
+                (1, Some(out)) if out.space == ram => return Self::BAD,     // a COPY into memory
+                (1, Some(out)) if op.ins.first() == Some(&out) => continue, // a COPY onto itself
+                _ => {}
+            }
+            for v in op.ins.iter().filter(|v| wide(v)) {
+                let Some(k) = key(v) else { return Self::BAD };
+                let kind = if op.out.is_none_or(|o| o.size >= v.size) { Self::USE } else { Self::READ };
+                // a read after a read of the same register is that read: the set only grows
+                match events.iter_mut().rev().find(|e| e.0 == k) {
+                    Some(e) if e.1 != Self::WRITE => e.1 = e.1.max(kind),
+                    _ => events.push((k, kind)),
+                }
+            }
+            if let Some(out) = op.out.filter(wide) {
+                let Some(k) = key(&out) else { return Self::BAD };
+                if events.iter().rev().find(|e| e.0 == k).is_none_or(|e| e.1 != Self::WRITE) {
+                    events.push((k, Self::WRITE));
+                }
+            }
+        }
+        if events.len() > 3 {
+            return Self::BAD;
+        }
+        RegUse(events.iter().enumerate().fold(0, |x, (n, e)| x | (e.1 << 19 | e.0) << (21 * n)))
+    }
+
+    /// addRegisterUsage with the registers `set` and `used` so far (offset, size). False where
+    /// the instruction reads a register that nothing set, or is `BAD`.
+    pub fn apply(self, set: &mut Vec<(u64, u64)>, used: &mut Vec<(u64, u64)>) -> bool {
+        if self == Self::BAD {
+            return false;
+        }
+        for n in 0..3 {
+            let e = self.0 >> (21 * n) & 0x1f_ffff;
+            let (kind, v) = (e >> 19, (e >> 5 & 0x3fff, e & 31));
+            match kind {
+                0 => break,
+                Self::WRITE => {
+                    // "we set it, now it needs a new use"
+                    if !set.contains(&v) {
+                        set.push(v);
+                    }
+                    used.retain(|u| *u != v);
+                }
+                _ => {
+                    // containsRegister: the register, or its parent, is set.
+                    // lean: any set register that holds it, where Java asks the parent alone
+                    if !set.iter().any(|s| s.0 <= v.0 && v.0 + v.1 <= s.0 + s.1) {
+                        return false;
+                    }
+                    if kind == Self::USE && !used.contains(&v) {
+                        used.push(v);
+                    }
+                }
+            }
+        }
+        true
+    }
 }
 
 /// The references `Analysis::disassemble` goes by: every destination, and the destinations in
@@ -109,17 +201,29 @@ pub struct Analysis {
     /// has one `computed`; Java makes a COMPUTED_CALL reference for each value a flow brings
     /// (cases of a switch that set a register and share one `jalr`).
     computed_calls: BTreeSet<u64>,
+    /// the COMPUTED_CALL references the walks of constprop.rs made, by the call: all of them, where
+    /// `Ins::computed` holds the first. An instruction taken away loses its own
+    pub(crate) call_refs: HashMap<u64, BTreeSet<u64>>,
     /// The `<possiblefuncstart/>` matches of the last Function Start Search, for its delayed
-    /// task (MIPS, and x86 with x86win_patterns.xml).
+    /// task (PossibleDelayedFunctionCreator).
     possible_starts: BTreeSet<u64>,
+    /// Function Start Search's code locations (FunctionStartAnalyzer.codeLocations, which it
+    /// hands to the analysis manager as protected): Repair Flow Damage clears none of them.
+    protected: BTreeSet<u64>,
     /// what the walks of Constant Propagation share (`constprop.rs`); none where the processor's
     /// analyzer is not ported
     conventions: Option<std::sync::Arc<constprop::Conventions>>,
     /// what the PowerPC switch hook keeps between jumps (`hooks::decompiler_switch`)
     pub(crate) decomp_switch: hooks::DecompSwitch,
-    /// Function Start Search on x86-64: undefined bytes after something defined where a
-    /// `<funcstart after="defined"/>` pattern matches (`start_search_gcc64`; none is applied).
-    start_after_defined: BTreeSet<u64>,
+    /// Function Start Search's breadcrumbs (potentialMatchAddressSetPropertyMap,
+    /// FunctionStartAnalyzer.java:241-248): where a `validcode="function"` pattern matched and
+    /// no function was; the function variant comes back once one is made (`start_task`).
+    start_potential: BTreeSet<u64>,
+    /// The labels Function Start Search made, by address (setFunctionLabel, :350-373): the
+    /// primary symbol there.
+    pub(crate) start_labels: BTreeMap<u64, String>,
+    /// The functions a `noreturn` start pattern matched in (func.setNoReturn, :327-329).
+    pub(crate) start_noreturn: BTreeSet<u64>,
     pub bodies: BTreeMap<u64, Vec<u64>>, // function -> sorted instruction addresses
     /// Pointer data, slot -> pointer: Create Address Tables' (`disassemble` with constants) and,
     /// on PowerPC, the ELF loader's `.got*` pointers (`Image::elf_pointers`)
@@ -167,6 +271,7 @@ pub struct Analysis {
 }
 
 /// The x86-64 System V compiler spec of x86:LE:64:default:gcc, read as data at build time
+pub(crate) const X86_WIN_CSPEC: &str = include_str!("../../../Ghidra/Processors/x86/data/languages/x86win.cspec");
 pub const X86_64_GCC_CSPEC: &str = include_str!("../../../Ghidra/Processors/x86/data/languages/x86-64-gcc.cspec");
 
 /// The compiler spec of AARCH64:LE:64:v8A (`default` in AARCH64.ldefs), read as data at build time
@@ -285,6 +390,10 @@ mod tests {
                 nop: false,
                 inner: false,
                 load: 0,
+                own_refs: false,
+                walked: false,
+                regs: super::RegUse::BAD,
+                direct: 0,
             };
             (a, i)
         };
@@ -304,10 +413,14 @@ mod tests {
             aarch64_switch_misses: BTreeSet::new(),
             arm_switch_misses: BTreeSet::new(),
             computed_calls: BTreeSet::new(),
+            call_refs: HashMap::new(),
             possible_starts: BTreeSet::new(),
+            protected: BTreeSet::new(),
             conventions: None,
             decomp_switch: Default::default(),
-            start_after_defined: BTreeSet::new(),
+            start_potential: BTreeSet::new(),
+            start_labels: BTreeMap::new(),
+            start_noreturn: BTreeSet::new(),
             bodies: BTreeMap::new(),
             table_slots: BTreeMap::new(),
             frame_refs: Vec::new(),
@@ -339,44 +452,59 @@ mod tests {
 
     #[test]
     fn repair_flow_damage_clears_only_unreferenced_fallthroughs() {
-        // 0x10 and 0x20 call the non-returning 0x40; 0x30 jumps to 0x21, so only 0x11..0x12
-        // (and the call 0x60 makes from there) is damage
-        let (mut an, mut changed) = bare(
-            &[
-                (0x10, Flow::Call, Some(0x40)),
-                (0x11, Flow::Call, Some(0x60)),
-                (0x12, Flow::Return, None),
-                (0x20, Flow::Call, Some(0x40)),
-                (0x21, Flow::Fall, None),
-                (0x22, Flow::Return, None),
-                (0x30, Flow::Jump, Some(0x21)),
-                (0x40, Flow::Jump, Some(0x40)),
-                (0x60, Flow::Return, None),
-            ],
-            &[0x10, 0x20, 0x30, 0x40, 0x60],
-        );
-        an.noreturn.insert(0x40);
-        for f in [0x10, 0x20] {
-            an.fixup_body(f, &mut changed);
+        for protect in [false, true] {
+            // 0x10 and 0x20 call the non-returning 0x40; 0x30 jumps to 0x21, so only 0x11..0x12
+            // (and the call 0x60 makes from there) is damage
+            let (mut an, mut changed) = bare(
+                &[
+                    (0x10, Flow::Call, Some(0x40)),
+                    (0x11, Flow::Call, Some(0x60)),
+                    (0x12, Flow::Return, None),
+                    (0x20, Flow::Call, Some(0x40)),
+                    (0x21, Flow::Fall, None),
+                    (0x22, Flow::Return, None),
+                    (0x30, Flow::Jump, Some(0x21)),
+                    (0x40, Flow::Jump, Some(0x40)),
+                    (0x60, Flow::Return, None),
+                ],
+                &[0x10, 0x20, 0x30, 0x40, 0x60],
+            );
+            an.noreturn.insert(0x40);
+            for f in [0x10, 0x20] {
+                an.fixup_body(f, &mut changed);
+            }
+            an.code_hi = 0x80;
+            let mut owner = vec![0u8; 0x80];
+            for &a in an.insns.keys() {
+                owner[a as usize] = 1;
+            }
+            let text = Section {
+                name: ".text".into(),
+                exec: true,
+                readonly: true,
+                zero_tail: 0,
+                addr: 0,
+                data: vec![0x90; 0x80],
+            };
+            let img = Image { sections: vec![text], ..Image::default() };
+            let sl = crate::sleigh::Sleigh::load(&crate::sleigh::Sleigh::sla_path("x86")).unwrap();
+            let mut counts = repair::RepairCounts::default();
+            let found = BTreeSet::from([0x40]);
+            let mut p = sl.new_parse();
+            let mut cx = repair::Repair::new(&img, &sl, &mut p, &mut owner, None, &mut changed, &mut counts);
+            // a location Function Start Search found is protected: nothing behind the call goes
+            if protect {
+                an.protected.insert(0x11);
+                an.repair_flow_damage(&mut cx, &found).unwrap();
+                assert!(an.insns.contains_key(&0x11) && an.insns.contains_key(&0x12) && an.bodies.contains_key(&0x60));
+                continue;
+            }
+            let again = an.repair_flow_damage(&mut cx, &found).unwrap();
+            assert_eq!(again, BTreeSet::from([0x11, 0x12, 0x60]));
+            assert!(an.insns.contains_key(&0x21) && !an.insns.contains_key(&0x11));
+            // 0x60 was called from the cleared code only: its function goes (ClearCmd)
+            assert!(!an.bodies.contains_key(&0x60) && an.bodies.contains_key(&0x40));
+            assert_eq!(owner[0x11..0x13], [0, 0]);
         }
-        an.code_hi = 0x80;
-        let mut owner = vec![0u8; 0x80];
-        for &a in an.insns.keys() {
-            owner[a as usize] = 1;
-        }
-        let text =
-            Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0, data: vec![0x90; 0x80] };
-        let img = Image { sections: vec![text], ..Image::default() };
-        let sl = crate::sleigh::Sleigh::load(&crate::sleigh::Sleigh::sla_path("x86")).unwrap();
-        let mut counts = repair::RepairCounts::default();
-        let found = BTreeSet::from([0x40]);
-        let mut p = sl.new_parse();
-        let mut cx = repair::Repair::new(&img, &sl, &mut p, &mut owner, None, &mut changed, &mut counts);
-        let again = an.repair_flow_damage(&mut cx, &found).unwrap();
-        assert_eq!(again, BTreeSet::from([0x11, 0x12, 0x60]));
-        assert!(an.insns.contains_key(&0x21) && !an.insns.contains_key(&0x11));
-        // 0x60 was called from the cleared code only: its function goes (ClearCmd)
-        assert!(!an.bodies.contains_key(&0x60) && an.bodies.contains_key(&0x40));
-        assert_eq!(owner[0x11..0x13], [0, 0]);
     }
 }

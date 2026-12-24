@@ -34,7 +34,7 @@
 
 use crate::analysis::{Analysis, Flow, Image, Ins};
 use crate::sleigh::Sleigh;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 const MAGIC: &str = "ghidra-rs-store";
@@ -262,13 +262,14 @@ impl Store {
     }
 
     /// Lays the edits over a fresh analysis, in the order of the file, and computes again the
-    /// bodies the edits touch: of the functions the file makes, removes, gives a body or a thunk
-    /// mark or fixes up (`reflow`), and of the functions whose body holds an address it clears,
-    /// overrides, gives a switch or makes a function entry. The other bodies stay as analysis
-    /// set them.
+    /// bodies the edits touch: of the functions the file makes, removes, gives a body or
+    /// fixes up (`reflow`), and of the functions whose body holds an address it clears,
+    /// overrides, gives a switch or makes a function entry, or a reference to a function whose
+    /// no-return flag it sets. The other bodies stay as analysis set them.
     // ponytail: a touched body is the flow from its entry (`body_of`), not Java's
     // CreateFunctionCmd / fixupFunctionBody on the edited program A record that cannot hold when its turn comes (no instruction decodes at a
-    /// `code`, `switch`, `override` or `function` address, a `body` or `thunk` of no function)
+    /// `code`, `switch`, `override` or `function` address, a `body` or `thunk` of no function,
+    /// a `thunk` whose thunked function is none, or thunks in a loop)
     /// is an error.
     pub fn apply(&self, an: &mut Analysis, img: &Image, sl: &Sleigh) -> Result<(), String> {
         let need_insn = |an: &Analysis, kind: &str, a: u64| match an.insns.contains_key(&a) {
@@ -277,11 +278,12 @@ impl Store {
         };
         let mut touched: BTreeSet<u64> = BTreeSet::new();
         let mut reflowed: BTreeSet<u64> = BTreeSet::new();
+        // the functions made, removed, marked or given another purge
+        let mut moved: BTreeSet<u64> = self.functions.keys().chain(self.thunks.keys()).copied().collect();
         for step in &self.steps {
             match *step {
                 Step::Clear(lo, hi) => touched.extend(clear_insns(an, lo, hi)),
-                Step::NoReturn(a, true) => drop(an.noreturn.insert(a)),
-                Step::NoReturn(a, false) => drop(an.noreturn.remove(&a)),
+                Step::NoReturn(a, on) => drop(if on { an.noreturn.insert(a) } else { an.noreturn.remove(&a) }),
                 Step::Code(a) => {
                     an.disassemble(img, sl, &[a], false);
                     need_insn(an, "code", a)?;
@@ -305,6 +307,7 @@ impl Store {
                 an.funcs.insert(f);
             } else {
                 an.funcs.remove(&f);
+                an.unthunk(f);
             }
         }
         for (kind, f) in self.bodies.keys().map(|f| ("body", f)).chain(self.thunks.keys().map(|f| ("thunk", f))) {
@@ -313,29 +316,67 @@ impl Store {
             }
         }
         an.fixed_bodies = self.bodies.clone();
-        an.thunks = self.thunks.iter().map(|(&f, &t)| (f, t)).collect();
+        an.thunks.clear();
+        // the records hold together: the thunks of the analysis they replace make no loop with them
+        an.thunk_of.retain(|f, _| !self.thunks.contains_key(f));
+        for (&f, &t) in &self.thunks {
+            an.set_thunk(img, f, t).map_err(|e| format!("store: {e}"))?;
+            an.callee_purges.remove(&f); // its own again, or the new end's
+        }
+        // what a start pattern says of a function made, ahead of the marks: an edit's wins
+        let made = self.functions.iter().filter(|f| *f.1).map(|f| *f.0).collect();
+        an.start_at_made(img, sl, &made)?;
+        // One flag for a function and its thunks: the last record of any of them, else the one a thunk
+        // record brings in. A store `Project` wrote names every function whose mark changed, so this
+        // changes nothing; one made by hand may name one of them.
+        // lean: a `code` record between them sees the functions named only. Upgrade: the thunk records
+        // among the ordered ones
+        let mut marked: BTreeSet<u64> = BTreeSet::new();
+        let mut done: BTreeSet<u64> = BTreeSet::new();
+        for step in self.steps.iter().rev() {
+            if let Step::NoReturn(f, on) = *step {
+                marked.insert(f);
+                if done.insert(an.thunked_end(f)) {
+                    marked.extend(an.set_noreturn(f, on));
+                }
+            }
+        }
+        for &f in self.thunks.keys() {
+            if done.insert(an.thunked_end(f)) {
+                marked.extend(an.flag_of_thunk(f).map(|on| an.set_noreturn(f, on)).unwrap_or_default());
+            }
+        }
+        moved.extend(&marked);
         touched.extend(self.functions.keys());
         // the records' functions, the ones a script fixed up (`reflow`) and the ones holding a
-        // touched address; removing a function re-flows no other body (FunctionManagerDB)
-        let mut redo: BTreeSet<u64> = self
-            .functions
-            .keys()
-            .chain(self.bodies.keys())
-            .chain(self.thunks.keys())
-            .chain(&reflowed)
-            .copied()
-            .collect();
+        // touched address; removing a function re-flows no other body (FunctionManagerDB), nor does a
+        // thunk mark
+        let mut redo: BTreeSet<u64> =
+            self.functions.keys().chain(self.bodies.keys()).chain(&reflowed).copied().collect();
         redo.extend(
             an.bodies.iter().filter(|(_, b)| touched.iter().any(|a| b.binary_search(a).is_ok())).map(|(&f, _)| f),
         );
-        for f in redo {
+        // what refers to a function marked, as `Project::set_noreturn` does
+        if !marked.is_empty() {
+            let refer = |&(&a, i): &(&u64, &Ins)| refs_from(an, a, i).iter().any(|r| marked.contains(&r.0));
+            let from: HashSet<u64> = an.insns.iter().filter(refer).map(|(&a, _)| a).collect();
+            redo.extend(an.bodies.iter().filter(|(_, b)| b.iter().any(|a| from.contains(a))).map(|(&f, _)| f));
+        }
+        for &f in &redo {
             if an.funcs.contains(&f) && an.insns.contains_key(&f) {
                 let body = an.body_of(f);
                 an.bodies.insert(f, body);
             } else {
                 an.bodies.remove(&f);
+                an.callee_purges.remove(&f);
             }
         }
+        // Java's analyzers on what the edits changed: X86 Function Callee Purge, and Constant
+        // Propagation, at the next `disassemble`
+        redo.extend(self.thunks.keys());
+        moved.extend(an.purges_after_edit(img, &redo));
+        touched.extend(redo);
+        an.walk_again(img, &touched, &moved);
         an.stack_purges(img);
         Ok(())
     }
@@ -355,6 +396,7 @@ fn clear_insns(an: &mut Analysis, lo: u64, hi: u64) -> Vec<u64> {
     let gone: Vec<u64> = an.insns.range(from..=hi).map(|(&a, _)| a).collect();
     for a in &gone {
         an.insns.remove(a);
+        an.call_refs.remove(a);
         an.tables.remove(a);
         an.overrides.remove(a);
     }
@@ -511,18 +553,21 @@ impl<'a> Project<'a> {
     }
 
     /// `Function.getThunkedFunction`: the mark of the store, else derived: a body of one jump
-    /// to a function or through an import slot.
+    /// to a function or through an import slot; else the thunk analysis made (`Analysis::stored_thunk`).
     pub fn thunked(&self, f: u64) -> Option<u64> {
         if let Some(&t) = self.an.thunks.get(&f) {
             return t;
         }
-        let [a] = self.an.bodies.get(&f)?.as_slice() else { return None };
-        let i = &self.an.insns[a];
-        match i.flow {
-            Flow::Jump => i.target.filter(|t| *t != f && self.an.funcs.contains(t)),
-            Flow::JumpInd => i.slot.filter(|s| self.img.imports.contains_key(s)),
-            _ => None,
-        }
+        let one_jump = || {
+            let [a] = self.an.bodies.get(&f)?.as_slice() else { return None };
+            let i = &self.an.insns[a];
+            match i.flow {
+                Flow::Jump => i.target.filter(|t| *t != f && self.an.funcs.contains(t)),
+                Flow::JumpInd => i.slot.filter(|s| self.img.imports.contains_key(s)),
+                _ => None,
+            }
+        };
+        one_jump().or_else(|| self.an.stored_thunk(f))
     }
 
     /// The bytes of a function's body (`getBody().getNumAddresses()`).
@@ -599,11 +644,19 @@ impl<'a> Project<'a> {
         }
         if self.an.funcs.insert(a) {
             // a `remove` record means analysis has the function: dropping the record brings it back
-            if self.store.functions.remove(&a) != Some(false) {
+            let again = self.store.functions.remove(&a) == Some(false);
+            if !again {
                 self.store.functions.insert(a, true);
             }
             let split = self.owners_of([a]);
             self.rebody(split.into_iter().chain([a]));
+            // and with it the thunk it was there: a record says what it is here, by its code. An
+            // import's needs none, the analysis keeps no link for it
+            let t = self.thunked(a);
+            if again && t.is_none_or(|t| self.an.funcs.contains(&t)) {
+                let t = t.filter(|&t| self.an.thunked_end(t) != a);
+                self.set_thunk(a, t).expect("a function that makes no loop");
+            }
         }
         true
     }
@@ -620,21 +673,26 @@ impl<'a> Project<'a> {
         self.store.thunks.remove(&f);
         self.an.fixed_bodies.remove(&f);
         self.an.thunks.remove(&f);
+        // its thunks are plain functions from here on, with a record that says so
+        let thunks: Vec<u64> = self.an.thunk_of.iter().filter(|(_, &t)| t == f).map(|(&g, _)| g).collect();
+        for g in thunks.into_iter().filter(|g| self.an.funcs.contains(g)).collect::<Vec<u64>>() {
+            self.set_thunk(g, None).expect("no thunk, no loop");
+        }
+        self.an.unthunk(f);
         // FunctionManagerDB.removeFunction deletes the function only: the bodies that jump or
         // fall into it stay as they are until a script fixes them up (`reflow`, `set_body`)
         self.rebody([f]);
     }
 
-    /// `Function.setNoReturn`.
+    /// `Function.setNoReturn`: on a thunk, the flag of the function at its end, and so of every
+    /// thunk of that. A record for `f` and for each function whose mark changed, and a new body for
+    /// the functions that refer to one of them.
     pub fn set_noreturn(&mut self, f: u64, on: bool) {
-        if on {
-            self.an.noreturn.insert(f);
-        } else {
-            self.an.noreturn.remove(&f);
-        }
-        self.store.steps.push(Step::NoReturn(f, on));
-        let callers = self.owners_of(self.refs_to(f).into_iter().map(|r| r.0));
-        self.rebody(callers);
+        let mut marked = BTreeSet::from([f]);
+        marked.extend(self.an.set_noreturn(f, on));
+        self.store.steps.extend(marked.iter().map(|&g| Step::NoReturn(g, on)));
+        let from = marked.iter().flat_map(|&g| self.refs_to(g)).map(|r| r.0);
+        self.rebody(self.owners_of(from));
     }
 
     /// `Instruction.setFlowOverride`: CALL_RETURN or NONE.
@@ -645,9 +703,18 @@ impl<'a> Project<'a> {
     }
 
     /// `Function.setThunkedFunction`.
-    pub fn set_thunk(&mut self, f: u64, target: Option<u64>) {
-        self.an.thunks.insert(f, target);
+    pub fn set_thunk(&mut self, f: u64, target: Option<u64>) -> Result<(), String> {
+        self.an.set_thunk(self.img, f, target)?;
         self.store.thunks.insert(f, target);
+        // a thunk has the flag of its end, whatever mark it had, and so have its own thunks
+        let an = &self.an;
+        if let Some(on) = an.flag_of_thunk(f) {
+            let differs = |g: &u64| an.noreturn.contains(g) != on || !on && an.start_noreturn.contains(g);
+            if an.flag_group(f).iter().any(differs) {
+                self.set_noreturn(f, on);
+            }
+        }
+        Ok(())
     }
 
     /// `Function.setBody`: the body is these instructions, whatever the flow says. Java throws

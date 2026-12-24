@@ -9,7 +9,7 @@ use crate::analysis::elf::ElfMachine;
 use crate::analysis::{Analysis, Image};
 use crate::sleigh::Sleigh;
 use object::Architecture;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 pub mod aarch64;
@@ -62,24 +62,6 @@ pub enum CallRules {
     Named(&'static [&'static str]),
 }
 
-/// The ported form of Function Start Search for a language.
-#[derive(Clone, Copy)]
-pub enum StartSearch {
-    /// not ported: no search
-    None,
-    /// x86win_patterns.xml as `analysis/start_search.rs` has it written out (the 32-bit PE), with the search
-    /// again after code and the Reference analyzer on the instructions each task adds
-    X86Win,
-    /// x86-64gcc_patterns.xml (`Analysis::start_search_gcc64`)
-    Gcc64,
-    /// the `<patternpairs>` of this pattern file, as possible function starts; its `<pattern>`s
-    /// are not applied (`Analysis::start_search_mips`)
-    Pairs(&'static str),
-    /// the patterns of this pattern file with their attributes, searched again after code
-    /// (`Analysis::start_hits_aarch64`; checked on AArch64 only)
-    Patterns(&'static str),
-}
-
 /// A switch table a hook recovered at an indirect jump: its address, the targets of its cases
 /// and the bytes of one entry.
 pub struct SwitchTable {
@@ -98,8 +80,15 @@ pub type PltSlotFn = fn(&Image, u64) -> Option<u64>;
 /// The constant analyzer of a processor as a task of the queue: the bytes of the executable
 /// blocks by what holds them (`owner`) and the addresses to disassemble; returns the addresses
 /// of the data it defined.
-pub type ConstantsFn =
-    fn(&mut Analysis, &Image, &Sleigh, &mut crate::sleigh::Parse, &mut [u8], &mut Vec<u64>) -> BTreeSet<u64>;
+pub type ConstantsFn = fn(
+    &mut Analysis,
+    &Image,
+    &Sleigh,
+    &mut crate::sleigh::Parse,
+    &mut [u8],
+    &mut Vec<u64>,
+    &mut HashSet<u64>,
+) -> BTreeSet<u64>;
 
 /// The check of an ELF header that a language has of its own, on the bytes of the file: an Err
 /// refuses the file.
@@ -179,12 +168,15 @@ pub struct Language {
     pub call_rules: CallRules,
     /// the warning of `analyze`: what of Ghidra's analysis is not ported for the language
     pub not_ported: Option<&'static str>,
-    pub start_search: StartSearch,
+    /// the id of the compiler spec, as the `.ldefs` of the language names it (`windows`, `gcc`,
+    /// `default`): `patternconstraints.xml` picks the pattern files of Function Start Search by
+    /// the language and this (CompilerConstraint, `analysis/patterns.rs`)
+    pub compiler: &'static str,
     /// ElfDefaultGotPltMarkup.processPLTSection: `.plt` is disassembled at load, past this many
     /// bytes
     pub plt_code: Option<u32>,
     pub plt_thunks: Option<PltThunksFn>,
-    /// used where a `thunk="true"` pattern of `StartSearch::Patterns` matches at a function
+    /// used where a `thunk="true"` pattern of Function Start Search matches at a function
     pub plt_slot: Option<PltSlotFn>,
     /// a byte that tells the no-return analyzer a call does not come back (x86: INT3, 0xcc)
     pub trap_byte: Option<u8>,
@@ -195,11 +187,9 @@ pub struct Language {
     /// GCC Exception Handlers as a task of the queue (PowerPC, AArch64, RISC-V): its references to code
     /// (`.eh_frame_hdr`'s table, the PcBegin of each FDE) and the loader's `.got*` pointers
     /// (`Image::elf_pointers`) are the listing's, and the code at each FDE's PcBegin is
-    /// disassembled. lean: off for x86-64, where it is not measured. Upgrade: on every ELF language
+    /// disassembled. lean: off for the other languages. On x86-64 `ls` is nearer to Java with it, and eight
+    /// smaller samples lose a few records (docs/ports/plain-parity.md). Upgrade: on every ELF language
     pub eh_frame_refs: bool,
-    /// `StartSearch::Pairs`: a `<possiblefuncstart/>` match at an instruction in no function is
-    /// a possible start too (FunctionStartAnalyzer.java:296-323). lean: off for Allegrex
-    pub pairs_in_code: bool,
     /// Shared Return Calls reads a call of a function the no-return analyzer has flagged by then
     /// as not falling through (checkIfCouldHaveFallThruTo reads the listing, where
     /// FindNoReturnFunctionsAnalyzer's CALL_RETURN overrides are). lean: on for AArch64 only,
@@ -227,7 +217,7 @@ pub struct Language {
     /// the context register the low bit of a code address stands for (ARM: `TMode`, Thumb), as
     /// PseudoDisassembler.hasLowBitCodeModeInAddrValues has it: a code pointer in data is the
     /// address without the bit, and the patterns of Function Start Search set the register
-    /// (`<setcontext>`; the search is `Analysis::start_hits_arm`)
+    /// (`<setcontext>`, `analysis/start_search.rs`)
     pub mode_bit: Option<&'static str>,
     /// the processor's constant analyzer and the Reference analyzers behind it, as a task of
     /// the queue on each batch of functions (ARM: `analysis::arm::constants`)
@@ -269,7 +259,7 @@ impl Language {
         sp: "",
         call_rules: CallRules::Named(&[]),
         not_ported: None,
-        start_search: StartSearch::None,
+        compiler: "default",
         plt_code: None,
         plt_thunks: None,
         plt_slot: None,
@@ -277,7 +267,6 @@ impl Language {
         callee_purge: false,
         stack_purges: true,
         eh_frame_refs: false,
-        pairs_in_code: false,
         shared_returns_noreturn: false,
         const_analyzer: false,
         constant_evaluator: None,

@@ -82,7 +82,8 @@ pub struct Fold {
     /// even outside every memory block)
     pub data: Vec<(u64, u32, bool, bool)>,
     /// `AND ESP,mask` keeps a stack address (the mask applies to its offset), as Ghidra's
-    /// stack analysis has it; off for the walks of `propagate`
+    /// stack analysis has it, and no value comes from writable memory far from the instruction; off for
+    /// the walks of `propagate`
     pub(super) stack_and: bool,
     /// the walk came here through a case of a jump table (`flow_walk`)
     pub via_table: bool,
@@ -149,6 +150,22 @@ impl Analysis {
             return None;
         }
         let ops = sl.pcode(p).ok()?;
+        // lean: x86 alone, where no register wider than a flag has a value at a function's entry
+        // (CreateThunkFunctionCmd.addSetRegisters). Upgrade: the program context's registers
+        // the addresses the operands name themselves: a varnode in memory that is no flow
+        // target. Java has a DEFAULT reference to each as soon as the instruction is there
+        let named: Vec<u64> = ops
+            .iter()
+            .flat_map(|op| {
+                let flow = matches!(op.opc, 4 | 5 | 7);
+                let ins = op.ins.iter().enumerate().filter(move |(k, _)| !(flow && *k == 0)).map(|(_, v)| v);
+                ins.chain(op.out.as_ref()).filter(|v| v.space == sl.code_space()).map(|v| v.offset)
+            })
+            .collect();
+        let regs = match img.lang.id.starts_with("x86:") {
+            true => super::RegUse::of(&ops, self.reg_space, sl.code_space()),
+            false => super::RegUse::BAD,
+        };
         let single = ops.len() == 1; // `Instruction.getPcode`, before any call fixup
         let code = sl.code_space();
         // MIPS: a branch-likely's (and `bc1t`'s) `if (!cond) goto inst_next`
@@ -186,6 +203,14 @@ impl Analysis {
         fold.stack_regs.clear();
         fold.mem_size = 0;
         fold.data.clear();
+        // "If the memory is Writeable, then maybe don't trust it" (VarnodeContext.getValue,
+        // VarnodeContext.java:543-558): the Stack analyzer's evaluator allows no access
+        // (ContextEvaluatorAdapter), so its walk has no value from writable memory before this
+        // instruction or more than 4096 bytes past it. Constant Propagation's allows them.
+        // lean: a read-only block counts as such; Java's isReadOnly also looks for a WRITE reference
+        // to the address. Upgrade: a set of the written addresses in the fold
+        let stack_and = fold.stack_and;
+        let trusted = |x: u64| !stack_and || (a..=a + 4096).contains(&x) || img.block_of(x).is_some_and(|s| s.readonly);
         let val = |v: &crate::sleigh::Varnode, fold: &Fold| -> Option<(Val, Mark)> {
             // an address past 32 bits is in no block: memory there is unknown
             let mem = |x: u64| match fold.mem.iter().find(|m| m.0 == Val::C(x)) {
@@ -193,7 +218,7 @@ impl Analysis {
                 // "Don't trust zero values loaded out of memory, even if it is read-only memory"
                 // (VarnodeContext.getValue, VarnodeContext.java:581-584): a zero read from the
                 // image is no value
-                None => img.loaded_value(x).map(|v| (Val::C(v), COMPUTED)),
+                None => img.loaded_value(x).filter(|_| trusted(x)).map(|v| (Val::C(v), COMPUTED)),
             };
             match v.space {
                 0 => Some((Val::C(mask(v.offset, v.size)), Mark::default())),
@@ -573,6 +598,7 @@ impl Analysis {
         if ops.iter().any(|op| matches!(op.opc, 4 | 5) && op.ins[0].space == code && op.ins[0].offset == a) {
             fold.to_next = None;
         }
+        let direct = rw.iter().take(8).enumerate().fold(0u8, |m, (k, t)| m | (named.contains(t) as u8) << k);
         Some(Ins {
             len: len as u8,
             flow,
@@ -585,6 +611,10 @@ impl Analysis {
             nop: ops.is_empty(),
             inner,
             load: loaded,
+            own_refs: false,
+            walked: false,
+            regs,
+            direct,
         })
     }
 
@@ -603,20 +633,7 @@ impl Analysis {
     // Ghidra has those of the code it had disassembled when it asked (its analysis works in
     // small steps from the entry points); a faithful order needs its task queue ported
     pub fn disassemble(&mut self, img: &Image, sl: &Sleigh, addrs: &[u64], constants: bool) -> Vec<u64> {
-        let mut owner = vec![0u8; (self.code_hi - self.code_lo) as usize];
-        for (&a, i) in &self.insns {
-            let o = (a - self.code_lo) as usize;
-            owner[o] = 1;
-            owner[o + 1..o + i.len as usize].fill(2);
-        }
-        // the pointers of the address tables made before (`make_table`'s mark) stay data: Ghidra
-        // disassembles a target only where the listing has undefined data
-        // (OperandReferenceAnalyzer.java:544, `getUndefinedDataAt(targetAddr) == null`)
-        let w = img.ptr_size() as usize;
-        for &slot in self.table_slots.keys().filter(|&&s| self.is_code(img, s)) {
-            let o = (slot - self.code_lo) as usize;
-            owner[o..].iter_mut().take(w).filter(|b| **b == 0).for_each(|b| *b = 4);
-        }
+        let mut owner = self.listing(img);
         let funcs = self.funcs.clone();
         let mut queue: Vec<u64> = addrs.iter().copied().filter(|&a| self.is_code(img, a)).collect();
         let mut p = sl.new_parse();
@@ -624,15 +641,22 @@ impl Analysis {
         let known = log.len();
         self.descend(img, sl, &mut p, &mut owner, &mut queue, &mut log);
         let new = log[known..].to_vec();
-        if constants {
-            self.propagate(img, sl);
-        }
         let mut checked = HashSet::new(); // targets asked once, as Ghidra's checkedTargets
         let mut asked = HashSet::new(); // pointer targets asked once
 
         // every reference destination so far, and those in executable blocks that a memory
         // operand reads or writes (Ghidra's READ and WRITE references)
         let mut refs = Refs::default();
+        // the code no walk had: a store's edits (Constant Propagation runs in the queue)
+        let walks = constants && self.conventions.is_some();
+        if walks {
+            let mut left = self.not_walked();
+            let known = left.len();
+            self.walk_new(img, sl, &mut p, &mut owner, &mut refs, &mut left, 0);
+            log.extend(&left[known..]);
+        } else if constants {
+            self.propagate(img, sl);
+        }
         // the RTTI analyzer comes before the operand references and the address tables; MSVC's
         if constants && img.format == Format::Pe && self.vf_slots.is_empty() {
             self.vf_tables(img, sl, &mut p, &owner);
@@ -654,12 +678,35 @@ impl Analysis {
                 queue.retain(|&t| owner[(t - self.code_lo) as usize] == 0);
                 self.descend(img, sl, &mut p, &mut owner, &mut queue, &mut log);
             }
+            if walks {
+                self.walk_new(img, sl, &mut p, &mut owner, &mut refs, &mut log, 0);
+            }
         }
         // MIPS, inside `run` (its Reference task): the call targets in the new code are functions
         if !img.lang.const_analyzer {
             self.funcs = funcs;
         }
         new
+    }
+
+    /// What stands at each byte of the executable sections: 1 an instruction's start, 2 the rest
+    /// of one, 4 a pointer of an address table.
+    pub(super) fn listing(&self, img: &Image) -> Vec<u8> {
+        let mut owner = vec![0u8; (self.code_hi - self.code_lo) as usize];
+        for (&a, i) in &self.insns {
+            let o = (a - self.code_lo) as usize;
+            owner[o] = 1;
+            owner[o + 1..o + i.len as usize].fill(2);
+        }
+        // the pointers of the address tables made before (`make_table`'s mark) stay data: Ghidra
+        // disassembles a target only where the listing has undefined data
+        // (OperandReferenceAnalyzer.java:544, `getUndefinedDataAt(targetAddr) == null`)
+        let w = img.ptr_size() as usize;
+        for &slot in self.table_slots.keys().filter(|&&s| self.is_code(img, s)) {
+            let o = (slot - self.code_lo) as usize;
+            owner[o..].iter_mut().take(w).filter(|b| **b == 0).for_each(|b| *b = 4);
+        }
+        owner
     }
 
     /// Recursive descent from every queued address. Call targets in .text become functions.

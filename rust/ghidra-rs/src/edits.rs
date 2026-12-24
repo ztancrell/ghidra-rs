@@ -218,7 +218,8 @@ pub fn recover_functions(p: &mut Project, out: &mut dyn Write) -> Res<()> {
 }
 
 /// ClearFalseNoReturn.java: clears the no-return flag of every function whose flow reaches a
-/// RET without a call, decodes what follows its calls and regrows the callers, to a fixpoint.
+/// RET without a call, decodes what follows its calls and those of its thunks and regrows the callers,
+/// to a fixpoint.
 /// There are no fall-through overrides and no defined data to clear here.
 pub fn clear_false_noreturn(p: &mut Project, out: &mut dyn Write) -> Res<()> {
     // A RET reached through jumps and fall-through alone, no call on the way.
@@ -310,14 +311,17 @@ pub fn clear_false_noreturn(p: &mut Project, out: &mut dyn Write) -> Res<()> {
         let mut next = p.an.funcs.first().copied();
         while let Some(f) = next {
             next = p.an.funcs.range(f + 1..).next().copied();
-            if !p.an.noreturn.contains(&f) || p.thunked(f).is_some() || !reaches_ret(p, f) {
+            let thunk = p.an.thunk_of.contains_key(&f) || p.thunked(f).is_some();
+            if !p.an.is_noreturn(f) || thunk || !reaches_ret(p, f) {
                 continue;
             }
+            // the calls of its thunks too: the override of a call follows the flag here, where Java's
+            // stays on those
+            let refs: Vec<_> = p.an.flag_group(f).into_iter().flat_map(|g| p.refs_to(g)).collect();
             p.set_noreturn(f, false);
             again = true;
             cleared += 1;
             let mut callers = BTreeSet::new();
-            let refs = p.refs_to(f);
             for &(from, _) in &refs {
                 if !p.an.insns.contains_key(&from) || mnemonic(p, from) != "CALL" {
                     continue;
@@ -337,7 +341,7 @@ pub fn clear_false_noreturn(p: &mut Project, out: &mut dyn Write) -> Res<()> {
         }
     }
     // Whatever stays flagged, for review: no RET on any path the listing shows.
-    for &f in p.an.funcs.iter().filter(|f| p.an.noreturn.contains(f)) {
+    for &f in p.an.funcs.iter().filter(|f| p.an.is_noreturn(**f)) {
         writeln!(out, "{f:08x},{},kept,", name(p, f)).map_err(io)?;
     }
     out.flush().map_err(io)?;
@@ -366,11 +370,12 @@ pub fn fold_slot_fragments(p: &mut Project, original: &str, rewrites: &str, out:
         removed: usize,
     }
     impl Fold<'_, '_> {
-        fn unthunk(&mut self, g: u64) {
+        fn unthunk(&mut self, g: u64) -> Res<()> {
             if self.p.thunked(g).is_some() {
-                self.p.set_thunk(g, None);
+                self.p.set_thunk(g, None)?;
                 self.owners.insert(g);
             }
+            Ok(())
         }
 
         fn clear_override(&mut self, a: u64) {
@@ -397,7 +402,7 @@ pub fn fold_slot_fragments(p: &mut Project, original: &str, rewrites: &str, out:
             }
             for g in from {
                 if self.p.thunked(g) == Some(entry) {
-                    self.unthunk(g);
+                    self.unthunk(g)?;
                 }
                 self.owners.insert(g);
             }
@@ -533,7 +538,7 @@ pub fn fold_slot_fragments(p: &mut Project, original: &str, rewrites: &str, out:
                 continue;
             }
             s.owners.insert(owner);
-            s.unthunk(owner);
+            s.unthunk(owner)?;
             let reached = s.walk(exit, owner)?;
             flow.entry(owner).or_default().extend(reached);
         }
@@ -556,7 +561,7 @@ pub fn fold_slot_fragments(p: &mut Project, original: &str, rewrites: &str, out:
                 continue;
             }
             if s.p.thunked(a).is_some_and(|target| !s.original.contains(&target)) {
-                s.unthunk(a);
+                s.unthunk(a)?;
             }
             if s.p.thunked(a).is_some() {
                 continue;

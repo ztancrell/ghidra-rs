@@ -7,7 +7,7 @@ use crate::analysis::Image;
 use object::elf;
 
 /// The warning of `analyze` on a RISC-V file: the loader and the flow are all that is ported.
-const NOT_PORTED: &str = "not ported for RISC-V: Function Start Search (riscv_gc_patterns.xml), the RISC-V address analyzer (RISCVAddressAnalyzer.java), the thunks of the PLT stubs, the pointers of `.got`, switch tables, GCC Exception Handlers' call sites and landing pads (the disassembly at the FDEs and the references to code are made), Function ID, DWARF";
+const NOT_PORTED: &str = "not ported for RISC-V: the RISC-V address analyzer (RISCVAddressAnalyzer.java), the thunks of the PLT stubs, the pointers of `.got`, switch tables, GCC Exception Handlers' call sites and landing pads (the disassembly at the FDEs and the references to code are made), Function ID, DWARF";
 
 pub static RV64: Language = Language {
     id: "RISCV:LE:64:default",

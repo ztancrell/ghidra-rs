@@ -1,14 +1,24 @@
 //! Constant Propagation (ConstantPropagationAnalyzer): the fold's walks of whole functions.
 
-use super::{Analysis, Flow, Fold, Image, Ins};
+use super::{Analysis, Flow, Fold, Image, Ins, Refs};
 use crate::sleigh::Sleigh;
 use std::collections::HashSet;
+
+/// The threads to walk on: `GHIDRA_RS_THREADS`, else one a core.
+pub(super) fn threads() -> usize {
+    std::env::var("GHIDRA_RS_THREADS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+        .max(1)
+}
 
 impl Analysis {
     // lean: the walk below stays for ARM, MIPS, PowerPC and RISC-V, whose Java analyzers override
     // hooks that are not ported. Upgrade: an `Evaluator` for each, then this walk goes
-    /// Constant Propagation: `constant_references` (constprop.rs) where the analyzer of the
-    /// processor is ported, else this older stand-in.
+    /// Constant Propagation where the analyzer of the processor is ported (constprop.rs): it runs in
+    /// the queue of `run`, so only the instructions no walk had are left, those of a store's edits.
+    /// Else this older stand-in, over the whole program.
     ///
     /// Ghidra's ConstantPropagationAnalyzer: `SymbolicPropogator.flowConstants` from every
     /// function entry over its body, with the registers of the entry as symbols. Each path
@@ -21,14 +31,14 @@ impl Analysis {
     /// instructions of a body are then the ones these walks find (all of them, where several
     /// walks or functions visit an instruction), in place of the local fold's.
     pub fn propagate(&mut self, img: &Image, sl: &Sleigh) {
-        let n = std::env::var("GHIDRA_RS_THREADS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
-            .max(1);
-        if let Some(conv) = self.conventions.clone() {
-            return self.constant_references(img, sl, &conv, n);
+        if self.conventions.is_some() {
+            let funcs = self.funcs.clone();
+            let (mut owner, mut log) = (self.listing(img), self.not_walked());
+            self.walk_new(img, sl, &mut sl.new_parse(), &mut owner, &mut Refs::default(), &mut log, 0);
+            self.funcs = funcs;
+            return;
         }
+        let n = threads();
         let funcs: Vec<u64> = self.funcs.iter().copied().filter(|f| self.bodies.contains_key(f)).collect();
         // merged in function order, so the result does not depend on the thread count. The
         // walks run a chunk of functions at a time and each chunk is merged before the next, so
@@ -167,13 +177,82 @@ impl Analysis {
                         break;
                     }
                     Flow::Return => break,
-                    Flow::Call if ins.target.is_some_and(|t| self.noreturn.contains(&t)) => break,
-                    Flow::CallInd if ins.slot.is_some_and(|s| self.noreturn.contains(&s)) => break,
+                    // getFallThrough: null under a CALL_RETURN override
+                    Flow::Call | Flow::CallInd if self.call_return(a, ins) => break,
                     _ => {}
                 }
                 a += ins.len as u64;
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::analysis::{Analysis, Image, Section};
+    use crate::sleigh::Sleigh;
+
+    /// The Stack analyzer's walk does not read a function pointer from writable memory far away, so
+    /// it loses ESP at the call; it reads one from read-only memory, and Constant Propagation's
+    /// walk both.
+    #[test]
+    fn stack_walk_distrusts_far_writable_memory() {
+        let mut code = vec![
+            0x6a, 0x01, // 401000 PUSH 1
+            0xa1, 0x00, 0x30, 0x40, 0x00, // 401002 MOV EAX,[0x403000]
+            0xff, 0xd0, // 401007 CALL EAX
+            0x90, // 401009 NOP
+            0xc3, // 40100a RET
+        ];
+        code.resize(0x20, 0);
+        code.extend([0xc2, 0x04, 0x00]); // 401020 RET 0x4
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        for (readonly, stack_and, want) in [(false, true, None), (true, true, Some(0)), (false, false, Some(0))] {
+            let section = |name: &str, exec, readonly, addr, data| Section {
+                name: name.into(),
+                exec,
+                readonly,
+                zero_tail: 0,
+                addr,
+                data,
+            };
+            let data = 0x401020u32.to_le_bytes().to_vec();
+            let sections = vec![
+                section(".text", true, true, 0x401000, code.clone()),
+                section(".data", false, readonly, 0x403000, data),
+            ];
+            let img = Image { sections, ..Image::default() };
+            let an = Analysis::run(&img, &sl, &[0x401000, 0x401020], true).unwrap();
+            let mut esp = None;
+            an.flow_walk(&img, &sl, &mut sl.new_parse(), 0x401000, stack_and, &mut |a, fold| {
+                if a == 0x401009 {
+                    esp = fold.stack_offset(an.reg_space, an.sp, 4, an.sp);
+                }
+            });
+            assert_eq!(esp, want, "read-only {readonly}, the stack's walk {stack_and}");
+        }
+    }
+
+    /// A call of a marked function that kept its fallthrough (`fallthru`), or has the override NONE,
+    /// is walked past.
+    #[test]
+    fn the_walk_goes_past_a_call_that_falls_through() {
+        let mut code = vec![0xe8, 0x1b, 0x00, 0x00, 0x00, 0x90, 0xc3]; // 401000 CALL 0x401020; NOP; RET
+        code.resize(0x20, 0);
+        code.push(0xc3); // 401020 RET
+        let text =
+            Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: code };
+        let img = Image { sections: vec![text], ..Image::default() };
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let base = Analysis::run(&img, &sl, &[0x401000, 0x401020], true).unwrap();
+        for (fallthru, over, want) in [(false, None, false), (true, None, true), (false, Some(false), true)] {
+            let mut an = base.clone();
+            an.noreturn.insert(0x401020);
+            an.fallthru.extend(fallthru.then_some(0x401000));
+            an.overrides.extend(over.map(|o| (0x401000, o)));
+            let out = an.flow_walk(&img, &sl, &mut sl.new_parse(), 0x401000, false, &mut |_, _| {});
+            assert_eq!(out.iter().any(|o| o.0 == 0x401005), want, "{fallthru} {over:?}");
+        }
     }
 }

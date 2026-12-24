@@ -584,6 +584,21 @@ pub fn call_fixups(
         .collect())
 }
 
+/// The call fixups the Call-Fixup Installer (301) has set where Constant Propagation (596) runs:
+/// those of the functions that names of the loader and thunks give one, before Function ID (799).
+/// `names`: target -> fixup, `pcode`: fixup -> its p-code.
+pub(crate) fn early_fixups(
+    img: &Image,
+    an: &Analysis,
+    names: &HashMap<String, String>,
+    pcode: &HashMap<String, Vec<crate::sleigh::PcodeOp>>,
+) -> crate::analysis::Fixups {
+    name_functions(img, an, &BTreeMap::new(), &Protos::default())
+        .iter()
+        .filter_map(|(&f, func)| Some((f, (true, pcode.get(fixup_of(names, &func.name)?)?.clone()))))
+        .collect()
+}
+
 impl Exporter<'_> {
     fn writable(&self, a: u64) -> bool {
         (!self.img.is_elf() && a >= TEB.0) || self.img.block_of(a).is_some_and(|s| !s.readonly && s.name != "Headers")
@@ -1242,23 +1257,32 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u64, Applied>, prot
         let raw = exports.get(&f).copied().or_else(|| fid.get(&f).map(|a| a.name.as_str()));
         if let Some(raw) = raw {
             func.name_from(raw, img.is_elf());
-        } else if let Some(i) = an.bodies.get(&f).and_then(|b| an.thunk_jump(f, b)) {
+        } else if let Some(&mark) = an.thunks.get(&f).filter(|t| t.is_none_or(|t| t != f && an.funcs.contains(&t))) {
+            // the mark of the store wins (`Project::thunked`)
+            func.thunked = mark;
+        } else {
             // a thunk: one jump to a function or through an import slot, also after an entry
             // instruction without p-code (Analysis::thunk_jump)
-            match (i.flow, i.target, i.slot) {
-                (Flow::Jump, Some(t), _) if t != f && an.funcs.contains(&t) => func.thunked = Some(t),
-                (Flow::JumpInd, _, Some(s)) if img.imports.contains_key(&s) => func.import = Some(s),
+            let jump = an.bodies.get(&f).and_then(|b| an.thunk_jump(f, b));
+            match jump.map(|i| (i.flow, i.target, i.slot)) {
+                Some((Flow::Jump, Some(t), _)) if t != f && an.funcs.contains(&t) => func.thunked = Some(t),
+                Some((Flow::JumpInd, _, Some(s))) if img.imports.contains_key(&s) => func.import = Some(s),
                 // through a pointer that holds a function's entry (SecuROM's slots)
-                (Flow::JumpInd, _, Some(s)) => {
+                Some((Flow::JumpInd, _, Some(s))) => {
                     func.thunked = img.read_ptr(s).filter(|t| *t != f && an.funcs.contains(t))
                 }
                 _ => {}
             }
+            // a thunk of more than one instruction, as CreateFunctionCmd made it: a compare before
+            // the jump
+            if func.thunked.is_none() && func.import.is_none() {
+                func.thunked = an.stored_thunk(f);
+            }
         }
         // the label of a labelled start pattern is the primary symbol, ahead of Function ID's
-        // name (`analysis::start_label`); a symbol that has the label in its name keeps it
+        // name (`Analysis::start_labels`); a symbol that has the label in its name keeps it
         // (`setFunctionLabel`, FunctionStartAnalyzer.java:356-361)
-        if let Some((label, _)) = crate::analysis::start_label(img, f) {
+        if let Some(label) = an.start_labels.get(&f).map(String::as_str) {
             if func.name != label && !exports.get(&f).is_some_and(|e| e.contains(label)) {
                 func.name = label.to_string();
             }
@@ -1296,16 +1320,19 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u64, Applied>, prot
     funcs
 }
 
-/// Java's CALL_RETURN flow override at the instruction `i` of function `f`: a jump to another
-/// function is a call followed by a return (Ghidra's Shared Return Calls analyzer; a thunk's
-/// jump is not), and so is a call of a function that does not return (the no-return analyzers).
-fn call_return(an: &Analysis, funcs: &BTreeMap<u64, Func>, f: Option<u64>, i: &Ins) -> bool {
-    if f.and_then(|f| funcs.get(&f)).is_some_and(|x| x.thunked.is_some() || x.import.is_some()) {
+/// Java's CALL_RETURN flow override at the instruction `i` at `a`, of function `f`: a jump to another
+/// function is a call followed by a return (Ghidra's Shared Return Calls analyzer; the jump
+/// that is a thunk's whole body is not, the jump that ends a longer thunk is:
+/// `Analysis::thunked_addr`), and so is a call of a function that does not return (the
+/// no-return analyzers).
+fn call_return(an: &Analysis, funcs: &BTreeMap<u64, Func>, f: Option<u64>, a: u64, i: &Ins) -> bool {
+    let one_jump = |f: u64| an.bodies.get(&f).is_some_and(|b| an.thunk_jump(f, b).is_some());
+    if f.is_some_and(|f| funcs.get(&f).is_some_and(|x| x.thunked.is_some() || x.import.is_some()) && one_jump(f)) {
         return false;
     }
     match i.flow {
         Flow::Jump => i.target.is_some_and(|t| Some(t) != f && an.funcs.contains(&t)),
-        Flow::Call => i.target.is_some_and(|t| an.noreturn.contains(&t)),
+        Flow::Call => an.call_return(a, i),
         Flow::CallInd => i.slot.is_some_and(|s| an.noreturn.contains(&s)),
         _ => false,
     }
@@ -1327,7 +1354,7 @@ fn owners(an: &Analysis) -> HashMap<u64, u64> {
 pub fn call_returns(img: &Image, an: &Analysis, fid: &BTreeMap<u64, Applied>) -> BTreeSet<u64> {
     let funcs = name_functions(img, an, fid, &Protos::default());
     let owner = owners(an);
-    an.insns.iter().filter(|(a, i)| call_return(an, &funcs, owner.get(a).copied(), i)).map(|(&a, _)| a).collect()
+    an.insns.iter().filter(|(a, i)| call_return(an, &funcs, owner.get(a).copied(), **a, i)).map(|(&a, _)| a).collect()
 }
 
 /// `ApplyFunctionDataTypesCmd.getValidName`: the last identifier of a symbol's name.
@@ -1677,7 +1704,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     // reference from outside it stays)
     let mut after_noreturn: HashSet<u64> = HashSet::new();
     for (&a, i) in &an.insns {
-        if i.flow != Flow::Call || !i.target.is_some_and(|t| an.noreturn.contains(&t)) {
+        if i.flow != Flow::Call || !an.call_return(a, i) {
             continue;
         }
         let mut todo = vec![a + u64::from(i.len)];
@@ -1686,7 +1713,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
             if an.funcs.contains(&x) || !after_noreturn.insert(x) {
                 continue;
             }
-            if j.falls_through() && !(j.flow == Flow::Call && j.target.is_some_and(|t| an.noreturn.contains(&t))) {
+            if j.falls_through() && !(j.flow == Flow::Call && an.call_return(x, j)) {
                 todo.push(x + u64::from(j.len));
             }
             if matches!(j.flow, Flow::Jump | Flow::CondJump) {
@@ -1861,9 +1888,9 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         let func = ex.funcs[&f].clone();
         let end = func.thunked.unwrap_or(f);
         // a labelled start pattern with `noreturn` (`__break`) marks the function as well
-        let noreturn = an.noreturn.contains(&f)
+        let noreturn = an.is_noreturn(f)
             || func.import.is_some_and(|s| an.noreturn.contains(&s))
-            || crate::analysis::start_label(img, f).is_some_and(|l| l.1);
+            || an.start_noreturn.contains(&f);
         let size = ex.func_size(f);
         // an import without a prototype of the archives has the purge the loader gave it
         let loader = match func.import {
@@ -2337,7 +2364,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
 
     // flow overrides (`call_return`)
     for (&a, i) in &an.insns {
-        if call_return(an, &ex.funcs, owner.get(&a).copied(), i) {
+        if call_return(an, &ex.funcs, owner.get(&a).copied(), a, i) {
             writeln!(out, "override\t{a:x}\tCALL_RETURN")?;
         }
     }
@@ -2556,5 +2583,141 @@ mod tests {
             "<mapsym><symbol name=\"a\" cat=\"0\" index=\"0x0\"><typeref name=\"undefined4\"/></symbol>\
              <mapsym><symbol name=\"local_8\" cat=\"-1\"><type/></symbol>"
         ));
+    }
+
+    /// The facts go by the flags as Java has them: a thunk's no-return flag is its end's, and a call
+    /// that kept its fallthrough has no CALL_RETURN.
+    #[test]
+    fn no_return_facts_of_a_thunk_marked_before_it_was_one() {
+        let mut data = vec![0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]; // 401000 CALL 0x401010; RET
+        data.resize(0x10, 0);
+        data.extend([0xeb, 0x0e]); // 401010 JMP 0x401020
+        data.resize(0x20, 0);
+        data.push(0xc3); // 401020 RET
+        let text = crate::analysis::Section {
+            name: ".text".into(),
+            exec: true,
+            readonly: true,
+            zero_tail: 0,
+            addr: 0x401000,
+            data,
+        };
+        let img = Image { sections: vec![text], ..Image::default() };
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let mut an = Analysis::run(&img, &sl, &[0x401000, 0x401010, 0x401020], true).unwrap();
+        an.noreturn.insert(0x401010);
+        assert_eq!(call_returns(&img, &an, &BTreeMap::new()), BTreeSet::from([0x401000]));
+        an.fallthru.insert(0x401000);
+        assert_eq!(call_returns(&img, &an, &BTreeMap::new()), BTreeSet::new());
+        let inputs = Inputs {
+            exports: None,
+            fid: &BTreeMap::new(),
+            protos: None,
+            analyzed: None,
+            purges: &HashMap::new(),
+            cspec: crate::analysis::X86_WIN_CSPEC,
+            strings: None,
+            dwarf: &BTreeMap::new(),
+            dwarf_types: &HashMap::new(),
+            archive: None,
+            eh_sites: None,
+            dwarf_pre: &[],
+        };
+        let mut out = Vec::new();
+        export(&img, &an, &sl, &inputs, &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        let func = out.lines().find(|l| l.starts_with("func\t401010\t")).unwrap();
+        assert!(!func.contains("noreturn=\"true\""), "{func}");
+    }
+
+    /// A thunk that compares before its jump is one until something unthunks it (FunctionDB.isThunk),
+    /// also when an edit clears the jump; a mark of the store wins.
+    #[test]
+    fn a_thunk_of_the_facts_is_one_until_the_store_says_no() {
+        let mut data = vec![0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]; // 401000 CALL 0x401010; RET
+        data.resize(0x10, 0);
+        // 401010 CMP byte ptr [0x401040],0; JMP 0x401030
+        data.extend([0x80, 0x3d, 0x40, 0x10, 0x40, 0x00, 0x00, 0xeb, 0x17]);
+        data.resize(0x20, 0);
+        data.extend([0xeb, 0x0e]); // 401020 JMP 0x401030
+        data.resize(0x30, 0);
+        data.push(0xc3); // 401030 RET
+        data.resize(0x48, 0);
+        let text = crate::analysis::Section {
+            name: ".text".into(),
+            exec: true,
+            readonly: true,
+            zero_tail: 0,
+            addr: 0x401000,
+            data,
+        };
+        let img = Image { sections: vec![text], ..Image::default() };
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let base = Analysis::run(&img, &sl, &[0x401000, 0x401010, 0x401020, 0x401030], true).unwrap();
+        let thunked = |records: &str| {
+            let mut an = base.clone();
+            let store = format!("{}{records}", crate::store::Store::default());
+            crate::store::Store::parse(&store).unwrap().apply(&mut an, &img, &sl).unwrap();
+            let funcs = name_functions(&img, &an, &BTreeMap::new(), &Protos::default());
+            [0x401010, 0x401020].map(|f| funcs[&f].thunked)
+        };
+        assert_eq!(thunked(""), [Some(0x401030); 2]);
+        // the jump is gone
+        assert_eq!(thunked("clear 0x00401017-0x00401018\n"), [Some(0x401030); 2]);
+        assert_eq!(thunked("thunk 0x00401010 off\nthunk 0x00401020 off\n"), [None; 2]);
+        assert_eq!(thunked("thunk 0x00401010 0x00401000\nthunk 0x00401020 0x00401000\n"), [Some(0x401000); 2]);
+    }
+
+    /// `__break` of x86win_patterns.xml (`CC`, `validcode="function" noreturn="true"`): a store that
+    /// turns the mark off wins, one that makes a thunk of the function leaves it
+    /// (FunctionDB.setNoReturn, setThunkedFunction), and a function the store makes gets the label
+    /// and the mark (FunctionStartFuncAnalyzer).
+    #[test]
+    fn a_start_pattern_and_the_edits_of_a_store() {
+        use crate::store::{Project, Store};
+        let mut data = vec![0xe8, 0x1b, 0x00, 0x00, 0x00, 0x75, 0x39, 0xc3]; // CALL 0x401020; JNZ 0x401040; RET
+        for (at, code) in [(0x10, [0xcc, 0xc3]), (0x20, [0xeb, 0x0e]), (0x30, [0xc3, 0x00]), (0x40, [0xcc, 0xc3])] {
+            data.resize(at, 0);
+            data.extend(code); // INT3; RET, JMP 0x401030, RET, INT3; RET
+        }
+        let text = crate::analysis::Section {
+            name: ".text".into(),
+            exec: true,
+            readonly: true,
+            zero_tail: 0,
+            addr: 0x401000,
+            data,
+        };
+        let img = Image { sections: vec![text], ..Image::default() };
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let base = Analysis::run(&img, &sl, &[0x401000, 0x401010, 0x401020, 0x401030], true).unwrap();
+        let marks = |an: &Analysis| {
+            let funcs = name_functions(&img, an, &BTreeMap::new(), &Protos::default());
+            let marked = |f: &u64| an.is_noreturn(*f) || an.start_noreturn.contains(f);
+            let named = funcs.iter().filter(|(_, x)| x.name == "__break");
+            named.map(|(f, _)| (*f, marked(f))).collect::<Vec<_>>()
+        };
+        let after = |records: &str| {
+            let mut an = base.clone();
+            Store::parse(&format!("{}{records}", Store::default())).unwrap().apply(&mut an, &img, &sl).unwrap();
+            marks(&an)
+        };
+        assert_eq!(after(""), [(0x401010, true)]);
+        assert_eq!(after("noreturn 0x00401010 off\n"), [(0x401010, false)]);
+        assert_eq!(after("thunk 0x00401010 off\n"), [(0x401010, true)]);
+        assert_eq!(after("thunk 0x00401020 0x00401010\n")[0], (0x401010, true));
+        assert_eq!(after("function 0x00401040 create\n"), [(0x401010, true), (0x401040, true)]);
+        assert_eq!(
+            after("noreturn 0x00401040 off\nfunction 0x00401040 create\n"),
+            [(0x401010, true), (0x401040, false)]
+        );
+        // the edits as they are made, and their store
+        let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+        p.set_thunk(0x401020, Some(0x401010)).unwrap();
+        assert_eq!(marks(&p.an)[0], (0x401010, true));
+        p.set_noreturn(0x401010, false);
+        assert_eq!(marks(&p.an)[0], (0x401010, false));
+        let store = p.finish(base.clone()).unwrap();
+        assert_eq!(after(store.to_string().split_once('\n').unwrap().1)[0], (0x401010, false));
     }
 }

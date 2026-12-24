@@ -17,7 +17,7 @@ const OP_SEGMENTOP: u8 = 67;
 
 /// The part of a reference's RefType the command asks about.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Ref {
+pub(super) enum Ref {
     /// a flow: a call (isCall) or a jump (isJump: direct, conditional or computed)
     Flow { call: bool },
     /// a data reference; `rw`: READ or WRITE (a memory operand), else DATA (an immediate, a pointer)
@@ -157,14 +157,14 @@ impl Analysis {
     }
 
     /// The references from the instruction at `a` (Instruction.getReferencesFrom).
-    fn refs_from(&self, a: u64) -> Vec<(u64, Ref)> {
+    pub(super) fn refs_from(&self, a: u64) -> Vec<(u64, Ref)> {
         let Some(i) = self.insns.get(&a) else { return Vec::new() };
         let mut out = Vec::new();
         match i.flow {
             Flow::Jump | Flow::CondJump => out.extend(i.target.map(|t| (t, Ref::Flow { call: false }))),
             Flow::Call => out.extend(i.target.map(|t| (t, Ref::Flow { call: true }))),
-            Flow::CallInd => out.extend(i.computed.map(|t| (t, Ref::Flow { call: true }))),
-            Flow::JumpInd => out.extend(i.computed.map(|t| (t, Ref::Flow { call: false }))),
+            Flow::CallInd => out.extend(self.computed_target(i).map(|t| (t, Ref::Flow { call: true }))),
+            Flow::JumpInd => out.extend(self.computed_target(i).map(|t| (t, Ref::Flow { call: false }))),
             Flow::Fall | Flow::Return => {}
         }
         out.extend(self.tables.get(&a).into_iter().flatten().map(|&t| (t, Ref::Flow { call: false })));
@@ -334,8 +334,8 @@ impl Analysis {
     }
 
     /// FindNoReturnFunctionsAnalyzer.added, the "Repair Flow Damage" step: for each address the
-    /// analyzer found (`found`, also the protected set with the analysis manager's protected
-    /// locations, none for a PE), ClearFlowAndRepairCmd on its repair locations. Returns the
+    /// analyzer found (`found`, also the protected set, with the analysis manager's protected
+    /// locations: `Analysis::protected`, Function Start Search's), ClearFlowAndRepairCmd on its repair locations. Returns the
     /// addresses of instructions cleared or handed to codeDefined, which the instruction
     /// analyzers see again.
     pub(super) fn repair_flow_damage(
@@ -346,11 +346,12 @@ impl Analysis {
         let mut again = BTreeSet::new();
         cx.data_ptrs = self.data_ptr_targets(cx.img);
         let mut refs = self.refs_to(cx.img);
+        let protected: BTreeSet<u64> = found.union(&self.protected).copied().collect();
         for &entry in found {
             let starts = self.repair_locations(cx, &refs, entry)?;
             if !starts.is_empty() {
                 cx.counts.runs += 1;
-                self.clear_flow_and_repair(cx, &refs, &starts, found, &mut again);
+                self.clear_flow_and_repair(cx, &refs, &starts, &protected, &mut again);
                 refs = self.refs_to(cx.img);
             }
         }
@@ -411,6 +412,7 @@ impl Analysis {
             self.remove_function(f, cx);
         }
         for &a in clear {
+            self.call_refs.remove(&a);
             if let Some(i) = self.insns.remove(&a) {
                 let o = (a - self.code_lo) as usize;
                 cx.owner[o..o + i.len as usize].fill(0);

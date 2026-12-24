@@ -231,7 +231,8 @@ fn vtable_call_through_symbolic_store_x86_32() {
 
 // Whole-function constant propagation: a vtable stored to the stack must survive a call to a
 // `RET 4` function (the callee's purge) and a join, so `CALL [EAX+4]` gets its target. The
-// local fold of discovery, which knows no purges yet, loses ESP at the call.
+// local fold of discovery loses ESP at the call; Constant Propagation runs in the queue (596), after
+// the purges (500).
 #[test]
 fn propagation_survives_call_purge_and_join_x86_32() {
     let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
@@ -262,9 +263,7 @@ fn propagation_survives_call_purge_and_join_x86_32() {
         ],
         ..Image::default()
     };
-    let mut an = Analysis::run(&img, &sl, &[0x401000, 0x401030, 0x401040], true).unwrap();
-    assert_eq!(an.insns[&0x401019].computed, None);
-    an.disassemble(&img, &sl, &[], true);
+    let an = Analysis::run(&img, &sl, &[0x401000, 0x401030, 0x401040], true).unwrap();
     assert_eq!(an.insns[&0x401019].computed, Some(0x401040));
     assert!(an.insns[&0x401019].refs.contains(&0x402004));
 }
@@ -658,4 +657,173 @@ fn discover_functions_arm() {
     assert_eq!([an.body_size(0x1_0000), an.body_size(0x1_0010), an.body_size(0x1_0020)], [12, 4, 8]);
     assert_eq!(an.insns.len(), 8);
     assert!(!an.insns.contains_key(&0x1_0028));
+}
+
+// The code behind a pointer of a mixed table calls a function the analysis found not to return, and
+// what follows the call is no code: valid all the same, as isValidSubroutine stops at every function
+// marked so far (PseudoDisassembler.checkNonReturning), not only at the imports.
+#[test]
+fn code_behind_a_pointer_may_end_in_a_call_that_does_not_return() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let mut text = vec![0xe8, 0x3b, 0x00, 0x00, 0x00, 0xc3]; // 401000 CALL 0x401040; 401005 RET, a function
+    text.resize(0x40, 0xcc);
+    text.extend([0xff, 0x15, 0x00, 0x21, 0x40, 0x00]); // 401040 CALL [ExitProcess]
+    text.resize(0x60, 0xcc);
+    text.extend([
+        0x74, 0x07, // 401060 JZ 0x401069
+        0xe8, 0xd9, 0xff, 0xff, 0xff, // 401062 CALL 0x401040
+        0x0f, 0x04, 0xc3, // 401067 no code; 401069 RET
+    ]);
+    text.resize(0x80, 0xcc);
+    let mut data = Vec::new();
+    for w in [0x402020u32, 0x401060, 0x402024, 0x401000] {
+        data.extend(w.to_le_bytes());
+    }
+    data.resize(0x110, 0);
+    let img = Image {
+        sections: vec![
+            Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: text },
+            Section { name: ".rdata".into(), exec: false, readonly: true, zero_tail: 0, addr: 0x402000, data },
+        ],
+        imports: [(0x402100, ("KERNEL32.DLL".into(), "ExitProcess".into()))].into(),
+        ..Image::default()
+    };
+    let an = Analysis::run(&img, &sl, &[0x401000, 0x401005], false).unwrap();
+    assert!(an.is_noreturn(0x401040));
+    assert_eq!(an.table_slots.get(&0x402004), Some(&0x401060));
+    assert!(an.insns.contains_key(&0x401062) && an.insns.contains_key(&0x401069));
+}
+
+// The same on ARM, for a pointer of the loader (`Image::elf_pointers`).
+#[test]
+fn code_behind_a_pointer_may_end_in_a_call_that_does_not_return_arm() {
+    let mut sl = Sleigh::arm_load(&Sleigh::arm_sla_path()).unwrap();
+    let mut words = [0u32; 16];
+    words[0] = 0xeb00_0002; // 10000 bl 0x10010
+    words[1] = 0xe12f_ff1e; // 10004 bx lr, a function
+    words[4] = 0xeb00_0002; // 10010 bl 0x10020
+    words[8] = 0xeaff_fffe; // 10020 b 0x10020: `abort`
+    words[12] = 0x0a00_0001; // 10030 beq 0x1003c
+    words[13] = 0xebff_fff5; // 10034 bl 0x10010
+    words[14] = 0xffff_ffff; // 10038 no code
+    words[15] = 0xe12f_ff1e; // 1003c bx lr
+    let section = |name: &str, exec, addr, words: &[u32]| {
+        let data = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        Section { name: name.into(), exec, readonly: true, zero_tail: 0, addr, data }
+    };
+    let img = Image {
+        sections: vec![section(".text", true, 0x1_0000, &words), section(".got", false, 0x2_0000, &[0x1_0030])],
+        lang: &ghidra_rs::lang::arm::ARM,
+        format: ghidra_rs::analysis::Format::Elf,
+        elf_funcs: vec![(0x1_0020, "abort".into())],
+        elf_pointers: vec![(0x2_0000, 0x1_0030)],
+        ..Image::default()
+    };
+    img.program_context(&mut sl).unwrap();
+    let an = Analysis::run(&img, &sl, &[0x1_0000, 0x1_0004, 0x1_0020], false).unwrap();
+    assert!(an.is_noreturn(0x1_0010));
+    assert!(an.insns.contains_key(&0x1_0034) && an.insns.contains_key(&0x1_003c));
+}
+
+// RTTI Analyzer makes the functions of the vftables itself (EHDataTypeUtilities.createFunctionIfNeeded),
+// so the no-return analyzer sees them, and Repair Flow Damage does not clear one behind a call that
+// does not return.
+#[test]
+fn a_function_of_a_vftable_behind_a_no_return_call_stays() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let mut text = vec![0xc3]; // 401000 RET
+    text.resize(0x40, 0);
+    text.extend([0xff, 0x15, 0x00, 0x21, 0x40, 0x00]); // 401040 CALL [ExitProcess]
+    text.resize(0x60, 0);
+    text.extend([0xe8, 0xdb, 0xff, 0xff, 0xff, 0x33, 0xc0, 0xc3]); // 401060 CALL 0x401040; 401065 XOR EAX,EAX; RET
+    for to in [0xcbu8, 0xbb, 0xab] {
+        text.resize((0x40 - 5 - to as i8 as i32) as usize, 0);
+        text.extend([0xe8, to, 0xff, 0xff, 0xff, 0xcc]); // 401070, 401080, 401090 CALL 0x401040; INT3
+    }
+    text.resize(0xa0, 0);
+    let mut data = Vec::new();
+    // the CompleteObjectLocator's address, the vftable
+    for w in [0x402040u32, 0x401060, 0x401065, 0x401070, 0x401080, 0x401090, 0] {
+        data.extend(w.to_le_bytes());
+    }
+    data.resize(0x4c, 0);
+    data.extend(0x402060u32.to_le_bytes()); // its type descriptor
+    data.resize(0x68, 0);
+    data.extend(b".?AVfoo@@\0");
+    data.resize(0x110, 0);
+    let img = Image {
+        sections: vec![
+            Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: text },
+            Section { name: ".rdata".into(), exec: false, readonly: true, zero_tail: 0, addr: 0x402000, data },
+        ],
+        imports: [(0x402100, ("KERNEL32.DLL".into(), "ExitProcess".into()))].into(),
+        ..Image::default()
+    };
+    let an = Analysis::run(&img, &sl, &[0x401000], false).unwrap();
+    assert!(an.is_noreturn(0x401040));
+    assert_eq!(an.bodies.get(&0x401065), Some(&vec![0x401065, 0x401067]));
+}
+
+// Create Thunks takes the stub of `.plt.sec` for a thunk, stepping over the ENDBR64 (getThunkedAddr),
+// before the no-return analyzer looks at a function that calls it in a loop and nothing else.
+#[test]
+fn a_loop_around_abort_does_not_return() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86-64")).unwrap();
+    let mut text = vec![0xe8, 0x1b, 0x00, 0x00, 0x00, 0xc3]; // 401000 CALL 0x401020; 401005 RET, a function
+    text.resize(0x20, 0xcc);
+    text.extend([0x90, 0xe8, 0x1a, 0x00, 0x00, 0x00, 0xeb, 0xf9]); // 401020 NOP; 401021 CALL 0x401040; JMP 0x401021
+    text.resize(0x40, 0xcc);
+    text.extend([0xf3, 0x0f, 0x1e, 0xfa, 0xf2, 0xff, 0x25, 0xb5, 0x2f, 0x00, 0x00]); // ENDBR64; BND JMP [0x404000]
+    text.resize(0x50, 0xcc);
+    let img = Image {
+        sections: vec![
+            Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: text },
+            Section {
+                name: ".got".into(),
+                exec: false,
+                readonly: false,
+                zero_tail: 0,
+                addr: 0x404000,
+                data: vec![0; 8],
+            },
+        ],
+        lang: &ghidra_rs::lang::x86::X86_64,
+        format: ghidra_rs::analysis::Format::Elf,
+        imports: [(0x404000, ("".into(), "abort".into()))].into(),
+        ..Image::default()
+    };
+    let an = Analysis::run(&img, &sl, &[0x401000, 0x401005], false).unwrap();
+    assert_eq!(an.slot_thunk(0x401040), Some(0x404000));
+    assert!(an.is_noreturn(0x401020));
+}
+
+// EntryPointAnalyzer makes the functions at the entries in address order (an AddressSet): the code
+// two of them jump back to is the lower one's, whatever the order they are given in.
+#[test]
+fn functions_at_the_entries_are_made_in_address_order() {
+    let mut sl = Sleigh::arm_load(&Sleigh::arm_sla_path()).unwrap();
+    let mut words = [0u32; 10];
+    words[0] = 0xe12f_ff1e; // 10000 bx lr
+    (words[4], words[5]) = (0xe3a0_0001, 0xeaff_fff9); // 10010 mov r0,#1; b 0x10000
+    (words[8], words[9]) = (0xe3a0_0002, 0xeaff_fff5); // 10020 mov r0,#2; b 0x10000
+    let data = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let img = Image {
+        sections: vec![Section {
+            name: ".text".into(),
+            exec: true,
+            readonly: true,
+            zero_tail: 0,
+            addr: 0x1_0000,
+            data,
+        }],
+        lang: &ghidra_rs::lang::arm::ARM,
+        format: ghidra_rs::analysis::Format::Elf,
+        ..Image::default()
+    };
+    img.program_context(&mut sl).unwrap();
+    for seeds in [[0x1_0010, 0x1_0020], [0x1_0020, 0x1_0010]] {
+        let an = Analysis::run(&img, &sl, &seeds, false).unwrap();
+        assert_eq!(an.bodies[&0x1_0010], [0x1_0000, 0x1_0010, 0x1_0014], "{seeds:x?}");
+        assert_eq!(an.bodies[&0x1_0020], [0x1_0020, 0x1_0024], "{seeds:x?}");
+    }
 }

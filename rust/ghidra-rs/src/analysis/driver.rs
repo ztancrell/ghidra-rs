@@ -1,10 +1,11 @@
 //! `Analysis::run`: the task queue (`queue.rs`) and the order the analyzers run in, as Ghidra's
 //! auto-analysis orders them.
 
-use super::noreturn::{ELF_NORETURN, KNOWN_NORETURN};
-use super::start_search::start_patterns;
+use super::constprop::Listing;
+use super::noreturn::{listed_noreturn, ELF_NORETURN, PE_NORETURN};
+use super::start_search::{StartPass, StartPatterns};
 use super::{ptr_value, repair, Analysis, Flow, Format, Image, Refs};
-use crate::lang::{CallRules, StartSearch};
+use crate::lang::CallRules;
 use crate::queue::{priority, Analyzer, Kind, Manager};
 use crate::sleigh::Sleigh;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -42,10 +43,14 @@ impl Analysis {
             aarch64_switch_misses: BTreeSet::new(),
             arm_switch_misses: BTreeSet::new(),
             computed_calls: BTreeSet::new(),
+            call_refs: HashMap::new(),
             possible_starts: BTreeSet::new(),
+            protected: BTreeSet::new(),
             conventions: None,
             decomp_switch: Default::default(),
-            start_after_defined: BTreeSet::new(),
+            start_potential: BTreeSet::new(),
+            start_labels: BTreeMap::new(),
+            start_noreturn: BTreeSet::new(),
             bodies: BTreeMap::new(),
             table_slots: BTreeMap::new(),
             frame_refs: Vec::new(),
@@ -147,15 +152,16 @@ impl Analysis {
         an.warnings.extend(img.macho_notes.iter().map(|n| format!("Mach-O loader: {n}")));
         // not on a PRX: Java reads no import of one, so no stub is no-return there by its name
         for (slot, (_, name)) in img.imports.iter().filter(|_| img.format == Format::Pe) {
-            if KNOWN_NORETURN.contains(&name.as_str()) {
+            // NoReturnFunctionAnalyzer with PEFunctionsThatDoNotReturn
+            if listed_noreturn(PE_NORETURN, name) {
                 an.noreturn.insert(*slot);
             }
         }
-        // PowerPC and AArch64: the pointers the ELF loader made of the `.got*` entries are pointer data, and
+        // PowerPC, AArch64, RISC-V: the pointers the ELF loader made of the `.got*` entries are pointer data, and
         // GCC Exception Handlers' references to code are the listing's (Repair Flow Damage goes
         // by both); the analyzer's disassembly is its task below.
-        // lean: not on x86-64, where Java has the same markup and analyzer. Upgrade: there too,
-        // measured on its samples
+        // lean: not on the other languages, where Java has the same markup and analyzer
+        // (`Language::eh_frame_refs`). Upgrade: there too; x86-64 was measured, and some samples lose
         let frames = if lang.eh_frame_refs { crate::gccexcept::frames(img) } else { Default::default() };
         if lang.eh_frame_refs {
             an.table_slots.extend(img.elf_pointers.iter().copied());
@@ -233,6 +239,8 @@ impl Analysis {
                 }
             }
         }
+        // the pattern files of Function Start Search for the language and its compiler spec
+        let pats = StartPatterns::of(lang)?;
         // Discovery's analyzers, run by Ghidra's task queue at Ghidra's priorities. Disassembly
         // and Subroutine References (a function at each call target) are `descend`, inside the
         // analyzer that brings the code.
@@ -240,16 +248,20 @@ impl Analysis {
         enum Task {
             EhFrames,
             EntryPoints,
+            StartPreSearch,
             StartSearch,
             Rtti,
             AddressTables,
             StartSearchAfterData,
             StartSearchAfterCode,
+            StartSearchFunc,
             SharedReturns,
             SlotJumps,
             Purge,
             StartDelayed,
             Constants,
+            ConstantWalks,
+            ComputedCalls,
             Reference,
         }
         let analyzer = |name, kind, priority, id| Analyzer { name, kind, priority, id };
@@ -257,12 +269,9 @@ impl Analysis {
             // Not Java's analyzers, the old discovery at their priorities (to port):
             // - Disassemble Entry Points: EntryPointAnalyzer's do-later set (suspect entries,
             //   REFERENCE_ANALYSIS.before()) is not modelled; all seeds go in at 200.
-            // - Function Start Search (402): one search, disassembly inline, skipping covered
-            //   bytes and repeating until nothing is new; Java searches once and queues
-            //   DisassembleCommand and CreateFunctionCmd at priority - 2 and - 1.
-            // - Function Start Search After Data (898): the same full sweep, ignoring its set;
-            //   Java's FunctionStartDataPostAnalyzer searches only the added data for the
-            //   after="data" patterns, and its notify set here is the table targets, not new data.
+            // Function Start Search (402) and After Data (898) are Java's
+            // (`Analysis::start_task`); After Data does nothing where no pattern must follow
+            // data (Java has no such analyzer then).
             // with External Entry References: the seeds
             analyzer("Disassemble Entry Points", Kind::Byte, priority::BLOCK_ANALYSIS, Task::EntryPoints),
             analyzer("Function Start Search", Kind::Byte, priority::CODE_ANALYSIS + 2, Task::StartSearch),
@@ -277,25 +286,26 @@ impl Analysis {
             // CODE_ANALYSIS.before().before(): on each batch of functions added or with a changed body
             analyzer("Shared Return Calls", Kind::Function, priority::CODE_ANALYSIS - 2, Task::SharedReturns),
             analyzer("X86 Function Callee Purge", Kind::Function, priority::FUNCTION_ANALYSIS, Task::Purge),
-            // ConstantPropagationAnalyzer (REFERENCE_ANALYSIS.before() x4) on each batch: only its
-            // jumps through a pointer, with the thunks the Reference analyzer makes of them
-            analyzer("Constant Reference Analyzer", Kind::Function, priority::REFERENCE_ANALYSIS - 4, Task::SlotJumps),
+            // the thunks the Reference analyzer makes of jumps through a pointer. Where the
+            // constant analyzer is not ported, at its place, with its disassembly of their targets
+            analyzer(
+                "Reference, thunks through a pointer",
+                Kind::Function,
+                priority::REFERENCE_ANALYSIS - if an.conventions.is_some() { 0 } else { 4 },
+                Task::SlotJumps,
+            ),
             // PossibleDelayedFunctionCreator (DATA_ANALYSIS.after(), FunctionStartAnalyzer.java:
             // 986-1010), which a Function Start Search schedules once on its
-            // `<possiblefuncstart/>` matches (MIPS, and x86 with x86win_patterns.xml)
+            // `<possiblefuncstart/>` matches
             analyzer("Function Start Search delayed", Kind::OneTime, priority::DATA_ANALYSIS + 1, Task::StartDelayed),
         ];
-        // FunctionStartPostAnalyzer (FunctionStartPostAnalyzer.java:28-30,
+        // FunctionStartPostAnalyzer (FunctionStartPostAnalyzer.java:28-49,
         // DATA_TYPE_PROPOGATION.before().before()): the search again, over the instructions
-        // added. It runs where a pattern must follow code (canAnalyze, hasCodeConstraints):
-        // x86win_patterns.xml has `after="defined"`.
-        // lean: not on x86-64, whose `<funcstart after="defined"/>` patterns are not applied
-        // (`start_search_gcc64`). Upgrade: with those patterns
-        let after_code = matches!(lang.start_search, StartSearch::X86Win);
-        // AArch64: AARCH64_LE_patterns.xml has `after="defined"` too; the instructions added
-        // are tracked for it (`told`), the x86-32 Reference analyzer below does not run
-        let told_code = after_code || matches!(lang.start_search, StartSearch::Patterns(_));
-        if told_code {
+        // added. It runs where a pattern must follow code or data (canAnalyze,
+        // hasCodeConstraints || hasDataConstraints); the instructions added are tracked for
+        // it (`told`)
+        let search_code = pats.after_code || pats.after_data;
+        if search_code {
             analyzers.push(analyzer(
                 "Function Start Search After Code",
                 Kind::Instruction,
@@ -303,14 +313,39 @@ impl Analysis {
                 Task::StartSearchAfterCode,
             ));
         }
-        if after_code {
+        // FunctionStartPreFuncAnalyzer (BLOCK_ANALYSIS.before(), FunctionStartPreFuncAnalyzer.java:
+        // 44-49), where `prepatternconstraints.xml` names a file for the language
+        if !pats.pre.is_empty() {
+            let at = priority::BLOCK_ANALYSIS - 1;
+            analyzers.push(analyzer("Function Start Pre Search", Kind::Byte, at, Task::StartPreSearch));
+        }
+        // FunctionStartFuncAnalyzer (FUNCTION_ANALYSIS.before().before(),
+        // FunctionStartFuncAnalyzer.java:30-34), where a pattern stands at a function
+        // (hasFunctionStartConstraints)
+        if pats.at_function {
+            let at = priority::FUNCTION_ANALYSIS - 2;
+            analyzers.push(analyzer("Function Start Search, at functions", Kind::Function, at, Task::StartSearchFunc));
+        }
+        // x86-32, the language of X86 Function Callee Purge
+        if lang.callee_purge {
             // OperandReferenceAnalyzer ("Reference", an INSTRUCTION_ANALYZER at
             // REFERENCE_ANALYSIS, OperandReferenceAnalyzer.java:133-138): on the instructions
             // each task added.
-            // lean: not on x86-64, where the instructions added are not tracked (`told`) and
-            // the pass after the queue (`disassemble` with constants) stands in. Upgrade: there too
+            // lean: not on x86-64, where the pass after the queue (`disassemble` with constants)
+            // stands in. Upgrade: there too
             analyzers.push(analyzer("Reference", Kind::Instruction, priority::REFERENCE_ANALYSIS, Task::Reference));
         }
+        // ConstantPropagationAnalyzer (an INSTRUCTION_ANALYZER at REFERENCE_ANALYSIS.before() x4) on
+        // the instructions each task added, and what the Reference analyzer does at the computed
+        // calls it found: Subroutine References again, which makes the functions
+        // (OperandReferenceAnalyzer.java:274-284)
+        let walks = an.conventions.is_some();
+        if walks {
+            let (at, kind) = (priority::REFERENCE_ANALYSIS, Kind::Instruction);
+            analyzers.push(analyzer("Constant Reference Analyzer", kind, at - 4, Task::ConstantWalks));
+            analyzers.push(analyzer("Reference, computed calls", kind, at, Task::ComputedCalls));
+        }
+        let told_code = search_code || walks;
         // the Reference task's: the references of the instructions it has seen, and the code
         // pointers in data it has asked about
         let (mut op_refs, mut asked) = (Refs::default(), HashSet::new());
@@ -361,27 +396,32 @@ impl Analysis {
                 }
             }
         }
-        // AARCH64 ELF PLT Thunks (a byte analyzer at FORMAT_ANALYSIS: the first to run), and
-        // the patterns of Function Start Search
-        let pattern_sets = match lang.start_search {
-            StartSearch::Patterns(xml) => start_patterns(xml)?,
-            _ => Vec::new(),
-        };
+        // AARCH64 ELF PLT Thunks (a byte analyzer at FORMAT_ANALYSIS: the first to run)
         if let Some(plt_thunks) = lang.plt_thunks {
             let made = plt_thunks(&mut an, img)?;
             mgr.notify(Kind::Function, &made);
         }
         mgr.notify(Kind::Byte, &exec().map(|s| s.addr).collect());
-        // AutoAnalysisManager.reAnalyzeAll tells the instruction and the data task lists of the
-        // whole program too: Function Start Search After Code and After Data are queued from the
-        // start, in this order, and the first call of each has all of memory
-        if matches!(lang.start_search, StartSearch::Patterns(_)) {
+        // AutoAnalysisManager.reAnalyzeAll (AutoAnalysisManager.java:325-348) tells the
+        // instruction analyzers of the whole program where it has instructions by then (an ELF
+        // whose `.plt` the loader disassembled; a PE has none), and the data analyzers where it
+        // has defined data (the headers, in every format). Function Start Search After Code and
+        // After Data are then queued from the start, in this order, and that first call has all
+        // of memory; without it After Code's first call has the instructions added so far.
+        // What a loader disassembles and this one does not (`ElfMachine::code_at_load`) counts.
+        // Java's trace of mercs2: After Data's first set is 53,947,130 addresses, After Code's
+        // 7,170,294, the instructions of the program by then (docs/ports/start-search.md)
+        let elf = lang.elf_machine.filter(|_| img.format == Format::Elf);
+        let code_at_load = !an.insns.is_empty() || elf.is_some_and(|m| m.code_at_load(img));
+        if search_code {
             let all: BTreeSet<u64> = exec().map(|s| s.addr).collect();
-            mgr.notify(Kind::Instruction, &all);
+            if code_at_load {
+                mgr.notify(Kind::Instruction, &all);
+            }
             mgr.notify(Kind::Data, &all);
         }
-        // whether After Code and After Data had their first call
-        let mut searched_after = (false, false);
+        // whether After Code and After Data had their call with the whole program
+        let mut searched_after = (!code_at_load, false);
         // with `exact`, only the given functions are made (CreateFunctionCmd)
         let allowed: Option<HashSet<u64>> = exact.then(|| extra.iter().copied().collect());
         // the non-returning functions the bodies go by (FindNoReturnFunctionsAnalyzer's side);
@@ -447,10 +487,13 @@ impl Analysis {
                 // turn, queues its disassembly at 899 and comes back for the rest of its set
                 // (scheduleOneTimeAnalysis), and Data Reference runs at 602 in between.
                 // Upgrade: background commands in the queue, and one table a turn
-                Task::AddressTables if after_code => {
+                Task::AddressTables if lang.callee_purge => {
                     op_refs.dests.extend(an.table_slots.values());
+                    // the checks go by every mark, the disassembly by the imports'
+                    std::mem::swap(&mut an.noreturn, &mut body_noreturn);
                     let mut targets = an.address_tables(img, sl, &mut p, &mut owner, &mut op_refs);
                     targets.extend(an.pointer_targets(img, sl, &mut p, &owner, &op_refs, &BTreeSet::new(), &mut asked));
+                    std::mem::swap(&mut an.noreturn, &mut body_noreturn);
                     targets.retain(|&t| owner[(t - an.code_lo) as usize] == 0);
                     data.extend(&targets);
                     queue.append(&mut targets);
@@ -472,69 +515,38 @@ impl Analysis {
                     queue.append(&mut tables_queue);
                     an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
                 }
-                // ARM, ARM_LE_patterns.xml (`analysis/arm.rs`): the search of the executable
-                // blocks (402), then again around the instructions (After Code) and the data
-                // (After Data) each task added (898)
-                Task::StartSearch | Task::StartSearchAfterCode | Task::StartSearchAfterData
-                    if lang.mode_bit.is_some() && matches!(lang.start_search, StartSearch::Patterns(_)) =>
-                {
-                    let around = (!matches!(task, Task::StartSearch)).then_some(&set);
-                    let hits = an.start_hits_arm(img, sl, &mut p, &owner, &pattern_sets, around);
-                    an.start_apply(img, sl, &mut p, &mut owner, &mut queue, hits, false);
-                    mgr.notify(Kind::OneTime, &an.possible_starts);
-                }
-                // AArch64, AARCH64_LE_patterns.xml: Function Start Search (402), After Code (898,
-                // FunctionStartPostAnalyzer: the file has `after="defined"`) and After Data (898,
-                // FunctionStartDataPostAnalyzer) are one search (FunctionStartAnalyzer.added) on
-                // three schedules. The first call of each has the whole program, searched as the
-                // program is then: After Code's takes the starts that the code and functions made
-                // since allow, After Data's those right after the functions After Code's made (a
-                // function above ends checkAlreadyInFunctionAbove's question of references). A
-                // later call of After Code has the instructions added.
-                // lean: a later call of After Data searches nothing: its set is the data added,
-                // and no analyzer here defines data in an AArch64 executable block. Upgrade: the
-                // data added, with a sample that has data in `.text`
-                Task::StartSearch | Task::StartSearchAfterCode | Task::StartSearchAfterData
-                    if matches!(lang.start_search, StartSearch::Patterns(_)) =>
-                {
-                    let first = match task {
-                        Task::StartSearch => true,
-                        Task::StartSearchAfterCode => !std::mem::replace(&mut searched_after.0, true),
-                        _ => !std::mem::replace(&mut searched_after.1, true),
+                // Function Start Search (FunctionStartAnalyzer.added, `analysis/start_search.rs`)
+                // on its five schedules: Pre Search (199, the prepattern files), the search
+                // (402), After Code and After Data (898; After Data's first call has the whole
+                // program, After Code's where the image has code at load) and the function
+                // variant (498, at the functions made where an earlier search left a breadcrumb)
+                Task::StartPreSearch
+                | Task::StartSearch
+                | Task::StartSearchAfterCode
+                | Task::StartSearchAfterData
+                | Task::StartSearchFunc => {
+                    let (pass, whole) = match task {
+                        Task::StartPreSearch => (StartPass::Pre, true),
+                        Task::StartSearch => (StartPass::Search, true),
+                        Task::StartSearchAfterCode => {
+                            (StartPass::AfterCode, !std::mem::replace(&mut searched_after.0, true))
+                        }
+                        Task::StartSearchAfterData => {
+                            (StartPass::AfterData, !std::mem::replace(&mut searched_after.1, true))
+                        }
+                        _ => (StartPass::Functions, false),
                     };
-                    let addrs: Vec<u64> = match task {
-                        _ if first => exec().flat_map(|s| s.addr..s.addr + s.data.len() as u64).collect(),
-                        Task::StartSearchAfterCode => set.iter().copied().collect(),
-                        _ => Vec::new(),
-                    };
-                    let pure = if matches!(task, Task::StartSearch) { HashSet::new() } else { an.pure_data_refs() };
-                    let hits = an.start_hits_aarch64(img, sl, &mut p, &owner, &pattern_sets, addrs.into_iter(), &pure);
-                    an.start_apply(img, sl, &mut p, &mut owner, &mut queue, hits, false);
-                    mgr.notify(Kind::OneTime, &an.possible_starts);
-                }
-                // neither Allegrex_patterns.xml nor PPC_BE_patterns.xml has an after="data" pattern
-                Task::StartSearchAfterData if matches!(lang.start_search, StartSearch::Pairs(_)) => {}
-                // the `<patternpairs>` of the pattern file (`<possiblefuncstart/>`): Allegrex's, and
-                // the two of PPC_BE_patterns.xml, whose `<pattern>`s are not applied
-                // (`start_search_mips`)
-                Task::StartSearch if matches!(lang.start_search, StartSearch::Pairs(_)) => {
-                    if let StartSearch::Pairs(xml) = lang.start_search {
-                        an.start_search_mips(xml, img, sl, &mut p, &mut owner, &mut queue)?;
+                    // FunctionStartDataPostAnalyzer.canAnalyze: a pattern must follow data
+                    if pass != StartPass::AfterData || pats.after_data {
+                        an.start_task(img, sl, &mut p, &mut owner, &mut queue, &pats, pass, &set, whole);
                         mgr.notify(Kind::OneTime, &an.possible_starts);
                     }
                 }
-                // ARM: ARM_LE_patterns.xml is not ported
-                Task::StartSearch | Task::StartSearchAfterData if matches!(lang.start_search, StartSearch::None) => {}
-                // x86win_patterns.xml is the PE's, x86-64gcc_patterns.xml the ELF's
-                Task::StartSearch | Task::StartSearchAfterData if matches!(lang.start_search, StartSearch::Gcc64) => {
-                    an.start_search_gcc64(img, sl, &mut p, &mut owner, &mut queue)?
-                }
-                Task::StartSearchAfterCode if !after_code => {}
                 // ARM: the constant analyzer and the Reference analyzers behind it, the
                 // language's hook (`analysis/arm.rs`); the data it defines goes to After Data
                 Task::Constants if lang.constants.is_some() => {
                     if let Some(hook) = lang.constants {
-                        data.extend(hook(&mut an, img, sl, &mut p, &mut owner, &mut queue));
+                        data.extend(hook(&mut an, img, sl, &mut p, &mut owner, &mut queue, &mut body_noreturn));
                     }
                 }
                 // MIPS: the code Java disassembles at the code addresses instructions make
@@ -568,12 +580,12 @@ impl Analysis {
                 // lean: Java queues the disassembly and the Data Reference analyzer at
                 // REFERENCE_ANALYSIS.after().after(); both run inside this task, since the
                 // queue has no background commands and no analyzer here lies between 600 and
-                // 602. The references are the local fold's: the constant analyzer's
-                // (`propagate`) and `address_tables` still come after the queue, in
-                // `disassemble`. Upgrade: background commands; `propagate` in the queue
+                // 602. Upgrade: background commands
                 Task::Reference => {
                     op_refs.dests.extend(an.table_slots.values());
                     let log: Vec<u64> = set.iter().copied().collect();
+                    // the checks go by every mark, the disassembly by the imports'
+                    std::mem::swap(&mut an.noreturn, &mut body_noreturn);
                     // checkedTargets is the call's own
                     let targets =
                         an.operand_targets(img, sl, &mut p, &mut owner, &mut op_refs, &mut HashSet::new(), &log);
@@ -583,7 +595,22 @@ impl Analysis {
                     // found, then the pointers'
                     queue.extend(an.pointer_targets(img, sl, &mut p, &owner, &op_refs, &slots, &mut asked));
                     queue.extend(targets.into_iter().rev());
+                    std::mem::swap(&mut an.noreturn, &mut body_noreturn);
                     an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
+                }
+                Task::ConstantWalks => {
+                    let mut cx = Listing {
+                        p: &mut p,
+                        owner: &mut owner,
+                        refs: &mut op_refs,
+                        noreturn: &body_noreturn,
+                        log: Vec::new(),
+                    };
+                    an.constant_references(img, sl, &mut cx, &set);
+                }
+                Task::ComputedCalls => {
+                    let called = an.called_by_reference(&set);
+                    an.funcs.extend(called);
                 }
                 Task::StartDelayed => {
                     // no function where a conditional reference comes in, or inside a function
@@ -596,20 +623,6 @@ impl Analysis {
                         .collect();
                     an.funcs.extend(new);
                 }
-                // x86win_patterns.xml. Function Start Search: one search of the executable
-                // blocks, as the program is before any of its matches is disassembled
-                Task::StartSearch => {
-                    let all = exec().flat_map(|s| s.addr..s.addr + s.data.len() as u64);
-                    let hits = an.start_hits_x86(img, &owner, all, &HashSet::new());
-                    an.start_apply(img, sl, &mut p, &mut owner, &mut queue, hits, true);
-                    mgr.notify(Kind::OneTime, &an.possible_starts);
-                }
-                Task::StartSearchAfterCode => {
-                    let hits = an.start_hits_x86(img, &owner, set.iter().copied(), &an.pure_data_refs());
-                    an.start_apply(img, sl, &mut p, &mut owner, &mut queue, hits, false);
-                    mgr.notify(Kind::OneTime, &an.possible_starts);
-                }
-                Task::StartSearchAfterData => an.start_search(img, sl, &mut p, &mut owner, &mut queue),
                 // SharedReturnAnalyzer takes "assume contiguous functions" from the language
                 // (ARM's `.pspec`: off): without it no function is made at a jump's target
                 Task::SharedReturns if !lang.contiguous_functions => {}
@@ -633,12 +646,117 @@ impl Analysis {
             if !matches!(task, Task::Purge) {
                 let known = std::mem::replace(&mut an.noreturn, std::mem::take(&mut body_noreturn));
                 let mut defined = BTreeSet::new();
+                // EntryPointAnalyzer makes the functions at its entries itself, and RttiAnalyzer those of
+                // the vftables (createFunctionIfNeeded). lean: in address order, which is not Java's: an
+                // ELF's symbols have functions of one byte by then, and those get their bodies in the
+                // order of a HashSet (fixDummyFunctionBodies), so which of two functions gets the code
+                // they share can differ. Upgrade: that order. Every other
+                // function of the task is made after the no-return analyzer has had the task's
+                // instructions: FindNoReturnFunctionsAnalyzer runs at DISASSEMBLY + 2, ahead of
+                // Subroutine References and of a search's CreateFunctionCmd (CODE_ANALYSIS). So
+                // a call it looks at is in no function yet, and any read or write of the code
+                // behind it is evidence (hasInconsistentRefsTo, "Data Reference after call")
+                {
+                    let own: Vec<u64> = match task {
+                        Task::EntryPoints => seeds.iter().copied().collect::<BTreeSet<u64>>().into_iter().collect(),
+                        Task::Rtti => rtti.clone(),
+                        _ => Vec::new(),
+                    };
+                    for f in own {
+                        if an.create_function(f, allowed.as_ref(), &mut Vec::new(), &mut defined)
+                            && !pats.main.is_empty()
+                        {
+                            an.pattern_thunk(img, &pats.main, f);
+                        }
+                    }
+                }
+                // CreateThunkAnalyzer ("Create Thunks", BLOCK_ANALYSIS + 2; FunctionAnalyzer with
+                // createOnlyThunks): the target of a call that getThunkedAddr takes for a thunk
+                // is made a function ahead of the no-return analyzer, and with it the function
+                // it is a thunk of. An entry instruction without p-code is stepped over, as in
+                // `thunked_addr` (the ENDBR64 of `.plt.sec`). A call of its own fallthrough is left
+                // out (fallthroughCall).
+                // lean: the targets of every call, where Java reads the calls of the
+                // instructions added; a jump through a slot is a thunk here only at an import.
+                // Upgrade: the task's instructions, and the references of a slot
+                if an.funcs.iter().any(|f| !an.bodies.contains_key(f)) {
+                    let called: HashSet<u64> = an
+                        .insns
+                        .iter()
+                        .filter(|(a, i)| i.flow == Flow::Call && i.target != Some(**a + i.len as u64))
+                        .filter_map(|(_, i)| i.target)
+                        .collect();
+                    let thunk = |f: u64| {
+                        let import = |i: &super::Ins| {
+                            i.flow == Flow::JumpInd && i.slot.is_some_and(|s| img.imports.contains_key(&s))
+                        };
+                        let first = an.insns.get(&f).and_then(|i| match i.nop {
+                            true => an.insns.get(&(f + i.len as u64)),
+                            false => Some(i),
+                        });
+                        an.thunked_addr(f).is_some() || first.is_some_and(import)
+                    };
+                    let early: Vec<u64> = an
+                        .funcs
+                        .iter()
+                        .copied()
+                        .filter(|f| !an.bodies.contains_key(f) && called.contains(f) && thunk(*f))
+                        .collect();
+                    for f in early {
+                        if an.create_function(f, allowed.as_ref(), &mut Vec::new(), &mut defined)
+                            && !pats.main.is_empty()
+                        {
+                            an.pattern_thunk(img, &pats.main, f);
+                        }
+                    }
+                }
+                let mut found = an.find_noreturn(&mut defined, &mut noreturn_seen, &int3);
+                {
+                    // Repair Flow Damage, then what its disassembly feeds: Subroutine References'
+                    // functions at the new calls, the no-return analyzer on the instructions
+                    // cleared, re-disassembled or handed to codeDefined
+                    let mut cx =
+                        repair::Repair::new(img, sl, &mut p, &mut owner, allowed.as_ref(), &mut defined, &mut repair);
+                    while !found.is_empty() {
+                        let before = an.funcs.clone();
+                        let again = an.repair_flow_damage(&mut cx, &found)?;
+                        if again.is_empty() {
+                            break;
+                        }
+                        noreturn_seen.retain(|a| !again.contains(a));
+                        // codeDefined: every instruction analyzer has them again, also where the code is
+                        // back before the task ends
+                        for a in &again {
+                            if let Some(t) = a.checked_sub(an.code_lo).and_then(|o| told.get_mut(o as usize)) {
+                                *t = false;
+                            }
+                        }
+                        let new: Vec<u64> =
+                            an.funcs.difference(&before).copied().filter(|f| !an.bodies.contains_key(f)).collect();
+                        for f in new {
+                            an.create_function(f, allowed.as_ref(), &mut Vec::new(), cx.changed);
+                        }
+                        found = an.find_noreturn(cx.changed, &mut noreturn_seen, &int3);
+                    }
+                }
+                // a function whose entry the repair cleared is none: CreateFunctionCmd finds no
+                // instruction there
+                an.funcs.retain(|f| an.bodies.contains_key(f) || an.insns.contains_key(f));
                 let new: Vec<u64> = an.funcs.iter().copied().filter(|f| !an.bodies.contains_key(f)).collect();
+                // CreateFunctionCmd.resolveThunk on an entry the constant analyzer has had: its jump
+                // through a pointer has a reference by then
+                let had: BTreeSet<u64> =
+                    new.iter().copied().filter(|f| an.insns.get(f).is_some_and(|i| i.walked)).collect();
                 for f in new {
-                    if an.create_function(f, allowed.as_ref(), &mut Vec::new(), &mut defined)
-                        && !pattern_sets.is_empty()
-                    {
-                        an.pattern_thunk(img, &pattern_sets, f);
+                    if an.create_function(f, allowed.as_ref(), &mut Vec::new(), &mut defined) && !pats.main.is_empty() {
+                        an.pattern_thunk(img, &pats.main, f);
+                    }
+                }
+                if !had.is_empty() {
+                    slot_thunks.extend(an.slot_jumps(img, sl, &mut p, &mut owner, &had));
+                    let ends: Vec<u64> = slot_thunks.iter().map(|t| t.1).collect();
+                    for t in ends {
+                        an.create_function(t, allowed.as_ref(), &mut Vec::new(), &mut defined);
                     }
                 }
                 // CreateFunctionCmd again on the function, now a thunk (functionDefined)
@@ -647,26 +765,6 @@ impl Analysis {
                         an.thunk_of.insert(f, t);
                         defined.insert(f);
                     }
-                }
-                let mut found = an.find_noreturn(&mut defined, &mut noreturn_seen, &int3);
-                // Repair Flow Damage, then what its disassembly feeds: Subroutine References'
-                // functions at the new calls, the no-return analyzer on the instructions
-                // cleared, re-disassembled or handed to codeDefined
-                let mut cx =
-                    repair::Repair::new(img, sl, &mut p, &mut owner, allowed.as_ref(), &mut defined, &mut repair);
-                while !found.is_empty() {
-                    let before = an.funcs.clone();
-                    let again = an.repair_flow_damage(&mut cx, &found)?;
-                    if again.is_empty() {
-                        break;
-                    }
-                    noreturn_seen.retain(|a| !again.contains(a));
-                    let new: Vec<u64> =
-                        an.funcs.difference(&before).copied().filter(|f| !an.bodies.contains_key(f)).collect();
-                    for f in new {
-                        an.create_function(f, allowed.as_ref(), &mut Vec::new(), cx.changed);
-                    }
-                    found = an.find_noreturn(cx.changed, &mut noreturn_seen, &int3);
                 }
                 body_noreturn = std::mem::replace(&mut an.noreturn, known);
                 mgr.notify(Kind::Function, &defined);
@@ -730,13 +828,6 @@ impl Analysis {
                 an.slot_jumps_inside.len()
             ));
         }
-        if !an.start_after_defined.is_empty() {
-            an.warnings.push(format!(
-                "not ported: Function Start Search's `after=\"defined\"` patterns (x86-64gcc_patterns.xml): {} matches at undefined bytes after something defined, no function made, first at 0x{:x}",
-                an.start_after_defined.len(),
-                an.start_after_defined.first().copied().unwrap_or(0)
-            ));
-        }
         if let Some((n, first)) = an.decomp_switch.failures() {
             an.warnings.push(format!(
                 "Decompiler Switch Analysis (hooks::decompiler_switch): the decompiler gave no jump tables for {n} functions with an indirect jump, first {first}"
@@ -783,6 +874,7 @@ impl Analysis {
             ));
         }
         an.body_owner = HashMap::new();
+        an.call_refs = HashMap::new();
         // a thunk's purge is its thunked function's (FunctionDB.getStackPurgeSize)
         let thunked: Vec<(u64, u64)> = an.thunk_of.keys().map(|&f| (f, an.thunked_end(f))).collect();
         let long = thunked.iter().filter(|(_, t)| an.thunk_of.contains_key(t)).count();
@@ -805,6 +897,8 @@ impl Analysis {
             });
             let one_jump = target.is_some_and(|t| t != f && an.funcs.contains(&t));
             match (an.thunk_of.contains_key(&f), one_jump) {
+                // a thunk of more than one instruction is the facts' too (`thunked_addr`)
+                (true, false) if an.thunked_addr(f) == an.thunk_of.get(&f).copied() => (m, o),
                 (true, false) => (m + 1, o),
                 (false, true) => (m, o + 1),
                 _ => (m, o),

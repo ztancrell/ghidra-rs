@@ -231,3 +231,220 @@ fn every_record_round_trips_past_32_bits() {
         assert!(Store::parse(&format!("{H}{record}\n")).unwrap_err().contains(why), "{record}");
     }
 }
+
+// Function.setNoReturn on a thunk sets the flag of the function at its end (FunctionDB.java:1160),
+// and so of every thunk of it. The store gives the same flags again, also where a thunk is made or
+// taken away between two marks, and where a hand-made store marks the thunk alone.
+#[test]
+fn a_mark_on_a_thunk_is_its_ends() {
+    let mut text = vec![0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]; // 401000 CALL 0x401010; RET
+    text.resize(0x10, 0xcc);
+    text.extend([0xeb, 0x0e]); // 401010 JMP 0x401020
+    text.resize(0x20, 0xcc);
+    text.push(0xc3); // 401020 RET
+    text.resize(0x30, 0xcc);
+    text.push(0xc3); // 401030 RET
+    let text = Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: text };
+    let img = Image { sections: vec![text], ..Image::default() };
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let base = Analysis::run(&img, &sl, &[0x401000, 0x401010, 0x401020, 0x401030], true).unwrap();
+    let flags = |an: &Analysis| [0x401010, 0x401020, 0x401030].map(|f| an.is_noreturn(f));
+    let project = || Project::new(&img, &sl, base.clone(), Store::default());
+
+    let mut p = project();
+    p.set_noreturn(0x401010, true);
+    assert_eq!(flags(&p.an), [true, true, false]);
+    p.set_noreturn(0x401020, false);
+    assert_eq!(flags(&p.an), [false, false, false]);
+    assert!(!p.call_return(0x401000));
+    p.finish(base.clone()).unwrap();
+
+    // marked, then made a thunk of a function that returns; and no thunk any more, then marked
+    let mut p = project();
+    p.set_noreturn(0x401010, true);
+    p.set_thunk(0x401010, Some(0x401030)).unwrap();
+    assert_eq!(flags(&p.an), [false, true, false]);
+    p.set_thunk(0x401010, None).unwrap();
+    p.set_noreturn(0x401010, true);
+    assert_eq!(flags(&p.an), [true, true, false]);
+    let store = p.finish(base.clone()).unwrap();
+    let mut again = base.clone();
+    store.apply(&mut again, &img, &sl).unwrap();
+    assert_eq!(flags(&again), [true, true, false]);
+
+    let hand = Store::parse(&format!("{}noreturn 0x00401010 on\n", Store::default())).unwrap();
+    let mut an = base.clone();
+    hand.apply(&mut an, &img, &sl).unwrap();
+    assert_eq!(flags(&an), [true, true, false]);
+}
+
+// Function.getThunkedFunction of a thunk that compares before its jump, as CreateFunctionCmd made it,
+// until something unthunks it (FunctionDB.isThunk): clearing its jump does not.
+#[test]
+fn a_longer_thunk_has_a_thunked_function() {
+    // 401000 CMP byte ptr [0x401040],0; JMP 0x401030
+    let mut text = vec![0x80, 0x3d, 0x40, 0x10, 0x40, 0x00, 0x00, 0xeb, 0x27];
+    text.resize(0x30, 0xcc);
+    text.push(0xc3); // 401030 RET
+    text.resize(0x48, 0);
+    let text = Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: text };
+    let img = Image { sections: vec![text], ..Image::default() };
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let base = Analysis::run(&img, &sl, &[0x401000, 0x401030], true).unwrap();
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    assert_eq!(p.thunked(0x401000), Some(0x401030));
+    p.set_thunk(0x401000, None).unwrap();
+    assert_eq!(p.thunked(0x401000), None);
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    p.clear(0x401007, 0x401008);
+    assert_eq!(p.thunked(0x401000), Some(0x401030));
+    p.set_noreturn(0x401030, true);
+    assert!(p.an.is_noreturn(0x401000));
+    p.finish(base).unwrap();
+}
+
+/// Functions around E, 0x401020: G jumps there, N after a NOP, H from behind it; the calls of G, E and
+/// N each have a RET behind them.
+fn thunks() -> Image {
+    let mut text = vec![0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3, 0xcc, 0xcc]; // 401000 C: CALL G; RET
+    text.extend([0xe8, 0x13, 0x00, 0x00, 0x00, 0xc3, 0xcc, 0xcc]); // 401008 D: CALL E; RET
+    text.extend([0xeb, 0x0e, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc]); // 401010 G: JMP E
+    text.extend([0x90, 0xeb, 0x05, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc]); // 401018 N: NOP; JMP E
+    text.push(0xc3); // 401020 E: RET
+    text.resize(0x30, 0xcc);
+    text.push(0xc3); // 401030 P: RET
+    text.resize(0x40, 0xcc);
+    text.extend([0xeb, 0xde, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc]); // 401040 H: JMP E
+    text.extend([0xe8, 0xcb, 0xff, 0xff, 0xff, 0xc3]); // 401048 M: CALL N; RET
+    let text = Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: text };
+    Image { sections: vec![text], ..Image::default() }
+}
+
+const C: u64 = 0x401000;
+const D: u64 = 0x401008;
+const G: u64 = 0x401010;
+const N: u64 = 0x401018;
+const E: u64 = 0x401020;
+const P: u64 = 0x401030;
+const HI: u64 = 0x401040;
+const M: u64 = 0x401048;
+
+/// The analysis of `thunks` with these functions marked and the code behind the calls of `cut` not
+/// decoded.
+fn marked(img: &Image, sl: &Sleigh, marks: &[u64], cut: &[u64]) -> Analysis {
+    let mut an = Analysis::run(img, sl, &[C, D, G, N, E, P, HI, M], true).unwrap();
+    assert_eq!(an.thunk_of, [(G, E), (N, E), (HI, E)].into());
+    assert!(!an.is_noreturn(E));
+    an.noreturn.extend(marks);
+    for &f in cut {
+        an.insns.remove(&(f + 5));
+    }
+    for f in [C, D, M] {
+        let body = an.body_of(f);
+        an.bodies.insert(f, body);
+    }
+    an
+}
+
+fn replay(text: &str, base: &Analysis, img: &Image, sl: &Sleigh) -> Result<Analysis, String> {
+    let mut an = base.clone();
+    Store::parse(&format!("{}{text}", Store::default())).unwrap().apply(&mut an, img, sl)?;
+    Ok(an)
+}
+
+// The flag of E goes with those of its thunks, and the bodies of what calls any of them: C's grows by
+// the RET that is in the listing already, live and on replay.
+#[test]
+fn a_cleared_mark_regrows_the_callers_of_the_thunks() {
+    let (img, sl) = (thunks(), Sleigh::load(&Sleigh::sla_path("x86")).unwrap());
+    let base = marked(&img, &sl, &[E, G, N, HI], &[]);
+    assert_eq!([C, D, M].map(|f| base.bodies[&f].len()), [1, 1, 1]);
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    p.set_noreturn(E, false);
+    assert_eq!([C, D, M].map(|f| p.an.bodies[&f].len()), [2, 2, 2]);
+    p.finish(base).unwrap();
+}
+
+// ClearFalseNoReturn looks at a function once, with its thunks: the calls of all of them get what is
+// behind them decoded, whichever of the functions comes first, and though N is no one-jump body.
+#[test]
+fn clear_false_noreturn_takes_the_calls_of_the_thunks() {
+    let (img, sl) = (thunks(), Sleigh::load(&Sleigh::sla_path("x86")).unwrap());
+    let base = marked(&img, &sl, &[E, G, N, HI], &[C, D, M]);
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    let mut out = Vec::new();
+    ghidra_rs::edits::clear_false_noreturn(&mut p, &mut out).unwrap();
+    assert_eq!([C, D, M].map(|f| p.an.bodies[&f].len()), [2, 2, 2]);
+    assert!([E, G, N, HI].iter().all(|f| !p.an.is_noreturn(*f)));
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(out.matches(",cleared,").count(), 1, "{out}");
+    p.finish(base).unwrap();
+}
+
+// The flag is one, whichever function a record names, and the last record holds.
+#[test]
+fn a_store_gives_a_mark_to_every_thunk() {
+    let (img, sl) = (thunks(), Sleigh::load(&Sleigh::sla_path("x86")).unwrap());
+    let flags = |an: &Analysis| [G, N, E, HI].map(|f| (an.is_noreturn(f), an.noreturn.contains(&f)));
+    // E marked by its name alone, and one more thunk of it
+    let base = marked(&img, &sl, &[E], &[]);
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    p.set_thunk(P, Some(E)).unwrap();
+    assert!(p.an.is_noreturn(P));
+    p.finish(base).unwrap();
+
+    let base = marked(&img, &sl, &[], &[]);
+    let an = replay("noreturn 0x00401020 on\n", &base, &img, &sl).unwrap();
+    assert_eq!(flags(&an), [(true, true); 4]);
+    assert_eq!([C, D, M].map(|f| an.bodies[&f].len()), [1, 1, 1]);
+    let an = replay("noreturn 0x00401020 off\nnoreturn 0x00401010 on\n", &base, &img, &sl).unwrap();
+    assert_eq!(flags(&an), [(true, true); 4]);
+    let an = replay("noreturn 0x00401010 on\nnoreturn 0x00401020 off\n", &base, &img, &sl).unwrap();
+    assert_eq!(flags(&an), [(false, false); 4]);
+}
+
+// FunctionManagerDB.setThunkedFunction throws where the thunked function is none of the program, and
+// for a loop.
+#[test]
+fn a_thunk_record_needs_its_function() {
+    let (img, sl) = (thunks(), Sleigh::load(&Sleigh::sla_path("x86")).unwrap());
+    let base = marked(&img, &sl, &[], &[]);
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    p.set_thunk(P, Some(E)).unwrap();
+    p.remove_function(E);
+    assert_eq!(p.thunked(P), None);
+    let store = p.finish(base.clone()).unwrap();
+    assert!(!store.to_string().contains("0x00401030 0x00401020"), "{store}");
+
+    let err = |text: &str| replay(text, &base, &img, &sl).err();
+    let why = err("thunk 0x00401030 0x00401031\n").expect("no function there");
+    assert!(why.contains("0x00401031"), "{why}");
+    let why = err("thunk 0x00401020 0x00401030\nthunk 0x00401030 0x00401020\n").expect("a loop");
+    assert!(why.contains("loop"), "{why}");
+}
+
+// The thunk records hold together: E a thunk of H, which was one of E, whatever address comes first.
+#[test]
+fn a_store_turns_a_thunk_around() {
+    let (img, sl) = (thunks(), Sleigh::load(&Sleigh::sla_path("x86")).unwrap());
+    let base = marked(&img, &sl, &[], &[]);
+    let an = replay("thunk 0x00401020 0x00401040\nthunk 0x00401040 off\n", &base, &img, &sl).unwrap();
+    assert_eq!(an.thunk_of, [(G, E), (N, E), (E, HI)].into());
+}
+
+// A function removed and made again has the same thunk live and on replay, so a mark reaches the same
+// functions.
+#[test]
+fn a_function_made_again_keeps_its_thunk_on_replay() {
+    let (img, sl) = (thunks(), Sleigh::load(&Sleigh::sla_path("x86")).unwrap());
+    let base = marked(&img, &sl, &[], &[]);
+    for f in [G, N, E, P] {
+        let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+        p.remove_function(f);
+        assert!(p.create_function(f));
+        p.set_noreturn(f, true);
+        if let Err(why) = p.finish(base.clone()) {
+            panic!("0x{f:08x}: {why}");
+        }
+    }
+}
