@@ -550,18 +550,21 @@ impl<'a> Project<'a> {
     }
 
     /// `Function.getThunkedFunction`: the mark of the store, else derived: a body of one jump
-    /// to a function or through an import slot, or a longer thunk (`Analysis::code_thunk`).
+    /// to a function or through an import slot; else the thunk analysis made (`Analysis::stored_thunk`).
     pub fn thunked(&self, f: u64) -> Option<u64> {
         if let Some(&t) = self.an.thunks.get(&f) {
             return t;
         }
-        let [a] = self.an.bodies.get(&f)?.as_slice() else { return self.an.code_thunk(f) };
-        let i = &self.an.insns[a];
-        match i.flow {
-            Flow::Jump => i.target.filter(|t| *t != f && self.an.funcs.contains(t)),
-            Flow::JumpInd => i.slot.filter(|s| self.img.imports.contains_key(s)),
-            _ => None,
-        }
+        let one_jump = || {
+            let [a] = self.an.bodies.get(&f)?.as_slice() else { return None };
+            let i = &self.an.insns[a];
+            match i.flow {
+                Flow::Jump => i.target.filter(|t| *t != f && self.an.funcs.contains(t)),
+                Flow::JumpInd => i.slot.filter(|s| self.img.imports.contains_key(s)),
+                _ => None,
+            }
+        };
+        one_jump().or_else(|| self.an.stored_thunk(f))
     }
 
     /// The bytes of a function's body (`getBody().getNumAddresses()`).

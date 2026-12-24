@@ -321,10 +321,11 @@ impl Analysis {
         None
     }
 
-    /// The function `f` is a thunk of by its own record (`thunk_of`), while its code still says so: an
-    /// edit may have taken the jump away. This is how a thunk of more than one instruction is known.
-    pub fn code_thunk(&self, f: u64) -> Option<u64> {
-        self.thunk_of.get(&f).copied().filter(|&t| t != f && self.funcs.contains(&t) && self.thunked_addr(f) == Some(t))
+    /// The function `f` is a thunk of by its own record (`thunk_of`). As FunctionDB.isThunk, which reads
+    /// a stored field: until `set_thunk` or a removed function takes it away, also when an edit has
+    /// cleared the jump. This is how a thunk of more than one instruction is known.
+    pub fn stored_thunk(&self, f: u64) -> Option<u64> {
+        self.thunk_of.get(&f).copied().filter(|t| *t != f && self.funcs.contains(t))
     }
 
     /// The jump of a body that is one jump, or one jump after an entry instruction without

@@ -1260,22 +1260,24 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u64, Applied>, prot
         } else if let Some(&mark) = an.thunks.get(&f).filter(|t| t.is_none_or(|t| t != f && an.funcs.contains(&t))) {
             // the mark of the store wins (`Project::thunked`)
             func.thunked = mark;
-        } else if let Some(i) = an.bodies.get(&f).and_then(|b| an.thunk_jump(f, b)) {
+        } else {
             // a thunk: one jump to a function or through an import slot, also after an entry
             // instruction without p-code (Analysis::thunk_jump)
-            match (i.flow, i.target, i.slot) {
-                (Flow::Jump, Some(t), _) if t != f && an.funcs.contains(&t) => func.thunked = Some(t),
-                (Flow::JumpInd, _, Some(s)) if img.imports.contains_key(&s) => func.import = Some(s),
+            let jump = an.bodies.get(&f).and_then(|b| an.thunk_jump(f, b));
+            match jump.map(|i| (i.flow, i.target, i.slot)) {
+                Some((Flow::Jump, Some(t), _)) if t != f && an.funcs.contains(&t) => func.thunked = Some(t),
+                Some((Flow::JumpInd, _, Some(s))) if img.imports.contains_key(&s) => func.import = Some(s),
                 // through a pointer that holds a function's entry (SecuROM's slots)
-                (Flow::JumpInd, _, Some(s)) => {
+                Some((Flow::JumpInd, _, Some(s))) => {
                     func.thunked = img.read_ptr(s).filter(|t| *t != f && an.funcs.contains(t))
                 }
                 _ => {}
             }
-        } else {
             // a thunk of more than one instruction, as CreateFunctionCmd made it: a compare before
             // the jump
-            func.thunked = an.code_thunk(f);
+            if func.thunked.is_none() && func.import.is_none() {
+                func.thunked = an.stored_thunk(f);
+            }
         }
         // the label of a labelled start pattern is the primary symbol, ahead of Function ID's
         // name (`analysis::start_label`); a symbol that has the label in its name keeps it
@@ -2628,9 +2630,10 @@ mod tests {
         assert!(!func.contains("noreturn=\"true\""), "{func}");
     }
 
-    /// A thunk that compares before its jump is one while its code says so; a mark of the store wins.
+    /// A thunk that compares before its jump is one until something unthunks it (FunctionDB.isThunk),
+    /// also when an edit clears the jump; a mark of the store wins.
     #[test]
-    fn a_thunk_of_the_facts_goes_by_the_code_and_the_store() {
+    fn a_thunk_of_the_facts_is_one_until_the_store_says_no() {
         let mut data = vec![0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]; // 401000 CALL 0x401010; RET
         data.resize(0x10, 0);
         // 401010 CMP byte ptr [0x401040],0; JMP 0x401030
@@ -2660,7 +2663,7 @@ mod tests {
         };
         assert_eq!(thunked(""), [Some(0x401030); 2]);
         // the jump is gone
-        assert_eq!(thunked("clear 0x00401017-0x00401018\n"), [None, Some(0x401030)]);
+        assert_eq!(thunked("clear 0x00401017-0x00401018\n"), [Some(0x401030); 2]);
         assert_eq!(thunked("thunk 0x00401010 off\nthunk 0x00401020 off\n"), [None; 2]);
         assert_eq!(thunked("thunk 0x00401010 0x00401000\nthunk 0x00401020 0x00401000\n"), [Some(0x401000); 2]);
     }

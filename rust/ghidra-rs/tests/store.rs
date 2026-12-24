@@ -279,7 +279,7 @@ fn a_mark_on_a_thunk_is_its_ends() {
 }
 
 // Function.getThunkedFunction of a thunk that compares before its jump, as CreateFunctionCmd made it,
-// while its code says so.
+// until something unthunks it (FunctionDB.isThunk): clearing its jump does not.
 #[test]
 fn a_longer_thunk_has_a_thunked_function() {
     // 401000 CMP byte ptr [0x401040],0; JMP 0x401030
@@ -295,9 +295,12 @@ fn a_longer_thunk_has_a_thunked_function() {
     assert_eq!(p.thunked(0x401000), Some(0x401030));
     p.set_thunk(0x401000, None).unwrap();
     assert_eq!(p.thunked(0x401000), None);
-    let mut p = Project::new(&img, &sl, base, Store::default());
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
     p.clear(0x401007, 0x401008);
-    assert_eq!(p.thunked(0x401000), None);
+    assert_eq!(p.thunked(0x401000), Some(0x401030));
+    p.set_noreturn(0x401030, true);
+    assert!(p.an.is_noreturn(0x401000));
+    p.finish(base).unwrap();
 }
 
 /// Functions around E, 0x401020: G jumps there, N after a NOP, H from behind it; the calls of G, E and
