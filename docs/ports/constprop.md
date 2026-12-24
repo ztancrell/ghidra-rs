@@ -175,19 +175,23 @@ ghidra-rs's own discovery (no function list), entries of functions and starts of
 | `ls` AArch64, instructions | 23,666 | 23,453 | 23,453 | 213 | 213 | 7 | 7 |
 | `t1`, `t2`, PIE of both, functions | 88 | 88 | 88 | 0 | 0 | 0 | 0 |
 
+The review fixes (`8781e88e8e`) move only ghidra-rs's extra instructions on mercs2: 91,089.
+
 New in `ls`: 0x115400, 0x115480, 0x115670, 0x117e60; for AArch64: 0x114fc0.
 
-References on mercs2 with Java's function list (both `ls` do not change):
+References on mercs2 with Java's function list (both `ls` do not change), "after" with the review fixes
+(`8781e88e8e`; superseded: 213,792 in both and 16,677 extra at `e4e034a549`):
 
 | class | both, before | both, after | only ghidra-rs, before | after |
 |---|---|---|---|---|
-| all | 210,309 | 213,792 | 18,953 | 16,677 |
-| RW | 93,445 | 93,467 | 3,001 | 2,884 |
-| DATA | 104,194 | 107,493 | 9,230 | 7,082 |
-| CALL | 7,404 | 7,444 | 149 | 132 |
-| JUMP | 5,266 | 5,388 | 6,573 | 6,579 |
+| all | 210,309 | 213,965 | 18,953 | 16,743 |
+| RW | 93,445 | 93,484 | 3,001 | 2,887 |
+| DATA | 104,194 | 107,632 | 9,230 | 7,138 |
+| CALL | 7,404 | 7,448 | 149 | 135 |
+| JUMP | 5,266 | 5,401 | 6,573 | 6,583 |
 
-`--facts` of mercs2, records with ghidra-rs's functions (with Java's):
+`--facts` of mercs2, records with ghidra-rs's functions (with Java's), at `e4e034a549`; not measured again
+after the review fixes:
 
 | record | equal on master, wrong now | wrong on master, equal now |
 |---|---|---|
@@ -211,7 +215,8 @@ names `X87#0`, not traced.
 
 What got worse on mercs2:
 
-- One function that Java and the first slice have is missing, 0x1fa79c8 (see the no-return marks below).
+- One function that Java and the first slice have is missing, 0x1fa79c8 (see the no-return marks below). It is
+  back where `w2-plain-parity` is merged (`5f01107feb`).
   Superseded: 8 were (0x5f91b0, 0x82d7f0 and
   others around 0x5f9c80). Code at 0x20fcc0b that Java refuses was decoded here, and a constant in it
   pointed into 0x5f9c80's body. `valid_subroutine` takes the targets in Java's order now
@@ -227,13 +232,15 @@ What got worse on mercs2:
   (`call_purge`) and the facts ask `is_noreturn` too, and the facts' overrides and the Stack analyzer's walk
   respect `fallthru`. The checks of a possible subroutine go by every mark, not only the names of imports,
   also for the pointers of Create Address Tables and on ARM. 0x1fa79c8, a function of
-  Java's, is no longer found with this rule; 0x255f930 and 0x2562450 are. Not traced.
+  Java's, is no longer found with this rule on this branch alone; 0x255f930 and 0x2562450 are. Not traced.
 - `func`: superseded: 115 functions had other
   locals (0x784260), as the walk that finds the stack slots kept ESP past a call through a pointer in
   writable memory. Java's Stack analyzer takes no value from there: run alone on 0x784260, with the
   callee's purge set to 8 and with or without its COMPUTED_CALL reference, it makes Java's three locals
   only. `decode_ops` has the rule now (`trusted`; VarnodeContext.java:543-558): 119 `func` records
   became equal and none was lost.
+- The repaired code that goes to the analyzers again brings none of the 876 instructions below back: the same
+  876 are lost at `8781e88e8e`.
 - `label`, `data` and `override`: 876 instructions of Java's and the first slice's, in 70 pieces, most in the SecuROM
   sections. The labels are gone with the code; the overrides are `JMP`s to a function in it.
 - `undef` (4) and `string` (2). Not traced.

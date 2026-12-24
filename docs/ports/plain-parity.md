@@ -224,9 +224,13 @@ Gained by cause 2: 0x401630, 0x40dc10, 0x41fca0, 0x424020, 0x446c10, 0x4615a0, 0
 (0x256af90, 0x482b00, 0x544850, 0x553920, 0x73df60, 0x7402c0, 0x740340, 0x7407f0, 0x740870,
 0x740900). They were there until only the operands' own references counted as evidence, which
 moves some marks to a later pass, as in Java; nothing refers to 0x740900 in Java's listing, so
-Function Start Search finds it there. Not traced further: which repair clears them, and whether
-Java's protection of a match that is already an instruction in a function (`codeLocations` takes
-those too, `Analysis::protected` does not) is what keeps them.
+Function Start Search finds it there. Protecting every accepted
+match (`50e856af4e`) brings none of the ten back. Six were traced (0x482b00, 0x544850, 0x73df60, 0x7402c0,
+0x740900, 0x256af90), and none is a match of the patterns searched here; whether one of the patterns of
+x86win_patterns.xml that are not ported (`start_hits_x86`) matches is not checked. The
+search's task makes five of them functions from the code it brings, and its own repair clears 0x544850,
+0x73df60, 0x7402c0 and 0x740900 at once; 0x482b00 and 0x256af90 are no functions any more after the
+Reference analyzer's task. How Java keeps them is not found.
 
 Still different after the fix, in the no-return marks of functions both have: 0x868230
 (`luaD_throw`) is Java's only. Java finds it by `targetOnlyCallsNoReturn`: its call of the
@@ -270,6 +274,42 @@ M500 identical (loud, silent); M8 of 7.
 - Time of the plain analysis with its facts on the desktop: 2 min 27 s at the start, 2 min 31 s
   at the end; Java's import and analysis 618 s.
 
+## After the merge of the constant propagation's fixes and the review fixes (`50e856af4e`)
+
+Desktop, 2026-12-23, one `heavy-run`. "Merge" is `5f01107feb`: this branch with `w2-constprop-queue`
+`8781e88e8e`. Master is `fb32d87776`, built in a target directory of its own.
+
+| own discovery against Java 12.3 | master | `8781e88e8e` | merge | `50e856af4e` |
+|---|---|---|---|---|
+| mercs2, functions both / Java only / ghidra-rs only | 30,107 / 304 / 397 | 30,252 / 159 / 373 | 30,246 / 165 / 319 | the same |
+| mercs2, instructions Java only / ghidra-rs only | 26,728 / 111,647 | 10,711 / 91,089 | 12,536 / 47,417 | the same |
+| mercs2, instructions master has and this lacks | | 876 | 2,937 (699 of the 876) | the same |
+| mercs2, references of 225,248, both / ghidra-rs only | 210,309 / 18,953 | 213,965 / 16,743 | 213,973 / 16,726 | the same |
+| `ls` x86-64, functions both / Java only / ghidra-rs only | 169 / 7 / 6 | 173 / 3 / 6 | 173 / 3 / 6 | 173 / 3 / **18** |
+| `ls` x86-64, instructions Java only / ghidra-rs only | 448 / 18 | 448 / 18 | 448 / 18 | 448 / 5 |
+
+- The review fixes change nothing on mercs2 but a few records. The fair row (385 / 408, M8 6 / 7) and the
+  rows against the project (265 / 499 for 12.3, 261 / 499 for 12.2) have the same functions as at
+  `d4ee02c8db`. In the facts of the fair row 7 `label` and 8 `data` records more are equal, one `undef`
+  record less, and one function less is ghidra-rs's only (125).
+- **Worse: 12 functions more on `ls` x86-64 that Java does not have** (0x107a20, 0x11bbe0 and others), and
+  against master 20 of its fact records are lost and 44 gained, where `8781e88e8e` had 1 and 33. The start
+  search makes them; the repair used to clear them by accident, and protects them now, as Java protects a
+  match. In Java they are code but no functions: each starts an FDE of `.eh_frame`, so GCC Exception
+  Handlers had the code first, and a match there is "already in a function above". That analyzer is off
+  on x86-64 (`Language::eh_frame_refs`). Tried once with it on, not committed: no function is ghidra-rs's
+  only, and 302 instructions Java's only in place of 448.
+- `ls` AArch64: 439 of 439 functions. ARM 278 of 283, PowerPC 414 of 433, MIPS (`mips-elf-ref`) 326 of 338, mipsel
+  312 of 325 and mips64el 260 of 344: the same as master, so the folded evidence that counts there again
+  changes none of them.
+- `CORPORA=m8 tools/bars.sh`: the 57 lines of master. One thread and many write the same references and
+  purges (mercs2, both `ls`) and the same facts (mercs2, `ls` x86-64; AArch64 has no facts).
+- `cargo test --release`: 361 passed, 0 failed, 1 ignored; fmt and `clippy -D warnings` clean.
+- Time of the analysis of mercs2, two runs each with nothing else running: master 82.5 and 82.1 s, here
+  121.6 and 122.2 s (+48%). In a `perf` profile the first cost of both is the scan of `find_noreturn` over
+  every instruction for those it has not seen (`analysis/noreturn.rs`, `let set`), once a task: 17% of
+  the samples on master and 23% here, where the queue has more tasks.
+
 ## What is left
 
 The 20 M500 functions between the fair row and its ceiling, and the one of M8, by cause.
@@ -283,7 +323,7 @@ The 20 M500 functions between the fair row and its ceiling, and the one of M8, b
 | loud: a callee Function ID names with a C++ name | 2 | 0x75ff90, 0x7a54b0 | `FidAnalyzer`, `DemangledFunction.applyTo` | open, as before; at the base commit 502 functions both have carry another name that is no thunk's (`Swap`, `GetX`, `GRefCountBaseImpl` in Java), not all looked at |
 | a vftable symbol here, `PTR_DAT_00b5b030` in Java | 1 | 0x42c340 | `RttiAnalyzer` | not traced |
 | a callee Java has no function at (`func_0x00445750`) | 1 | 0x442c90 | `ClearFlowAndRepairCmd`: Java's listing has 0x445744-0x44586f undefined | not traced |
-| a function this build no longer makes | 1 | 0x740900 | Function Start Search's protected locations, `ClearFlowAndRepairCmd` | open, cause 2 |
+| a function this build no longer makes | 1 | 0x740900 | `ClearFlowAndRepairCmd` | open, cause 2: it is no match of the start patterns ported, so it is not protected here |
 | M8: `___report_gsfailure` (0x9ef1dc) does not return in Java | 1 | 0x9eec5e | not traced: the name is not in `PEFunctionsThatDoNotReturn` | open |
 
 On the whole program the facts still differ in 1,363 `func` records (of 30,440 functions both
