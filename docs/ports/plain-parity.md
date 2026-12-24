@@ -1,6 +1,7 @@
 # Plain parity: ghidra-rs with no Java input against Java's own auto-analysis
 
-Branch `w2-plain-parity` (2026-12-23), from `w2-constprop-queue` `87652961f2`.
+Branch `w2-plain-parity` (2026-12-23), from `w2-constprop-queue` `87652961f2`. On master since 2026-12-24, merged
+with `w2-start-search`.
 
 The goal: `ghidra-rs analyze` with its own function discovery and its own facts prints the same C
 for mercs2 as Java Ghidra 12.3 prints after its default auto-analysis. No function list, facts,
@@ -376,7 +377,8 @@ behind them: the function at 0x401350 ends at 0x40137f and not at 0x401375, as i
   `call_return`).
 - **Ten functions of mercs2 are lost** against master (0x740900 and the nine more under cause 2). Six were
   traced: none is a match of a start pattern ported here, and how Java keeps them is not found.
-- **The analysis of mercs2 takes 48% longer than on master.** The first cost of a profile is the scan of
+- **The analysis of mercs2 takes 48% longer than on master `fb32d87776`.** With Function Start Search it is about
+  132 s against 82 s ([start-search.md](start-search.md)). The first cost of a profile is the scan of
   `find_noreturn` over every instruction once a task (17% on master, 23% here); the rest is not broken down.
 
 ## What is left

@@ -1,7 +1,8 @@
 # Constant propagation (ConstantPropagationAnalyzer): x86, x86-64 and AArch64
 
 Branch `w2-constprop`, 2026-12-22: wave 2 item 2 of `../plans/breadth.md` (section 4.2), first
-slice, on master since `44f9ab39aa`; second slice on `w2-constprop-queue`, the run in the task queue.
+slice, on master since `44f9ab39aa`; second slice, the run in the task queue, on
+master since 2026-12-24 (branch `w2-constprop-queue`).
 The analyzer follows the constants of a function over its flows and makes the references
 they form. `analyze --references` writes ghidra-rs's references, to compare with Java's.
 

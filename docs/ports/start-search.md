@@ -1,7 +1,7 @@
 # Function Start Search on every processor
 
 Wave 2, item 1 of [the breadth plan](../plans/breadth.md) (section 4.2). Branch `w2-start-search`, on
-`d51227a62b`. Desktop, 2026-12-24.
+`d51227a62b`; on master since 2026-12-24. Desktop, 2026-12-24.
 
 Java: `FunctionStartAnalyzer.java` (1,037 lines) with `FunctionStartPreFuncAnalyzer`,
 `FunctionStartPostAnalyzer`, `FunctionStartDataPostAnalyzer` and `FunctionStartFuncAnalyzer`; `Pattern`,
@@ -279,3 +279,27 @@ worktree needs them built (`rust/build-sla.sh`) or linked from a checkout that h
 - The three small sets Java's byte analyzers get after their first call.
 - `thunk="true"` in the search and in the function variant, with `CreateThunkFunctionCmd` (item 3).
 - A reference store for `pureDataReferencesOnly` (`pure_data_refs` is the fold's constants).
+
+## Open: edits of thunks and marks
+
+For wave 2, item 3 (thunks). They come from the reviews of `w2-plain-parity` and of the seven fixes above; each
+was confirmed in the code, and the first two by a run through `Project`. Paths are under `rust/ghidra-rs/src`.
+
+- **A thunk made onto a function that a pattern marked leaves an older `noreturn` record in charge**
+  (`Project::set_thunk`, `store.rs`, with `flag_of_thunk`, `analysis/functions.rs`). No record is written
+  there, and the replay applies the last one of the group to the new end. After `noreturn f off` and
+  `thunk f __break`, `__break` is marked live and not on replay, and `finish` accepts the store: it compares
+  `noreturn` and not `start_noreturn`. After `noreturn f on` it refuses the edits. Java keeps the mark of the
+  end in both (`FunctionDB.isFunctionFlagSet`). No `edit` command gets there with one step: `edits.rs` calls
+  `set_thunk` with no target only, and `create_function` makes a thunk only of a function removed before.
+- **A function made live gets its pattern's label and mark on replay only** (`Project::create_function`;
+  `Store::apply` alone calls `start_at_made`). A thunk made onto it in the same session reads a mark that is
+  not there yet, and writes a record that takes the mark off on replay. `finish` compares neither
+  `start_noreturn` nor `start_labels`.
+- **The loop check of a live `set_thunk`** misses a loop where the function is a thunk already. No command
+  reaches it.
+- **Removing a function and making it again** leaves the `thunk g off` records of its thunks: they stay plain
+  functions. Java's removal takes the first thunk only (`if (thunks.hasNext())`), which is open too.
+- **A longer thunk, or a `JMP [slot]`, removed and made again** is a plain function.
+- **Removing a function and making it again can make `finish` refuse** the edits with "bodies differ": the replay
+  needs a `reflow` of it.
