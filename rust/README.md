@@ -11619,6 +11619,9 @@ Functions in both / only Java / only ghidra-rs (`tools/start-search-check.sh`):
 | `ls` MIPS, mipsel, mips64el | 326 / 12 / 0, 312 / 13 / 0, 260 / 84 / 0 | 330 / 8 / 2, 316 / 9 / 4, 341 / 3 / 0 |
 | `ls` AArch64, ARM, PowerPC 64 BE and LE | 439 / 0 / 0, 278 / 5 / 8, 433 / 3 / 0, 274 / 11 / 1 | the same |
 
+Superseded (2026-12-24, branch `w2-missing-funcs`): mercs2 has 30,353 / 58 / 331 since the Reference task takes a
+word in an executable block for a pointer (`docs/ports/plain-parity.md`, "The rows after the five fixes").
+
 Superseded by this section, in the sections above: `start_hits_x86`, the sweep `start_search` and the
 hand-written pairs of the 32-bit PE (the list of the first section, "Three pieces of Java's Function
 Start Search"); `Analysis::start_search_gcc64` and its warning of `after="defined"` matches ("Function

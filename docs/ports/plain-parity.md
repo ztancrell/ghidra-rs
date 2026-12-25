@@ -233,8 +233,9 @@ Gained by cause 2: 0x401630, 0x40dc10, 0x41fca0, 0x424020, 0x446c10, 0x4615a0, 0
 ("no function at"). It is one of ten functions Java has and this build no longer makes
 (0x256af90, 0x482b00, 0x544850, 0x553920, 0x73df60, 0x7402c0, 0x740340, 0x7407f0, 0x740870,
 0x740900). They were there until only the operands' own references counted as evidence, which
-moves some marks to a later pass, as in Java; nothing refers to 0x740900 in Java's listing, so
-Function Start Search finds it there. Protecting every accepted
+moves some marks to a later pass, as in Java. 0x73d79a calls 0x740900 in Java's listing, and
+Subroutine References makes it there (Superseded 2026-12-24: "nothing refers to 0x740900 in Java's listing, so
+Function Start Search finds it there"; the reference dump leaves direct calls out). Protecting every accepted
 match (`50e856af4e`) brings none of the ten back. Six were traced (0x482b00, 0x544850, 0x73df60, 0x7402c0,
 0x740900, 0x256af90), and none is a match of the patterns searched here; whether one of the patterns of
 x86win_patterns.xml that are not ported (`start_hits_x86`) matches is not checked (Superseded 2026-12-24:
@@ -417,9 +418,8 @@ worktree).
 - `ls`, the functions of the build before the fix (`fin3`), file for file: AArch64 439 of 439, ARM 278 of
   283, PowerPC 414 of 433, MIPS 326 of 338, mipsel 312 of 325, mips64el 260 of 344. The fix is in the
   Reference task, which only x86-32 has.
-- **Not run:** `ls` x86-64, one thread against many, the C rows (fair 385 of 408; 261 and 265 of 499), the 57
-  m8 bars and a timing with nothing else running. The inputs the script took from another worktree were
-  gone by then, and this worktree has no decompiler reference for `tools/bars.sh`.
+- `ls` x86-64, one thread against many, the C rows, the 57 m8 bars and a timing were run later, on the merged
+  and corrected branch: "The rows after the five fixes", below. (Superseded: "Not run".)
 
 ## Five fixes after the review of `dc6216af22` (2026-12-24)
 
@@ -474,6 +474,38 @@ A review of the fix above found five differences from Java. The tests failed on 
   highest first. Where two targets' code overlaps, the first keeps its instructions. Test:
   `pointer_targets_are_disassembled_in_address_order_x86_32`. The targets of code constants come from the same
   Java loop and are still taken in the order found: open.
+
+## The rows after the five fixes (2026-12-24)
+
+Desktop, `rust/target/mf2/final.out` of the worktree. "Before" is master with Function Start Search
+(`0a24c71c20`), "after" the branch with it and the fixes of both sections above.
+
+| mercs2, own discovery against Java 12.3 | before | after |
+|---|---|---|
+| functions both / Java only / ghidra-rs only | 30,341 / 70 / 333 | 30,353 / 58 / 331 |
+| instructions both / Java only / ghidra-rs only | 2,398,918 / 10,041 / 47,734 | 2,401,679 / 7,280 / 16,589 |
+| references of 225,248, both / Java only / ghidra-rs only | 214,108 / 11,140 / 13,382 | 214,336 / 10,912 / 13,363 |
+| C identical: fair / project 12.3 / project 12.2 | 385 of 408 / 265 / 261 of 499 | 386 of 408 / 266 / 262 of 499 |
+
+- **Gained**: the twelve of "The fix" above (0x73df60, 0x7402c0, 0x740340, 0x7407f0, 0x740870, 0x740900,
+  0x1ceb3db, 0x1ceb417, 0x1ceb44a, 0x1d3d9d7, 0x1d3dab0, 0x2003d6c). **Lost**: 0x3730bf6 and 0x475540, both
+  ghidra-rs's only. The first goes with the fix of `dc6216af22`; the second with the order of the
+  pointers' code: `OR EAX,0x2570531` at 0x475541 comes first now, as in Java, and no longer a `DEC` a byte
+  before it.
+- **What each of the five does on mercs2**: the relocations nothing, it has none; jumps and calls nothing; the
+  strings take 3 references away that Java does not have; a second look at a refused target nothing; the order
+  takes 0x475540 away and brings 2 references Java has. The twelve functions are the first fix's.
+- **Of the 31,379 instructions lost Java has none**, 31,237 of them in the block at 0x3730000; of the 2,995
+  gained it has 2,761.
+- The C of one corpus function changes, in all three rows: 0x740900, a function again.
+- `ls` x86-64 and `ls` AArch64: the same functions, instructions and references. The 18 samples of
+  `tools/start-search-check.sh`: the same functions, purges and thunks. The 57 m8 bars are master's. One thread
+  and many write the same references and purges (mercs2, `ls` x86-64).
+- `cargo fmt --check` and `cargo clippy --release --all-targets -- -D warnings` clean; `cargo test --release`:
+  386 passed, 0 failed, 1 ignored in 22 result lines.
+- **Time of the analysis of mercs2**, master's build then this one, twice each, with a load of about 3 from the
+  desktop: 142.8 and 139.1 s; 138.7 and 142.0 s. No difference shows. (A first try, with other programs busy,
+  had 149.4 and 144.4 s against 184.6 and 151.5 s, and does not count.)
 
 ## After the last review fixes (`2eb99d6bd2`)
 
@@ -548,7 +580,7 @@ The 20 M500 functions between the fair row and its ceiling, and the one of M8, b
 | loud: a callee Function ID names with a C++ name | 2 | 0x75ff90, 0x7a54b0 | `FidAnalyzer`, `DemangledFunction.applyTo` | open, as before; at the base commit 502 functions both have carry another name that is no thunk's (`Swap`, `GetX`, `GRefCountBaseImpl` in Java), not all looked at |
 | a vftable symbol here, `PTR_DAT_00b5b030` in Java | 1 | 0x42c340 | `RttiAnalyzer` | not traced |
 | a callee Java has no function at (`func_0x00445750`) | 1 | 0x442c90 | `ClearFlowAndRepairCmd`: Java's listing has 0x445744-0x44586f undefined | not traced |
-| a function this build no longer makes | 1 | 0x740900 | `ClearFlowAndRepairCmd` | made again in own discovery (2026-12-24, "The 165 functions only Java makes, by cause": Java reaches its caller through a pointer in `.securom`, and so does this build now). The fair row was not run again |
+| a function this build no longer makes | 1 | 0x740900 | `ClearFlowAndRepairCmd` | made again in own discovery (2026-12-24, "The 165 functions only Java makes, by cause": Java reaches its caller through a pointer in `.securom`, and so does this build now). The fair row has it too since then (386 of 408) |
 | M8: `___report_gsfailure` (0x9ef1dc) does not return in Java | 1 | 0x9eec5e | not traced: the name is not in `PEFunctionsThatDoNotReturn` | open |
 
 On the whole program the facts still differ in 1,363 `func` records (of 30,440 functions both

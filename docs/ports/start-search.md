@@ -275,7 +275,8 @@ worktree needs them built (`rust/build-sla.sh`) or linked from a checkout that h
 
 - The 70 functions of mercs2 only Java has: 14 are `<funcstart>` matches of After Code (13 at code in no
   function here), 11 possible starts of After Code, and 45 have other causes (the classes of the agent of
-  `w2-missing-funcs`).
+  `w2-missing-funcs`). Superseded (2026-12-24): 58, since twelve of the 45 are made; see "The rows after the
+  five fixes" in [plain-parity.md](plain-parity.md).
 - The three small sets Java's byte analyzers get after their first call.
 - `thunk="true"` in the search and in the function variant, with `CreateThunkFunctionCmd` (item 3).
 - A reference store for `pureDataReferencesOnly` (`pure_data_refs` is the fold's constants).
