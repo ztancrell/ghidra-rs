@@ -130,15 +130,17 @@ impl Analysis {
     /// destructors). The pointers of address tables (`table_slots`) go the same way
     /// (DataOperandReferenceAnalyzer), so a table that mixes code and data pointers still
     /// reaches its code. `slots` are the referenced addresses to look at. Returns those
-    /// targets; `asked` holds the slots whose target was looked at: Java makes a pointer of a word once
-    /// (`stuffDefined`, java:343-354 and 454), and Data Reference looks at the pointers made since its
-    /// last turn, whatever it found at the same target before. With `in_code` a slot may lie in an
-    /// executable block, as Java takes it: no instruction may hold the address
-    /// (getInstructionContaining, OperandReferenceAnalyzer.java:360) nor a byte of the pointer
-    /// (clearAllUndefined, java:1024). The stubs of a packer keep addresses next to their code.
-    /// Nor may a string start there (checkForAscii and checkForUnicode come first, java:458-464). In
-    /// a relocatable program only a word with a relocation is one, in any block
-    /// (`Image::may_point`, java:956).
+    /// targets, the last address first: `descend` takes the last first, and Java disassembles them by
+    /// ascending address (createDisassemblyCommandsForAddress, java:528-557). `asked` holds the slots
+    /// whose target was looked at: Java makes a pointer of a word once (`stuffDefined`, java:343-354 and
+    /// 454), and Data Reference looks at the pointers made since its last turn, whatever it found at the
+    /// same target before.
+    /// With `in_code` a slot may lie in an executable block, as Java takes it: no instruction may hold
+    /// the address (getInstructionContaining, OperandReferenceAnalyzer.java:360) nor a byte of the
+    /// pointer (clearAllUndefined, java:1024). The stubs of a packer keep addresses next to their code.
+    /// Nor may a string start there (checkForAscii and checkForUnicode come first, java:458-464). In a
+    /// relocatable program only a word with a relocation is one, in any block (`Image::may_point`,
+    /// java:956).
     // lean: `in_code` is the Reference task's (x86-32). The pass after the queue (every other
     // language) keeps to the blocks that are not executable: Java asks for a relocation in an ELF
     // of type ET_DYN too, and `Image::relocations` has a PE's only. Upgrade: an ELF's
@@ -180,7 +182,7 @@ impl Analysis {
         // lean: a slot whose target is code by now is not in `asked`, where Java has made its pointer:
         // its target is looked at if a repair clears that code. Upgrade: the pointers as data
         let mut checked = HashSet::new(); // the call's own checkedTargets
-        let mut out = Vec::new();
+        let mut out = BTreeSet::new();
         for (t, v) in pointers.chain(self.table_slots.iter().map(|(&t, &v)| (t, v))) {
             // hasDataAccessReferences: not where something reads or writes the target
             if self.is_code(img, v)
@@ -190,9 +192,9 @@ impl Analysis {
                 && !refs.reads.contains(&v)
                 && self.valid_subroutine(img, sl, p, owner, &refs.dests, v, true, true)
             {
-                out.push(v);
+                out.insert(v);
             }
         }
-        out
+        out.into_iter().rev().collect()
     }
 }

@@ -461,6 +461,11 @@ A review of the fix above found five differences from Java. The tests failed on 
   is code already; here such a slot is looked at again if a repair clears that code, as before. Test:
   `a_refused_target_is_asked_again_for_another_pointer_x86_32`: the target calls a function that is none yet at
   the first turn.
+- **The code pointers lead to is disassembled by ascending address** (`createDisassemblyCommandsForAddress`,
+  java:528-557, over an `AddressSet`), one target and all it flows to after the other. It went by the slots, the
+  highest first. Where two targets' code overlaps, the first keeps its instructions. Test:
+  `pointer_targets_are_disassembled_in_address_order_x86_32`. The targets of code constants come from the same
+  Java loop and are still taken in the order found: open.
 
 ## After the last review fixes (`2eb99d6bd2`)
 

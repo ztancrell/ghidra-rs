@@ -988,3 +988,26 @@ fn a_refused_target_is_asked_again_for_another_pointer_x86_32() {
         assert_eq!(an.insns.contains_key(&0x401020), taken, "{second:#x}");
     }
 }
+
+// createDisassemblyCommandsForAddress (OperandReferenceAnalyzer.java:528-557): the targets are
+// disassembled by ascending address, wherever their pointers are. The two here overlap, and the first
+// to be disassembled keeps its instructions.
+#[test]
+fn pointer_targets_are_disassembled_in_address_order_x86_32() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let text = bytes_at(
+        0x40,
+        &[
+            (0x00, &[0xb8, 0x00, 0x20, 0x40, 0x00]),             // 401000 MOV EAX,0x402000
+            (0x05, &[0xba, 0x10, 0x20, 0x40, 0x00, 0xc3]),       // 401005 MOV EDX,0x402010; RET
+            (0x20, &[0x90, 0xb8, 0x8b, 0xc1, 0xc3, 0x90, 0xc3]), // 401020 NOP; MOV EAX,0x90c3c18b; RET
+            (0x30, &[0xeb, 0xf0]),                               // 401030 JMP 0x401022 (MOV EAX,ECX; RET)
+        ],
+    );
+    for (first, second) in [(0x401020u32, 0x401030u32), (0x401030, 0x401020)] {
+        let data = bytes_at(0x20, &[(0x00, &first.to_le_bytes()), (0x10, &second.to_le_bytes())]);
+        let an = Analysis::run(&text_and_data(0x401000, text.clone(), data), &sl, &[0x401000], true).unwrap();
+        assert!(an.insns.contains_key(&0x401030));
+        assert!(an.insns.contains_key(&0x401021) && !an.insns.contains_key(&0x401022), "{first:#x}");
+    }
+}

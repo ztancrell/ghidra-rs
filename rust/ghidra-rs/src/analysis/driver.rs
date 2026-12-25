@@ -612,7 +612,7 @@ impl Analysis {
                         }
                     }
                     // `descend` takes the last first: the code constants' targets in the order
-                    // found, then the pointers'
+                    // found, then the pointers' by address
                     queue.extend(an.pointer_targets(img, sl, &mut p, &owner, &op_refs, &slots, &mut asked, true));
                     queue.extend(targets.into_iter().rev());
                     std::mem::swap(&mut an.noreturn, &mut body_noreturn);
