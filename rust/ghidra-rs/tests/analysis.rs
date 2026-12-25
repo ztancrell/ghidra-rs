@@ -963,3 +963,28 @@ fn a_string_is_no_pointer_x86_32() {
         assert_eq!(an.insns.contains_key(&(base + 0x41)), pointer, "{bytes:x?} {at} {inner}");
     }
 }
+
+// A pointer's target is refused once and taken for another pointer to it, when the code in between
+// changed the answer: Java remembers the pointers it made (their data, java:343-354 and 454), not the targets.
+#[test]
+fn a_refused_target_is_asked_again_for_another_pointer_x86_32() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let text = bytes_at(
+        0x50,
+        &[
+            (0x00, &[0xb8, 0x00, 0x20, 0x40, 0x00]),       // 401000 MOV EAX,0x402000
+            (0x05, &[0xb9, 0x40, 0x10, 0x40, 0x00, 0xc3]), // 401005 MOV ECX,0x401040; RET
+            // the target: it never returns, and calls no function until 0x401030 is one
+            (0x20, &[0xe8, 0x0b, 0x00, 0x00, 0x00, 0xeb, 0xf9]), // 401020 CALL 0x401030; JMP 0x401020
+            (0x30, &[0x8b, 0xc1, 0xc3]),                         // 401030 MOV EAX,ECX; RET
+            (0x40, &[0xe8, 0xeb, 0xff, 0xff, 0xff]),             // 401040 CALL 0x401030
+            (0x45, &[0xba, 0x10, 0x20, 0x40, 0x00, 0xc3]),       // 401045 MOV EDX,0x402010; RET
+        ],
+    );
+    for (second, taken) in [(0x401020u32, true), (0, false)] {
+        let data = bytes_at(0x20, &[(0x00, &0x401020u32.to_le_bytes()), (0x10, &second.to_le_bytes())]);
+        let an = Analysis::run(&text_and_data(0x401000, text.clone(), data), &sl, &[0x401000], true).unwrap();
+        assert!(an.insns.contains_key(&0x401040), "the code of the second pointer's reference");
+        assert_eq!(an.insns.contains_key(&0x401020), taken, "{second:#x}");
+    }
+}

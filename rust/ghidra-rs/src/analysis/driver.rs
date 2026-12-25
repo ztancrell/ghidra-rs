@@ -346,8 +346,8 @@ impl Analysis {
             analyzers.push(analyzer("Reference, computed calls", kind, at, Task::ComputedCalls));
         }
         let told_code = search_code || walks;
-        // the Reference task's: the references of the instructions it has seen, and the code
-        // pointers in data it has asked about
+        // the Reference task's: the references of the instructions it has seen, and the pointers
+        // whose targets it has looked at
         let (mut op_refs, mut asked) = (Refs::default(), HashSet::new());
         // the instruction starts the instruction analyzers were told of (codeDefined)
         let mut told = vec![false; if told_code { (an.code_hi - an.code_lo) as usize } else { 0 }];

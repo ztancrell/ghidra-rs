@@ -642,7 +642,7 @@ impl Analysis {
         self.descend(img, sl, &mut p, &mut owner, &mut queue, &mut log);
         let new = log[known..].to_vec();
         let mut checked = HashSet::new(); // targets asked once, as Ghidra's checkedTargets
-        let mut asked = HashSet::new(); // pointer targets asked once
+        let mut asked = HashSet::new(); // the pointers whose targets were looked at
 
         // every reference destination so far, and those a memory operand reads or writes
         let mut refs = Refs::default();

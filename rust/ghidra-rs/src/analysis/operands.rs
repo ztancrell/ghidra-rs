@@ -130,7 +130,9 @@ impl Analysis {
     /// destructors). The pointers of address tables (`table_slots`) go the same way
     /// (DataOperandReferenceAnalyzer), so a table that mixes code and data pointers still
     /// reaches its code. `slots` are the referenced addresses to look at. Returns those
-    /// targets; `asked` holds the ones already asked. With `in_code` a slot may lie in an
+    /// targets; `asked` holds the slots whose target was looked at: Java makes a pointer of a word once
+    /// (`stuffDefined`, java:343-354 and 454), and Data Reference looks at the pointers made since its
+    /// last turn, whatever it found at the same target before. With `in_code` a slot may lie in an
     /// executable block, as Java takes it: no instruction may hold the address
     /// (getInstructionContaining, OperandReferenceAnalyzer.java:360) nor a byte of the pointer
     /// (clearAllUndefined, java:1024). The stubs of a packer keep addresses next to their code.
@@ -172,14 +174,19 @@ impl Analysis {
             !self.is_code(img, t) || in_code && (t..t + u64::from(w)).all(free)
         };
         let pointers = slots.iter().filter(|&&t| undefined(t) && img.may_point(t)).filter_map(|&t| {
-            img.read_ptr(t).filter(|&v| v >= 4096 && self.is_code(img, v) && !inside(t, w.into()) && !string(t))
+            let v = img.read_ptr(t).filter(|&v| v >= 4096 && self.is_code(img, v))?;
+            (!inside(t, w.into()) && !string(t)).then_some((t, v))
         });
+        // lean: a slot whose target is code by now is not in `asked`, where Java has made its pointer:
+        // its target is looked at if a repair clears that code. Upgrade: the pointers as data
+        let mut checked = HashSet::new(); // the call's own checkedTargets
         let mut out = Vec::new();
-        for v in pointers.chain(self.table_slots.values().copied()) {
+        for (t, v) in pointers.chain(self.table_slots.iter().map(|(&t, &v)| (t, v))) {
             // hasDataAccessReferences: not where something reads or writes the target
             if self.is_code(img, v)
                 && owner[(v - self.code_lo) as usize] == 0
-                && asked.insert(v)
+                && asked.insert(t)
+                && checked.insert(v)
                 && !refs.reads.contains(&v)
                 && self.valid_subroutine(img, sl, p, owner, &refs.dests, v, true, true)
             {

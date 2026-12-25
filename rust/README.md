@@ -8905,7 +8905,7 @@ in the queue on x86-32 (`analysis.rs`: `Task::Reference`, `operand_targets`,
 - a data word one of those instructions refers to is a pointer (`checkForPointer`), and the
   code it points to is disassembled where `isValidSubroutine(target, true)` accepts it
   (Java: Data Reference, `DataOperandReferenceAnalyzer`, at 602); each pointer target is asked
-  once per analysis;
+  once per analysis (superseded 2026-12-24: once for each pointer to it, as in Java);
 - no function is made at either (`createFunctions` does nothing). The calls in the new code
   make their functions (Subroutine References), and the new instructions go back to the
   instruction analyzers: this task again, and Function Start Search After Code (898), which

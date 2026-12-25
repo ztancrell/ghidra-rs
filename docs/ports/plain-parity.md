@@ -453,6 +453,14 @@ A review of the fix above found five differences from Java. The tests failed on 
   had (`ascii_len` and `utf16_len`, `analysis/operands.rs`, from `factsout.rs`). On mercs2 only the UTF-16 one
   can matter: `A\0A\0` is 0x410041, four ASCII characters are past its end. Test:
   `a_string_is_no_pointer_x86_32`.
+- **A target refused for one pointer is looked at again for the next one to it.** `asked` held the targets for
+  the whole queue; it holds the slots now. That is what Java remembers: a word it made a pointer of is defined
+  data, which it passes by from then on (java:343-354, 454), and Data Reference is told of new data only, with a
+  `checkedTargets` of the call's own (java:235). So Java does not ask again for the *same* pointer when later
+  code changes the answer, and neither does this. Limit (`lean:`): Java's pointer is there also where the target
+  is code already; here such a slot is looked at again if a repair clears that code, as before. Test:
+  `a_refused_target_is_asked_again_for_another_pointer_x86_32`: the target calls a function that is none yet at
+  the first turn.
 
 ## After the last review fixes (`2eb99d6bd2`)
 
