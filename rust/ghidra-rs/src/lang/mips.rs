@@ -4,7 +4,7 @@
 //! with the ELF machine of the three (`MipsElf`: MIPS_ElfRelocationHandler and
 //! MIPS_ElfExtension). See docs/ports/mips-elf.md.
 
-use super::{CallRules, Language, Pspec, StartSearch};
+use super::{CallRules, Language, Pspec};
 use crate::analysis::elf::{ElfMachine, ElfSym, Reloc, RelocCx, Table, Tables};
 use crate::analysis::{hooks, Analysis, Image};
 use object::elf;
@@ -26,7 +26,6 @@ pub static ALLEGREX: Language = Language {
     // `f1` are float registers, which hold no address
     call_rules: CallRules::Named(&["at", "v0", "v1"]),
     not_ported: Some("not ported for MIPS: the decompiler's jump-table recovery (a pattern stands in), the gp value and the t9 assumption of the MIPS address analyzer (gp stays unknown, so a gp-relative reference is not made), Function ID"),
-    start_search: StartSearch::Pairs(crate::analysis::ALLEGREX_PATTERNS),
     // no callee purge: the stack shift of a call is the prototype's (0)
     stack_purges: false,
     const_analyzer: true,
@@ -36,11 +35,6 @@ pub static ALLEGREX: Language = Language {
     switch_history: true,
     ..Language::BASE
 };
-
-/// MIPS_LE_patterns.xml and MIPS_BE_patterns.xml, which patternconstraints.xml gives every
-/// little-endian and every big-endian MIPS language.
-const LE_PATTERNS: &str = include_str!("../../../../Ghidra/Processors/MIPS/data/patterns/MIPS_LE_patterns.xml");
-const BE_PATTERNS: &str = include_str!("../../../../Ghidra/Processors/MIPS/data/patterns/MIPS_BE_patterns.xml");
 
 /// What the stock languages share: the files (a MIPS ELF), the decoding, and the analysis of
 /// step 1, which is the PSP's (`ALLEGREX`) with the stock pattern files.
@@ -54,7 +48,7 @@ const STOCK: Language = Language {
     delay_slot: true,
     stage: "a MIPS ELF (MIPS ELF, step 1)",
     sp: "sp",
-    not_ported: Some("not ported for a MIPS ELF: the gp value and the t9 assumption of the MIPS address analyzer (gp stays unknown, so the calls and the references position-independent code makes through the GOT are not followed), Decompiler Switch Analysis (the PSP's pattern stands in; a table of gp-relative entries is not read), Function Start Search's `<pattern>`s (the `<patternpairs>` are searched), the thunk of a PLT entry (a file that is not position independent), the mips16 and micromips modes (`ISA_MODE` is stored at a function with the low bit set, and not followed), MipsPreAnalyzer's `lwl`/`lwr` pairs, MipsSymbolAnalyzer, GCC Exception Handlers, Function ID, DWARF"),
+    not_ported: Some("not ported for a MIPS ELF: the gp value and the t9 assumption of the MIPS address analyzer (gp stays unknown, so the calls and the references position-independent code makes through the GOT are not followed), Decompiler Switch Analysis (the PSP's pattern stands in; a table of gp-relative entries is not read), Function Start Search's mips16 patterns (`ISA_MODE`) and the `thunk` mark of its patterns, the thunk of a PLT entry (a file that is not position independent), the mips16 and micromips modes (`ISA_MODE` is stored at a function with the low bit set, and not followed), MipsPreAnalyzer's `lwl`/`lwr` pairs, MipsSymbolAnalyzer, GCC Exception Handlers, Function ID, DWARF"),
     plt_thunks: Some(stub_thunks),
     // no callee purge: the stack shift of a call is the prototype's (0)
     stack_purges: false,
@@ -73,7 +67,6 @@ pub static MIPS32LE: Language = Language {
     cspec: "mips32le.cspec",
     elf: Some((elf::EM_MIPS, false)),
     call_rules: CallRules::Cspec(include_str!("../../../../Ghidra/Processors/MIPS/data/languages/mips32le.cspec")),
-    start_search: StartSearch::Pairs(LE_PATTERNS),
     ..STOCK
 };
 
@@ -85,7 +78,6 @@ pub static MIPS32BE: Language = Language {
     elf: Some((elf::EM_MIPS, false)),
     big_endian: true,
     call_rules: CallRules::Cspec(include_str!("../../../../Ghidra/Processors/MIPS/data/languages/mips32be.cspec")),
-    start_search: StartSearch::Pairs(BE_PATTERNS),
     ..STOCK
 };
 
@@ -101,7 +93,6 @@ pub static MIPS64LE: Language = Language {
     ptr_size: 8,
     reg_size: 8,
     call_rules: CallRules::Cspec(include_str!("../../../../Ghidra/Processors/MIPS/data/languages/mips64le.cspec")),
-    start_search: StartSearch::Pairs(LE_PATTERNS),
     ..STOCK
 };
 

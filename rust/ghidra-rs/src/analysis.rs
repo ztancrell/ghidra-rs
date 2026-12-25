@@ -20,6 +20,7 @@ mod image;
 pub mod macho;
 mod noreturn;
 mod operands;
+mod patterns;
 mod pe;
 mod plt_thunks;
 mod propagate;
@@ -35,7 +36,6 @@ mod vftables;
 
 pub use disasm::{Fixups, Fold, Mark, Val};
 pub use image::{External, Format, Image, Section};
-pub(crate) use start_search::{start_label, AARCH64_PATTERNS, ALLEGREX_PATTERNS, PPC_BE_PATTERNS};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -205,7 +205,7 @@ pub struct Analysis {
     /// `Ins::computed` holds the first. An instruction taken away loses its own
     pub(crate) call_refs: HashMap<u64, BTreeSet<u64>>,
     /// The `<possiblefuncstart/>` matches of the last Function Start Search, for its delayed
-    /// task (MIPS, and x86 with x86win_patterns.xml).
+    /// task (PossibleDelayedFunctionCreator).
     possible_starts: BTreeSet<u64>,
     /// Function Start Search's code locations (FunctionStartAnalyzer.codeLocations, which it
     /// hands to the analysis manager as protected): Repair Flow Damage clears none of them.
@@ -215,9 +215,15 @@ pub struct Analysis {
     conventions: Option<std::sync::Arc<constprop::Conventions>>,
     /// what the PowerPC switch hook keeps between jumps (`hooks::decompiler_switch`)
     pub(crate) decomp_switch: hooks::DecompSwitch,
-    /// Function Start Search on x86-64: undefined bytes after something defined where a
-    /// `<funcstart after="defined"/>` pattern matches (`start_search_gcc64`; none is applied).
-    start_after_defined: BTreeSet<u64>,
+    /// Function Start Search's breadcrumbs (potentialMatchAddressSetPropertyMap,
+    /// FunctionStartAnalyzer.java:241-248): where a `validcode="function"` pattern matched and
+    /// no function was; the function variant comes back once one is made (`start_task`).
+    start_potential: BTreeSet<u64>,
+    /// The labels Function Start Search made, by address (setFunctionLabel, :350-373): the
+    /// primary symbol there.
+    pub(crate) start_labels: BTreeMap<u64, String>,
+    /// The functions a `noreturn` start pattern matched in (func.setNoReturn, :327-329).
+    pub(crate) start_noreturn: BTreeSet<u64>,
     pub bodies: BTreeMap<u64, Vec<u64>>, // function -> sorted instruction addresses
     /// Pointer data, slot -> pointer: Create Address Tables' (`disassemble` with constants) and,
     /// on PowerPC, the ELF loader's `.got*` pointers (`Image::elf_pointers`)
@@ -412,7 +418,9 @@ mod tests {
             protected: BTreeSet::new(),
             conventions: None,
             decomp_switch: Default::default(),
-            start_after_defined: BTreeSet::new(),
+            start_potential: BTreeSet::new(),
+            start_labels: BTreeMap::new(),
+            start_noreturn: BTreeSet::new(),
             bodies: BTreeMap::new(),
             table_slots: BTreeMap::new(),
             frame_refs: Vec::new(),

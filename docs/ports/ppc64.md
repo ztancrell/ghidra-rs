@@ -119,7 +119,9 @@ Not ported:
   constant `PPC64`) and the machine `Ppc64Elf`, after the 32-bit ones. Columns: `ptr_size` and
   `reg_size` 8, `insn_align` and `bad_step` 4, `sp` `r1`, `call_rules` from the compiler spec,
   `start_search` the two `<patternpairs>` of `PPC_LE_patterns.xml` or `PPC_BE_patterns.xml`
-  (`patternconstraints.xml` picks by byte order), `eh_frame_refs`, `pairs_in_code`. Off:
+  (`patternconstraints.xml` picks by byte order), `eh_frame_refs`, `pairs_in_code`. Superseded
+  (2026-12-24): `start_search` and `pairs_in_code` are gone; every pattern of the file is searched
+  ([start-search.md](start-search.md)). Off:
   `decompiler`, `switch_table` (the 32-bit hook asks the decompiler), `fid`.
 - Shared lines: the two entries in `LANGUAGES` (`lang.rs`); `ElfSym::other` and the header's
   `e_flags` into `Image::elf_flags` (`analysis/elf.rs`, `analysis.rs`; Superseded: `Image` is in `analysis/image.rs`); the four `.sla` in

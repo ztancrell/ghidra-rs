@@ -106,6 +106,12 @@ pub trait ElfMachine: Sync {
         Ok(Some(s.value))
     }
 
+    /// Whether Java's loader disassembles an instruction of the image that the port's does not:
+    /// the program has code before the analyzers run (AutoAnalysisManager.reAnalyzeAll).
+    fn code_at_load(&self, _img: &Image) -> bool {
+        false
+    }
+
     /// ElfExtension.creatingFunction: the address of the code an entry point names.
     fn creating_function(&self, _img: &mut Image, a: u64) -> u64 {
         a

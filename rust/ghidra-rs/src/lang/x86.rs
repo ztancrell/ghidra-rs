@@ -1,7 +1,7 @@
 //! x86: x86:LE:32:default with the windows compiler spec (the 32-bit PE) and
 //! x86:LE:64:default with gcc's (the ELF).
 
-use super::{CallRules, Language, StartSearch};
+use super::{CallRules, Language};
 use crate::analysis::elf::{ElfMachine, Reloc, RelocCx, Table, Tables};
 use crate::analysis::hooks;
 use object::elf;
@@ -19,7 +19,7 @@ pub static X86: Language = Language {
     fid: true,
     sp: "ESP",
     call_rules: CallRules::X86Win,
-    start_search: StartSearch::X86Win,
+    compiler: "windows",
     trap_byte: Some(0xcc),
     callee_purge: true,
     switch_table: Some(hooks::x86_switch),
@@ -43,7 +43,7 @@ pub static X86_64: Language = Language {
     sp: "RSP",
     call_rules: CallRules::Cspec(crate::analysis::X86_64_GCC_CSPEC),
     not_ported: Some("not ported for x86-64: Function ID, the PLT markup, the EXTERNAL block (in the facts only), DWARF; the X86 Function Callee Purge analyzer does not run on 64-bit (Java's canAnalyze)"),
-    start_search: StartSearch::Gcc64,
+    compiler: "gcc",
     plt_code: Some(16),
     trap_byte: Some(0xcc),
     switch_table: Some(hooks::x86_64_switch),

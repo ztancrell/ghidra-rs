@@ -1280,9 +1280,9 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u64, Applied>, prot
             }
         }
         // the label of a labelled start pattern is the primary symbol, ahead of Function ID's
-        // name (`analysis::start_label`); a symbol that has the label in its name keeps it
+        // name (`Analysis::start_labels`); a symbol that has the label in its name keeps it
         // (`setFunctionLabel`, FunctionStartAnalyzer.java:356-361)
-        if let Some((label, _)) = crate::analysis::start_label(img, f) {
+        if let Some(label) = an.start_labels.get(&f).map(String::as_str) {
             if func.name != label && !exports.get(&f).is_some_and(|e| e.contains(label)) {
                 func.name = label.to_string();
             }
@@ -1890,7 +1890,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         // a labelled start pattern with `noreturn` (`__break`) marks the function as well
         let noreturn = an.is_noreturn(f)
             || func.import.is_some_and(|s| an.noreturn.contains(&s))
-            || crate::analysis::start_label(img, f).is_some_and(|l| l.1);
+            || an.start_noreturn.contains(&f);
         let size = ex.func_size(f);
         // an import without a prototype of the archives has the purge the loader gave it
         let loader = match func.import {
@@ -2666,5 +2666,58 @@ mod tests {
         assert_eq!(thunked("clear 0x00401017-0x00401018\n"), [Some(0x401030); 2]);
         assert_eq!(thunked("thunk 0x00401010 off\nthunk 0x00401020 off\n"), [None; 2]);
         assert_eq!(thunked("thunk 0x00401010 0x00401000\nthunk 0x00401020 0x00401000\n"), [Some(0x401000); 2]);
+    }
+
+    /// `__break` of x86win_patterns.xml (`CC`, `validcode="function" noreturn="true"`): a store that
+    /// turns the mark off wins, one that makes a thunk of the function leaves it
+    /// (FunctionDB.setNoReturn, setThunkedFunction), and a function the store makes gets the label
+    /// and the mark (FunctionStartFuncAnalyzer).
+    #[test]
+    fn a_start_pattern_and_the_edits_of_a_store() {
+        use crate::store::{Project, Store};
+        let mut data = vec![0xe8, 0x1b, 0x00, 0x00, 0x00, 0x75, 0x39, 0xc3]; // CALL 0x401020; JNZ 0x401040; RET
+        for (at, code) in [(0x10, [0xcc, 0xc3]), (0x20, [0xeb, 0x0e]), (0x30, [0xc3, 0x00]), (0x40, [0xcc, 0xc3])] {
+            data.resize(at, 0);
+            data.extend(code); // INT3; RET, JMP 0x401030, RET, INT3; RET
+        }
+        let text = crate::analysis::Section {
+            name: ".text".into(),
+            exec: true,
+            readonly: true,
+            zero_tail: 0,
+            addr: 0x401000,
+            data,
+        };
+        let img = Image { sections: vec![text], ..Image::default() };
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let base = Analysis::run(&img, &sl, &[0x401000, 0x401010, 0x401020, 0x401030], true).unwrap();
+        let marks = |an: &Analysis| {
+            let funcs = name_functions(&img, an, &BTreeMap::new(), &Protos::default());
+            let marked = |f: &u64| an.is_noreturn(*f) || an.start_noreturn.contains(f);
+            let named = funcs.iter().filter(|(_, x)| x.name == "__break");
+            named.map(|(f, _)| (*f, marked(f))).collect::<Vec<_>>()
+        };
+        let after = |records: &str| {
+            let mut an = base.clone();
+            Store::parse(&format!("{}{records}", Store::default())).unwrap().apply(&mut an, &img, &sl).unwrap();
+            marks(&an)
+        };
+        assert_eq!(after(""), [(0x401010, true)]);
+        assert_eq!(after("noreturn 0x00401010 off\n"), [(0x401010, false)]);
+        assert_eq!(after("thunk 0x00401010 off\n"), [(0x401010, true)]);
+        assert_eq!(after("thunk 0x00401020 0x00401010\n")[0], (0x401010, true));
+        assert_eq!(after("function 0x00401040 create\n"), [(0x401010, true), (0x401040, true)]);
+        assert_eq!(
+            after("noreturn 0x00401040 off\nfunction 0x00401040 create\n"),
+            [(0x401010, true), (0x401040, false)]
+        );
+        // the edits as they are made, and their store
+        let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+        p.set_thunk(0x401020, Some(0x401010)).unwrap();
+        assert_eq!(marks(&p.an)[0], (0x401010, true));
+        p.set_noreturn(0x401010, false);
+        assert_eq!(marks(&p.an)[0], (0x401010, false));
+        let store = p.finish(base.clone()).unwrap();
+        assert_eq!(after(store.to_string().split_once('\n').unwrap().1)[0], (0x401010, false));
     }
 }

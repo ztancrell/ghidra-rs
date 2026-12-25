@@ -1,6 +1,6 @@
 //! AArch64 PLT thunks: AARCH64PltThunkAnalyzer, and the `thunk` action of a start pattern.
 
-use super::start_search::{start_patterns, StartSet};
+use super::patterns::{self, StartSet};
 use super::{Analysis, Image};
 use std::collections::BTreeSet;
 
@@ -34,11 +34,11 @@ impl Analysis {
     pub(super) fn plt_thunks(&mut self, img: &Image) -> Result<BTreeSet<u64>, String> {
         let mut made = BTreeSet::new();
         let Some(plt) = img.section(".plt") else { return Ok(made) };
-        let sets = start_patterns(AARCH64_PLT_PATTERNS)?;
+        let sets = patterns::read(AARCH64_PLT_PATTERNS)?;
         let mut unresolved = 0;
         for o in (0..plt.data.len()).step_by(4) {
             let a = plt.addr + o as u64;
-            if self.body_owner.contains_key(&a) || !sets.iter().any(|s| s.hit(&plt.data, o)) {
+            if self.body_owner.contains_key(&a) || !sets.iter().any(|s| s.matches_at(&plt.data, o, plt.addr)) {
                 continue;
             }
             let body: Vec<u64> = (0..4).map(|k| a + 4 * k).collect();
@@ -68,7 +68,9 @@ impl Analysis {
     // later. The slot is `plt_slot`'s, as in `plt_thunks`
     pub(super) fn pattern_thunk(&mut self, img: &Image, sets: &[StartSet], f: u64) {
         let Some(s) = img.block_of(f) else { return };
-        if !sets.iter().any(|x| x.act.thunk && x.hit(&s.data, (f - s.addr) as usize)) {
+        let thunk =
+            |x: &StartSet| x.func().is_some_and(|t| t.thunk) && x.matches_at(&s.data, (f - s.addr) as usize, s.addr);
+        if !sets.iter().any(thunk) {
             return;
         }
         let Some(plt_slot) = img.lang.plt_slot else { return };
@@ -80,41 +82,32 @@ impl Analysis {
 
 #[cfg(test)]
 mod tests {
-    use crate::analysis::start_search::{start_patterns, StartAct};
+    use crate::analysis::patterns::{self, After};
     use crate::analysis::{Analysis, Image, Section};
 
     /// AARCH64_LE_patterns.xml and aarch64-pltThunks.xml read as Java reads them, a pair's
     /// match, and the slot of a PLT entry.
     #[test]
     fn aarch64_patterns_and_plt_slot() {
-        use StartAct::{Func, PossibleFunc, PossibleFuncAfterDefined as AfterDefined};
-        let sets = start_patterns(crate::analysis::AARCH64_PATTERNS).unwrap();
-        let kinds: Vec<StartAct> = sets.iter().map(|s| s.act.kind).collect();
-        let want = [
-            PossibleFunc,
-            AfterDefined,
-            AfterDefined,
-            AfterDefined,
-            AfterDefined,
-            PossibleFunc,
-            PossibleFunc,
-            Func,
-            Func,
-            Func,
-        ];
-        assert_eq!(kinds, want);
-        assert_eq!((sets[0].pres.len(), sets[0].posts.len(), sets[0].act.boundary), (6, 7, true));
-        assert!(sets[1..5].iter().all(|s| s.act.validcode == 3 && !s.act.boundary));
-        assert!(sets[7..].iter().all(|s| s.act.thunk && s.act.valid_function && s.act.boundary));
+        let sets = patterns::read(patterns::file("AARCH64_LE_patterns.xml").unwrap()).unwrap();
+        // a possible start after a return, with a code boundary; four that want something
+        // defined before and three valid instructions; two more; then the three thunks
+        let kinds: Vec<(bool, After)> =
+            sets.iter().map(|s| s.func().map_or((false, After::None), |f| (f.possible, f.after))).collect();
+        let (any, def, start) = ((true, After::None), (true, After::Defined), (false, After::None));
+        assert_eq!(kinds, [any, def, def, def, def, any, any, start, start, start]);
+        assert!(sets[0].boundary());
+        assert!(sets[1..5].iter().all(|s| s.func().is_some_and(|f| f.validcode == 3) && !s.boundary()));
+        assert!(sets[7..].iter().all(|s| s.func().is_some_and(|f| f.thunk && f.valid_function) && s.boundary()));
         // ret, then bti c: a pair; nothing stands before the ret
         let code: Vec<u8> = [0xd65f_03c0u32, 0xd503_245f].iter().flat_map(|w| w.to_le_bytes()).collect();
-        assert!(sets[0].hit(&code, 4) && !sets[0].hit(&code, 0));
-        let plt = start_patterns(super::AARCH64_PLT_PATTERNS).unwrap();
-        assert_eq!(plt.iter().map(|s| s.act.kind).collect::<Vec<_>>(), [StartAct::Nothing, StartAct::Nothing]);
+        assert!(sets[0].matches_at(&code, 4, 0) && !sets[0].matches_at(&code, 0, 0));
+        let plt = patterns::read(super::AARCH64_PLT_PATTERNS).unwrap();
+        assert!(plt.len() == 2 && plt.iter().all(|s| s.actions.is_empty()));
         // bti c; adrp x16, 0x13f000; ldr x17, [x16, #0xb50]; add x16, x16, #0xb50; br x17
         let words = [0xd503_245fu32, 0x9000_01f0, 0xf945_aa11, 0x912d_4210, 0xd61f_0220];
         let data: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        assert!(plt[0].hit(&data, 4) && !plt[0].hit(&data, 0) && sets[8].hit(&data, 0));
+        assert!(plt[0].matches_at(&data, 4, 0) && !plt[0].matches_at(&data, 0, 0) && sets[8].matches_at(&data, 0, 0));
         let text = Section { name: ".plt".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x10_39b0, data };
         let mut img = Image {
             sections: vec![text],

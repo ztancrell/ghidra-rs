@@ -266,9 +266,11 @@ The differences left are not traced:
 
 ## Not ported, and not run
 
-- What `analyze` warns of on a RISC-V file: Function Start Search (`riscv_gc_patterns.xml`),
-  `RISCVAddressAnalyzer`, the thunks of the PLT stubs, the pointers of `.got`, switch tables,
+- What `analyze` warns of on a RISC-V file: `RISCVAddressAnalyzer`, the thunks of the PLT stubs, the pointers of `.got`, switch tables,
   the call sites and landing pads of GCC Exception Handlers, Function ID, DWARF.
+  Function Start Search runs since 2026-12-24 ([start-search.md](start-search.md)): 292 of Java's 306
+  functions on `ls`, 1 extra. Superseded: "Function Start Search (`riscv_gc_patterns.xml`)" in this
+  list, and 277 of 306.
 - The decompiler and the facts: `decompiler` is off, and `analyze` refuses `--facts` and
   `--decomp-prelude` on a RISC-V file.
 - Superseded: "the word-addressed `csreg` space: wave 1 item 1". Done with the engine's merge

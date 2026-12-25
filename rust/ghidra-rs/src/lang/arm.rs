@@ -1,6 +1,6 @@
 //! ARM: ARM:LE:32:v8 of ARM.ldefs (ARM and Thumb, little endian), Ghidra's choice for an ARM ELF.
 
-use super::{CallRules, Language, Pspec, StartSearch};
+use super::{CallRules, Language, Pspec};
 use crate::analysis::elf::{ElfMachine, ElfSym, Reloc, RelocCx, Table, Tables};
 use crate::analysis::Image;
 use object::elf;
@@ -23,8 +23,7 @@ pub static ARM: Language = Language {
     stage: "an ARM file (ARM, step 2)",
     sp: "sp",
     call_rules: CallRules::Cspec(crate::analysis::ARM_CSPEC),
-    not_ported: Some("not ported for ARM: of the ARM constant analyzer (ArmAnalyzer) all but the data its READ and WRITE references define, the `bx pc` veneers and the code behind the pointers in data (the mode of another `bx`/`blx` through a register, `ldr pc`, the LR-set calls, the flow overrides, its references to code as constants); the decompiler's jump-table recovery (a `tbb`/`tbh` pattern stands in; ARM_switch_patterns.xml is not read); the GCC exception tables, Function ID, DWARF"),
-    start_search: StartSearch::Patterns(crate::analysis::arm::ARM_LE_PATTERNS),
+    not_ported: Some("not ported for ARM: of the ARM constant analyzer (ArmAnalyzer) all but the data its READ and WRITE references define, the `bx pc` veneers and the code behind the pointers in data (the mode of another `bx`/`blx` through a register, `ldr pc`, the LR-set calls, the flow overrides, its references to code as constants); the decompiler's jump-table recovery (a `tbb`/`tbh` pattern stands in); the GCC exception tables, Function ID, DWARF"),
     // no `plt_code`: ElfDefaultGotPltMarkup.processLinkageTable does not disassemble `.plt`
     // where the low bit of an address is a mode (PseudoDisassembler.hasLowBitCodeModeInAddrValues;
     // ElfDefaultGotPltMarkup.java:487-489), and Java 12.3's listing has no instruction there
