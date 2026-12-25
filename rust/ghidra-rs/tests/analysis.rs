@@ -829,8 +829,8 @@ fn functions_at_the_entries_are_made_in_address_order() {
 }
 
 // The word an operand refers to may lie in an executable block: OperandReferenceAnalyzer asks
-// only that no instruction holds it (OperandReferenceAnalyzer.java:347-375) and that the pointer
-// fits in undefined bytes (clearAllUndefined, java:1021). A stub of a packer keeps its
+// only that no instruction holds it (OperandReferenceAnalyzer.java:345-377) and that the pointer
+// fits in undefined bytes (clearAllUndefined, java:1024). A stub of a packer keeps its
 // addresses next to its code, so the code they name is reached through such a word alone.
 #[test]
 fn pointer_in_undefined_bytes_of_an_executable_block_x86_32() {
@@ -881,9 +881,9 @@ fn bytes_at(len: usize, parts: &[(usize, &[u8])]) -> Vec<u8> {
 }
 
 // The word at 0x401010 names the code at 0x401020, as in the test above, and is no pointer: an
-// instruction holds its last byte (clearAllUndefined, OperandReferenceAnalyzer.java:1021), or a
-// reference goes into it (desiredDataMemoryContainsReference, java:985), or an instruction reads its
-// target (hasDataAccessReferences, java:427).
+// instruction holds its last byte (clearAllUndefined, OperandReferenceAnalyzer.java:1024), or a
+// reference goes into it (desiredDataMemoryContainsReference, java:989), or an instruction reads its
+// target (hasDataAccessReferences, java:416).
 #[test]
 fn words_of_an_executable_block_that_are_no_pointers_x86_32() {
     let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
@@ -909,9 +909,9 @@ fn words_of_an_executable_block_that_are_no_pointers_x86_32() {
     }
 }
 
-// OperandReferenceAnalyzer.added (OperandReferenceAnalyzer.java:425-433): a jump or call through a
+// OperandReferenceAnalyzer.added (OperandReferenceAnalyzer.java:416-422): a jump or call through a
 // slot makes no pointer of it ("assume someone else will handle this correctly"), unless something
-// reads or writes the slot. The first reference to a slot decides (checkedTargets, java:327-330).
+// reads or writes the slot. The first reference to a slot decides (checkedTargets, java:326-329).
 #[test]
 fn slot_of_a_call_is_no_pointer_x86_32() {
     let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
@@ -931,5 +931,35 @@ fn slot_of_a_call_is_no_pointer_x86_32() {
         let data = bytes_at(0x10, &[(0, &0x401020u32.to_le_bytes())]);
         let an = Analysis::run(&text_and_data(0x401000, text, data), &sl, &[0x401000], true).unwrap();
         assert_eq!(an.insns.contains_key(&0x401020), pointer, "{what}");
+    }
+}
+
+// checkForAscii and checkForUnicode come before checkForPointer (OperandReferenceAnalyzer.java:
+// 458-468): the word `A\0A\0` or `AAAA` is an address of the block, but where it starts a string
+// it is no pointer.
+#[test]
+fn a_string_is_no_pointer_x86_32() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let wide = |s: &str| s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+    // the block's address; the bytes; where in them the referenced word is; a second reference, from
+    // the word on
+    let cases: [(u32, Vec<u8>, u32, u32, bool); 6] = [
+        (0x410000, wide("AABC"), 0, 0, false),
+        (0x410000, wide("AAB"), 0, 0, true), // 3 characters are none (checkUnicodeString)
+        // in the middle of a longer string (getWStrLen 8 bytes before), and none is made there
+        (0x410000, wide("DEFGAABC"), 8, 0, true),
+        // a reference into its first 6 bytes (desiredDataMemoryContainsReference by characters)
+        (0x410000, wide("AABCDE"), 0, 4, true),
+        (0x41414100, b"AAAAA\0".to_vec(), 0, 0, false),
+        (0x41414100, b"AAAA\0".to_vec(), 0, 0, true), // fewer than 5 characters
+    ];
+    for (base, bytes, at, inner, pointer) in cases {
+        let slot = base + 0x18 + at;
+        let xor = |a: u32| [&[0x35][..], &a.to_le_bytes()].concat(); // XOR EAX,a
+        let code = [xor(slot), xor(slot + inner), vec![0xc3]].concat();
+        let text = bytes_at(0x50, &[(0, &code), (0x18, &bytes), (0x41, &[0x8b, 0xc1, 0xc3])]);
+        let base = u64::from(base);
+        let an = Analysis::run(&text_and_data(base, text, vec![0; 0x10]), &sl, &[base], true).unwrap();
+        assert_eq!(an.insns.contains_key(&(base + 0x41)), pointer, "{bytes:x?} {at} {inner}");
     }
 }

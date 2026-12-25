@@ -599,8 +599,8 @@ impl Analysis {
                     let targets =
                         an.operand_targets(img, sl, &mut p, &mut owner, &mut op_refs, &mut HashSet::new(), &log);
                     // the first reference to a word decides (checkedTargets): none is taken for a
-                    // pointer that was taken for code (`!disTargets.contains(target)`, java:472), nor
-                    // through a jump or call where nothing reads or writes it (java:425-433)
+                    // pointer that was taken for code (`!disTargets.contains(target)`, java:467), nor
+                    // through a jump or call where nothing reads or writes it (java:416-422)
                     let mut checked: HashSet<u64> = targets.iter().copied().collect();
                     let mut slots = BTreeSet::new();
                     for i in log.iter().filter_map(|a| an.insns.get(a)) {

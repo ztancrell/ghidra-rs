@@ -36,6 +36,7 @@ mod vftables;
 
 pub use disasm::{Fixups, Fold, Mark, Val};
 pub use image::{External, Format, Image, Section};
+pub(crate) use operands::{ascii_len, utf16_len};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

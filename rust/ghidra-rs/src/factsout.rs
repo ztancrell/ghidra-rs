@@ -8,7 +8,7 @@
 //! the loader fails when a decompile reads it (see `Underived`). `tools/facts-diff.sh` compares
 //! the file with a Java project's, record by record.
 
-use crate::analysis::{Analysis, Flow, Image, Ins};
+use crate::analysis::{ascii_len, utf16_len, Analysis, Flow, Image, Ins};
 use crate::fid::Applied;
 use crate::sleigh::{Parse, Sleigh};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -442,14 +442,6 @@ impl Def {
             Def::Str { len, .. } => *len,
         }
     }
-}
-
-/// `OperandReferenceAnalyzer.getStringLength` with its defaults: the characters before the
-/// terminator, 5 or more of 0x20..0x7e, tab, CR and LF, within 1000 bytes.
-fn ascii_len(bytes: &[u8]) -> Option<u64> {
-    let window = &bytes[..bytes.len().min(1000)];
-    let n = window.iter().position(|&b| !matches!(b, 0x20..=0x7e | 9 | 10 | 13))?;
-    (window[n] == 0 && n >= 5).then_some(n as u64)
 }
 
 /// `StringDataInstance.makeStringLabel`: the displayable characters, a run of others as one
@@ -900,17 +892,7 @@ impl Exporter<'_> {
                 }
                 continue;
             }
-            let wide = |a: u64| {
-                (0..1000u32).find_map(|i| {
-                    let o = (a.checked_sub(sec.addr)? + 2 * u64::from(i)) as usize;
-                    match u16::from_le_bytes([*sec.data.get(o)?, *sec.data.get(o + 1)?]) {
-                        0 => Some(Some(i)),
-                        9 | 10 | 13 | 0x20..=0x7e => None,
-                        _ => Some(None),
-                    }
-                })?
-            };
-            if let Some(n) = wide(t).filter(|&n| n > 3 && wide(t.wrapping_sub(8)).is_none_or(|m| m <= n + 2)) {
+            if let Some(n) = utf16_len(sec, t) {
                 if !within(&refs, n.into()) {
                     if free(&defs, (2 * (n + 1)).into()) {
                         let chars = bytes[..2 * n as usize].chunks(2).map(|c| c[0] as char);

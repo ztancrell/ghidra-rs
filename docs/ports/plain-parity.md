@@ -380,10 +380,10 @@ with the code of their callers.
 
 **The fix.** `pointer_targets` (`rust/ghidra-rs/src/analysis/operands.rs`) took a referenced word for a
 pointer only in a block that is not executable. Java asks only that no instruction holds the address
-(`OperandReferenceAnalyzer.java:363`, `getInstructionContaining`) and that the pointer fits in undefined
-bytes (`clearAllUndefined`, java:1021). The Reference task now looks at the code immediates of its
+(`OperandReferenceAnalyzer.java:360`, `getInstructionContaining`) and that the pointer fits in undefined
+bytes (`clearAllUndefined`, java:1024). The Reference task now looks at the code immediates of its
 instructions too (`Ins::code_imms`), less the ones it took for code itself (`!disTargets.contains(target)`,
-java:472), and accepts a word in an executable block where none of its four bytes is in an instruction.
+java:467), and accepts a word in an executable block where none of its four bytes is in an instruction.
 Limit (`lean:` in the code): the Reference task only (x86-32); the pass after the queue on x86-64 keeps to
 the blocks that are not executable, since Java takes only a word with a relocation in a relocatable program
 (`isValidRelocationAddress`), which is ported for a PE and not for an ELF (Superseded: "which is not ported";
@@ -436,14 +436,23 @@ A review of the fix above found five differences from Java. The tests failed on 
   x86-32 ELF to look at. Test: `a_relocatable_pe_has_pointers_at_its_relocations` (`analysis/pe.rs`), a
   hand-made PE. The 592 DLLs of 30 KB to 1.5 MB in Wine's `i386-windows` have the same functions and
   references with the check and without it: their pointers all have a relocation.
-- **The word a jump or call goes through is no pointer** (java:425-433, the rule of "Slots read only by a
+- **The word a jump or call goes through is no pointer** (java:416-422, the rule of "Slots read only by a
   computed jump or call get no pointer" in `rust/README.md`), unless something reads or writes it. The
   Reference task took the references of jumps and calls as any other's. Java looks at each word once a call, by
-  the first reference to it in address order (`checkedTargets`, java:327-330): `CALL [EAX + slot]; PUSH slot`
+  the first reference to it in address order (`checkedTargets`, java:326-329): `CALL [EAX + slot]; PUSH slot`
   makes no pointer, `PUSH slot; CALL [EAX + slot]` makes one. `Refs::reads` is `hasDataAccessReferences` now:
   what a memory operand reads or writes in any block, less the slot of a jump or call (INDIRECTION in Java);
   it held only addresses of code, and such slots too. Test: `slot_of_a_call_is_no_pointer_x86_32`
   (`tests/analysis.rs`).
+- **A string is no pointer.** `checkForAscii` and `checkForUnicode` come before `checkForPointer` (java:458-468),
+  in any block. ASCII: 5 or more of 0x20 to 0x7e, tab, CR and LF, then a 0, within 1,000 bytes; a reference into
+  it changes nothing (java:836-843). UTF-16: 4 or more of the same characters and a 0; none where a string from 8
+  bytes before is longer by more than 2 (it is the end of that one, java:1112-1131), nor where a reference goes
+  into its first bytes, as many as it has characters (java:866-869): there the pointer check goes on. That the
+  bytes might be code stops neither: `isValidInstruction` is always false. The two checks are the ones the facts
+  had (`ascii_len` and `utf16_len`, `analysis/operands.rs`, from `factsout.rs`). On mercs2 only the UTF-16 one
+  can matter: `A\0A\0` is 0x410041, four ASCII characters are past its end. Test:
+  `a_string_is_no_pointer_x86_32`.
 
 ## After the last review fixes (`2eb99d6bd2`)
 

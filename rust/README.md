@@ -762,7 +762,7 @@ ghidra-rs instead of a Ghidra project:
   mix code and data pointers), is disassembled where `isValidSubroutine(target, true)`
   accepts it (its flow may run through existing code, and one instruction is enough). This
   is how Ghidra reaches code only a vtable names, e.g. the deleting destructor 0x752040. Not
-  modelled there: the string check at the word and pointer chains. This code belongs to no
+  modelled there: pointer chains (the string check at the word is, since 2026-12-24). This code belongs to no
   function and does not change `--functions` or `--gaps`.
   Superseded in part (2026-11-17, "Stage S10, slice 3"): an address table an instruction
   refers to becomes pointers and is not disassembled (`createFlowTable`); a code constant is
@@ -8920,7 +8920,8 @@ they reach, and `address_tables`. It still makes no function. Superseded (2026-1
 tracked on x86-64 too since then. Not ported: Java's disassembly
 and Data Reference as queue items at 602 (both run inside the task at 600: the queue has no
 background commands); the task on x86-64 (the instructions added are not tracked there);
-strings at a reference. MIPS keeps its own Reference task (`Task::Constants`, on each batch of
+strings at a reference (superseded 2026-12-24: no pointer is made where one starts; the string itself is
+no data here). MIPS keeps its own Reference task (`Task::Constants`, on each batch of
 functions).
 
 **Measured** (mercs2, the Mac, against the 12.3 facts; before is master `088da2210f`, the
