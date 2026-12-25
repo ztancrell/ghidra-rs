@@ -109,9 +109,11 @@ impl Analysis {
     /// executable block, as Java takes it: no instruction may hold the address
     /// (getInstructionContaining, OperandReferenceAnalyzer.java:363) nor a byte of the pointer
     /// (clearAllUndefined, java:1021). The stubs of a packer keep addresses next to their code.
-    // lean: `in_code` is the Reference task's (x86-32). The pass after the queue (x86-64) keeps
-    // to the blocks that are not executable: in a relocatable program Java takes only a word
-    // with a relocation (isValidRelocationAddress), which is not ported. Upgrade: that check
+    /// In a relocatable program only a word with a relocation is one, in any block
+    /// (`Image::may_point`, java:956).
+    // lean: `in_code` is the Reference task's (x86-32). The pass after the queue (every other
+    // language) keeps to the blocks that are not executable: Java asks for a relocation in an ELF
+    // of type ET_DYN too, and `Image::relocations` has a PE's only. Upgrade: an ELF's
     /// ponytail: no string check at the slot (checkForAscii/Unicode) and no pointer chains.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn pointer_targets(
@@ -133,7 +135,7 @@ impl Analysis {
             let free = |b: u64| b < self.code_hi && owner[(b - self.code_lo) as usize] == 0;
             !self.is_code(img, t) || in_code && (t..t + u64::from(w)).all(free)
         };
-        let pointers = slots.iter().filter(|&&t| undefined(t)).filter_map(|&t| {
+        let pointers = slots.iter().filter(|&&t| undefined(t) && img.may_point(t)).filter_map(|&t| {
             img.read_ptr(t).filter(|&v| v >= 4096 && dests.range(t + 1..t.saturating_add(w.into())).next().is_none())
         });
         let mut out = Vec::new();

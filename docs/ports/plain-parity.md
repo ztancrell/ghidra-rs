@@ -386,8 +386,8 @@ instructions too (`Ins::code_imms`), less the ones it took for code itself (`!di
 java:472), and accepts a word in an executable block where none of its four bytes is in an instruction.
 Limit (`lean:` in the code): the Reference task only (x86-32); the pass after the queue on x86-64 keeps to
 the blocks that are not executable, since Java takes only a word with a relocation in a relocatable program
-(`isValidRelocationAddress`), which is not ported. The word stays undefined bytes here, where Java has
-pointer data.
+(`isValidRelocationAddress`), which is ported for a PE and not for an ELF (Superseded: "which is not ported";
+see "Five fixes after the review"). The word stays undefined bytes here, where Java has pointer data.
 
 **Test.** `pointer_in_undefined_bytes_of_an_executable_block_x86_32` (`tests/analysis.rs`): failed before
 the fix (the code behind the word was not disassembled), passes with it.
@@ -420,6 +420,22 @@ worktree).
 - **Not run:** `ls` x86-64, one thread against many, the C rows (fair 385 of 408; 261 and 265 of 499), the 57
   m8 bars and a timing with nothing else running. The inputs the script took from another worktree were
   gone by then, and this worktree has no decompiler reference for `tools/bars.sh`.
+
+## Five fixes after the review of `dc6216af22` (2026-12-24)
+
+A review of the fix above found five differences from Java. The tests failed on the code before each fix
+("java" is `OperandReferenceAnalyzer.java`).
+
+- **A relocatable PE has pointers only at its relocations** (`isValidRelocationAddress`, java:956 and
+  1045-1056). The PE loader reads the base relocations now (`Image::relocations`, `analysis/pe.rs`), every entry
+  as Java does (PeLoader.java:349-361), the padding of type 0 too. `Image::may_point` asks for one at the slot
+  of a referenced word in any block (`pointer_targets`) and at each word of an address table (`table_entry`;
+  AddressTable.java:1434-1445, with the option on in both callers). A program without one is as before, mercs2
+  among them. Not for an ELF: Java calls one of type ET_DYN, ET_REL or ET_CORE relocatable and an ET_EXEC not
+  (ElfProgramBuilder.java:406-435), `from_elf` keeps no list of its relocations, and the Reference task has no
+  x86-32 ELF to look at. Test: `a_relocatable_pe_has_pointers_at_its_relocations` (`analysis/pe.rs`), a
+  hand-made PE. The 592 DLLs of 30 KB to 1.5 MB in Wine's `i386-windows` have the same functions and
+  references with the check and without it: their pointers all have a relocation.
 
 ## After the last review fixes (`2eb99d6bd2`)
 

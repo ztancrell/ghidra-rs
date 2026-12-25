@@ -58,6 +58,26 @@ impl Image {
                 }
             }
         }
+        // BaseRelocationDataDirectory.parse, BaseRelocation: blocks of a page, a size and 16-bit entries,
+        // each a type and an offset. Java's table has every entry, the padding of type 0 too, and none of
+        // a block whose page is past 2 GiB or whose size is past 0x10000 (MAX_SANE_COUNT)
+        if let Some(d) = pe.data_directory(object::pe::IMAGE_DIRECTORY_ENTRY_BASERELOC) {
+            let mut at = u64::from(base) + u64::from(d.virtual_address.get(LE));
+            let end = at + u64::from(d.size.get(LE));
+            while let Some((page, size)) = img.read_u32(at).zip(img.read_u32(at + 4)).filter(|_| at < end) {
+                if page == 0 || (size as i32) < 8 {
+                    break;
+                }
+                if page as i32 > 0 && size <= 0x10000 {
+                    let entries = img.block_of(at).and_then(|s| s.data.get((at - s.addr) as usize + 8..));
+                    let entries = entries.unwrap_or_default().as_chunks().0.iter().take((size as usize - 8) / 2);
+                    let offset = |e: &[u8; 2]| u32::from(u16::from_le_bytes(*e) & 0xfff);
+                    let slots: Vec<u64> = entries.map(|e| (base + page + offset(e)).into()).collect();
+                    img.relocations.extend(slots);
+                }
+                at += u64::from(size);
+            }
+        }
         // Import descriptors, read through the loaded image: names and thunks may lie in other
         // sections than the directory (the mercs2 image keeps its IAT in .rdata and the
         // directory in .securom), which object's section-bound ImportTable cannot read.
@@ -85,5 +105,102 @@ impl Image {
             d += 20;
         }
         Ok(img)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::analysis::{Analysis, Image};
+    use crate::sleigh::Sleigh;
+
+    /// The base relocation blocks of an image: each one's page and entries.
+    type Blocks<'a> = &'a [(u32, &'a [u16])];
+
+    /// A PE32 with `.text` at 0x401000, `.data` at 0x402000 and a base relocation block for the
+    /// page of each `(page, entries)`. Its pointers are the word at 0x401010 (undefined bytes of
+    /// the code), the word at 0x402000 and the table of two at 0x402010.
+    fn pe(blocks: Blocks) -> Vec<u8> {
+        const CODE: [(usize, &[u8]); 7] = [
+            (0x200, &[0x35, 0x10, 0x10, 0x40, 0x00]),             // 401000 XOR EAX,0x401010
+            (0x205, &[0xc7, 0x01, 0x00, 0x20, 0x40, 0x00, 0xc3]), // 401005 MOV [ECX],0x402000; RET
+            (0x210, &[0x20, 0x10, 0x40, 0x00]),
+            (0x220, &[0x8b, 0xc1, 0xc3]), // 401020 MOV EAX,ECX; RET
+            (0x230, &[0x8b, 0xc2, 0xc3]), // 401030 MOV EAX,EDX; RET
+            (0x240, &[0x8b, 0xc3, 0xc3]), // 401040 MOV EAX,EBX; RET
+            (0x250, &[0x8b, 0xc6, 0xc3]), // 401050 MOV EAX,ESI; RET
+        ];
+        let relocs: Vec<u8> = blocks
+            .iter()
+            .flat_map(|(page, entries)| {
+                let size = 8 + 2 * entries.len() as u32;
+                let head = [page.to_le_bytes(), size.to_le_bytes()].concat();
+                head.into_iter().chain(entries.iter().flat_map(|e| e.to_le_bytes()))
+            })
+            .collect();
+        let mut b = vec![0u8; 0x600];
+        let mut put = |at: usize, bytes: &[u8]| b[at..at + bytes.len()].copy_from_slice(bytes);
+        let (opt, sec) = (0x58, 0x58 + 0xe0);
+        let words: [(usize, u32); 30] = [
+            (0, 0x5a4d),                                                    // MZ
+            (0x3c, 0x40),                                                   // e_lfanew
+            (0x40, 0x4550),                                                 // PE\0\0
+            (0x44, 0x0002_014c),                                            // i386, two sections
+            (0x54, 0x0102_00e0),   // size of the optional header, characteristics
+            (opt, 0x10b),          // PE32
+            (opt + 16, 0x1000),    // entry point
+            (opt + 28, 0x40_0000), // image base
+            (opt + 32, 0x1000),    // section alignment
+            (opt + 36, 0x200),     // file alignment
+            (opt + 56, 0x3000),    // size of image
+            (opt + 60, 0x200),     // size of headers
+            (opt + 92, 16),        // data directories
+            (opt + 96 + 8 * 5, if relocs.is_empty() { 0 } else { 0x2100 }), // base relocations
+            (opt + 96 + 8 * 5 + 4, relocs.len() as u32),
+            (sec, u32::from_le_bytes(*b".tex")),
+            (sec + 4, u32::from(b't')),
+            (sec + 8, 0x200),        // virtual size
+            (sec + 12, 0x1000),      // virtual address
+            (sec + 16, 0x200),       // raw size
+            (sec + 20, 0x200),       // raw pointer
+            (sec + 36, 0x6000_0020), // code, execute, read
+            (sec + 40, u32::from_le_bytes(*b".dat")),
+            (sec + 44, u32::from(b'a')),
+            (sec + 48, 0x200),
+            (sec + 52, 0x2000),
+            (sec + 56, 0x200),
+            (sec + 60, 0x400),
+            (sec + 76, 0xc000_0040), // data, read, write
+            (0x400, 0x40_1030),      // 402000
+        ];
+        words.iter().for_each(|&(at, v)| put(at, &v.to_le_bytes()));
+        CODE.iter().for_each(|(at, code)| put(*at, code));
+        put(0x410, &[0x40, 0x10, 0x40, 0x00, 0x50, 0x10, 0x40, 0x00]); // 402010
+        put(0x500, &relocs);
+        b
+    }
+
+    /// Java's `isValidRelocationAddress` (OperandReferenceAnalyzer.java:1045-1056,
+    /// AddressTable.java:1434-1445): a PE with base relocations has pointers only where it has one,
+    /// in a block of code or of data, alone or in a table.
+    #[test]
+    fn a_relocatable_pe_has_pointers_at_its_relocations() {
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        // HIGHLOW is type 3; the words of the operands at 0x401001 and 0x401007 are relocated too
+        let cases: [(Blocks, &[u64]); 6] = [
+            (&[], &[0x401020, 0x401030, 0x401040, 0x401050]),
+            (&[(0x1000, &[0x3001, 0x3007])], &[]),
+            (&[(0x1000, &[0x3001, 0x3007, 0x3010])], &[0x401020]),
+            (&[(0x1000, &[0x3001, 0x3007]), (0x2000, &[0x3000, 0x3010])], &[0x401030]),
+            (&[(0x2000, &[0x3010, 0x3014])], &[0x401040, 0x401050]),
+            // an entry of type 0 (padding) is in Java's table as any other
+            (&[(0x1000, &[0x0010])], &[0x401020]),
+        ];
+        for (blocks, want) in cases {
+            let img = Image::from_pe(&pe(blocks)).unwrap();
+            let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+            let got: Vec<u64> =
+                [0x401020, 0x401030, 0x401040, 0x401050].into_iter().filter(|a| an.insns.contains_key(a)).collect();
+            assert_eq!(got, want, "{blocks:x?}");
+        }
     }
 }

@@ -49,6 +49,13 @@ pub struct Image {
     pub imports: HashMap<u64, (String, String)>, // IAT slot -> (library, function)
     pub export_dir: (u64, u64), // export directory (address, size): its tables hold RVAs, not addresses
     pub eat: Vec<(u64, u64)>,   // export address table: (slot, function it names)
+    /// PE: the addresses of the base relocations (PeLoader.processRelocations). Java calls a PE that has
+    /// any relocatable (PeLoader.java:308), and only a word with a relocation is a pointer there
+    /// (`may_point`)
+    // lean: a PE's only. Java calls an ELF of type ET_DYN or ET_REL relocatable as well
+    // (ElfProgramBuilder.java:406-435); `from_elf` keeps no list of what it relocates. Upgrade: that
+    // list here
+    pub relocations: HashSet<u64>,
     /// The language of the image: its entry in the processor registry (`lang.rs`), where every
     /// rule that depends on the processor is read from. Of an image no loader made:
     /// x86:LE:32:default, the 32-bit PE's
@@ -239,6 +246,13 @@ impl Image {
 
     pub fn block_of(&self, a: u64) -> Option<&Section> {
         self.sections.iter().find(|s| a >= s.addr && ((a - s.addr) as usize) < s.data.len())
+    }
+
+    /// isValidRelocationAddress (OperandReferenceAnalyzer.java:1045-1056, AddressTable.java:1434-1445):
+    /// whether the word at `slot` may be a pointer. In a relocatable program every pointer has a
+    /// relocation.
+    pub(super) fn may_point(&self, slot: u64) -> bool {
+        self.relocations.is_empty() || self.relocations.contains(&slot)
     }
 
     /// Where the `n` bytes at `a` lie: the section that holds them all, and their offset in it.
