@@ -156,8 +156,9 @@ impl RegUse {
     }
 }
 
-/// The references `Analysis::disassemble` goes by: every destination, and the destinations in
-/// executable blocks that a memory operand reads or writes (Ghidra's READ and WRITE references).
+/// The references the Reference analyzer goes by: every destination, and the destinations a memory
+/// operand reads or writes (Ghidra's READ and WRITE references, `hasDataAccessReferences`), not the
+/// slot of a computed jump or call (INDIRECTION).
 #[derive(Default)]
 struct Refs {
     dests: BTreeSet<u64>,

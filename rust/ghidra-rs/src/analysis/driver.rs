@@ -598,13 +598,19 @@ impl Analysis {
                     // checkedTargets is the call's own
                     let targets =
                         an.operand_targets(img, sl, &mut p, &mut owner, &mut op_refs, &mut HashSet::new(), &log);
-                    // not a word taken for code (`!disTargets.contains(target)`, java:472)
-                    let slots: BTreeSet<u64> = log
-                        .iter()
-                        .filter_map(|a| an.insns.get(a))
-                        .flat_map(|i| i.refs.iter().chain(&i.code_imms).copied())
-                        .filter(|s| !targets.contains(s))
-                        .collect();
+                    // the first reference to a word decides (checkedTargets): none is taken for a
+                    // pointer that was taken for code (`!disTargets.contains(target)`, java:472), nor
+                    // through a jump or call where nothing reads or writes it (java:425-433)
+                    let mut checked: HashSet<u64> = targets.iter().copied().collect();
+                    let mut slots = BTreeSet::new();
+                    for i in log.iter().filter_map(|a| an.insns.get(a)) {
+                        let flows = !matches!(i.flow, Flow::Fall | Flow::Return);
+                        for &t in i.refs.iter().chain(&i.code_imms) {
+                            if checked.insert(t) && (!flows || op_refs.reads.contains(&t)) {
+                                slots.insert(t);
+                            }
+                        }
+                    }
                     // `descend` takes the last first: the code constants' targets in the order
                     // found, then the pointers'
                     queue.extend(an.pointer_targets(img, sl, &mut p, &owner, &op_refs, &slots, &mut asked, true));

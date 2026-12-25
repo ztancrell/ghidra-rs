@@ -860,3 +860,76 @@ fn pointer_in_undefined_bytes_of_an_executable_block_x86_32() {
     // the word itself stays undefined bytes: no instruction is made of it
     assert!(!an.insns.contains_key(&0x401010));
 }
+
+/// A `.text` at `base` and a writable `.data` at 0x402000.
+fn text_and_data(base: u64, text: Vec<u8>, data: Vec<u8>) -> Image {
+    let section = |name: &str, exec, addr, data| {
+        let name = name.into();
+        Section { name, exec, readonly: exec, zero_tail: 0, addr, data }
+    };
+    let sections = vec![section(".text", true, base, text), section(".data", false, 0x402000, data)];
+    Image { sections, ..Image::default() }
+}
+
+/// `len` zero bytes with each of `parts` at its offset.
+fn bytes_at(len: usize, parts: &[(usize, &[u8])]) -> Vec<u8> {
+    let mut out = vec![0; len];
+    for (at, b) in parts {
+        out[*at..at + b.len()].copy_from_slice(b);
+    }
+    out
+}
+
+// The word at 0x401010 names the code at 0x401020, as in the test above, and is no pointer: an
+// instruction holds its last byte (clearAllUndefined, OperandReferenceAnalyzer.java:1021), or a
+// reference goes into it (desiredDataMemoryContainsReference, java:985), or an instruction reads its
+// target (hasDataAccessReferences, java:427).
+#[test]
+fn words_of_an_executable_block_that_are_no_pointers_x86_32() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let cases: [(&str, &[u8], bool); 4] = [
+        ("a pointer", &[0xc3], true),
+        ("JMP 0x401013", &[0xeb, 0x0c], false), // ADD AL,AL; RET there
+        ("XOR EAX,0x401012; RET", &[0x35, 0x12, 0x10, 0x40, 0x00, 0xc3], false),
+        ("MOV EAX,[0x401020]; RET", &[0xa1, 0x20, 0x10, 0x40, 0x00, 0xc3], false),
+    ];
+    for (what, then, pointer) in cases {
+        let text = bytes_at(
+            0x30,
+            &[
+                (0x00, &[0x35, 0x10, 0x10, 0x40, 0x00]), // XOR EAX,0x401010
+                (0x05, then),
+                (0x10, &0x401020u32.to_le_bytes()),
+                (0x14, &[0xc0, 0xc3]),
+                (0x20, &[0x8b, 0xc1, 0xc3]), // MOV EAX,ECX; RET
+            ],
+        );
+        let an = Analysis::run(&text_and_data(0x401000, text, vec![0; 0x10]), &sl, &[0x401000], true).unwrap();
+        assert_eq!(an.insns.contains_key(&0x401020), pointer, "{what}");
+    }
+}
+
+// OperandReferenceAnalyzer.added (OperandReferenceAnalyzer.java:425-433): a jump or call through a
+// slot makes no pointer of it ("assume someone else will handle this correctly"), unless something
+// reads or writes the slot. The first reference to a slot decides (checkedTargets, java:327-330).
+#[test]
+fn slot_of_a_call_is_no_pointer_x86_32() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    // (Constant Propagation follows `CALL [0x402000]` itself)
+    const CALL: [u8; 6] = [0xff, 0x90, 0x00, 0x20, 0x40, 0x00]; // CALL dword ptr [EAX + 0x402000]
+    const PUSH: [u8; 5] = [0x68, 0x00, 0x20, 0x40, 0x00]; // PUSH 0x402000
+    const WRITE: [u8; 5] = [0xa3, 0x00, 0x20, 0x40, 0x00]; // MOV [0x402000],EAX
+    let cases: [(&str, &[&[u8]], bool); 4] = [
+        ("call", &[&CALL], false),
+        ("call, write", &[&CALL, &WRITE], true),
+        ("call, push", &[&CALL, &PUSH], false),
+        ("push, call", &[&PUSH, &CALL], true),
+    ];
+    for (what, code, pointer) in cases {
+        let code = [&code.concat()[..], &[0xc3]].concat();
+        let text = bytes_at(0x30, &[(0, &code), (0x20, &[0x8b, 0xc1, 0xc3])]);
+        let data = bytes_at(0x10, &[(0, &0x401020u32.to_le_bytes())]);
+        let an = Analysis::run(&text_and_data(0x401000, text, data), &sl, &[0x401000], true).unwrap();
+        assert_eq!(an.insns.contains_key(&0x401020), pointer, "{what}");
+    }
+}

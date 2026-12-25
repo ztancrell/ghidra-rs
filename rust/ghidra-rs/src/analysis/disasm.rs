@@ -644,8 +644,7 @@ impl Analysis {
         let mut checked = HashSet::new(); // targets asked once, as Ghidra's checkedTargets
         let mut asked = HashSet::new(); // pointer targets asked once
 
-        // every reference destination so far, and those in executable blocks that a memory
-        // operand reads or writes (Ghidra's READ and WRITE references)
+        // every reference destination so far, and those a memory operand reads or writes
         let mut refs = Refs::default();
         // the code no walk had: a store's edits (Constant Propagation runs in the queue)
         let walks = constants && self.conventions.is_some();

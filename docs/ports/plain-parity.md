@@ -436,6 +436,14 @@ A review of the fix above found five differences from Java. The tests failed on 
   x86-32 ELF to look at. Test: `a_relocatable_pe_has_pointers_at_its_relocations` (`analysis/pe.rs`), a
   hand-made PE. The 592 DLLs of 30 KB to 1.5 MB in Wine's `i386-windows` have the same functions and
   references with the check and without it: their pointers all have a relocation.
+- **The word a jump or call goes through is no pointer** (java:425-433, the rule of "Slots read only by a
+  computed jump or call get no pointer" in `rust/README.md`), unless something reads or writes it. The
+  Reference task took the references of jumps and calls as any other's. Java looks at each word once a call, by
+  the first reference to it in address order (`checkedTargets`, java:327-330): `CALL [EAX + slot]; PUSH slot`
+  makes no pointer, `PUSH slot; CALL [EAX + slot]` makes one. `Refs::reads` is `hasDataAccessReferences` now:
+  what a memory operand reads or writes in any block, less the slot of a jump or call (INDIRECTION in Java);
+  it held only addresses of code, and such slots too. Test: `slot_of_a_call_is_no_pointer_x86_32`
+  (`tests/analysis.rs`).
 
 ## After the last review fixes (`2eb99d6bd2`)
 

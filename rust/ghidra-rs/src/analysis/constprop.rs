@@ -1458,14 +1458,14 @@ impl Analysis {
                 continue;
             }
             cx.refs.dests.insert(r.to);
+            if matches!(r.kind, RefKind::Read | RefKind::Write) {
+                cx.refs.reads.insert(r.to);
+            }
             if !self.is_code(img, r.to) {
                 continue;
             }
             match r.kind {
-                RefKind::Read | RefKind::Write => {
-                    cx.refs.reads.insert(r.to);
-                }
-                RefKind::Data | RefKind::Param => {}
+                RefKind::Read | RefKind::Write | RefKind::Data | RefKind::Param => {}
                 RefKind::ComputedCall | RefKind::ComputedJump => {
                     if cx.owner[(r.to - self.code_lo) as usize] == 0 {
                         targets.push(r.to);
