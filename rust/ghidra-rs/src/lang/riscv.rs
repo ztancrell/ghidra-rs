@@ -154,7 +154,11 @@ impl ElfMachine for RiscvElf {
     // Upgrade: the header's table
     fn process_got_plt(&self, cx: &mut RelocCx) -> Result<(), String> {
         let dynamic = cx.img.sections.iter().find(|s| s.name == ".dynamic").map(|s| s.addr);
-        let Some(dynamic) = dynamic.filter(|_| cx.adjust != 0) else { return Ok(()) };
+        // the `_DYNAMIC` fix alone depends on the adjustment; processGOT makes the pointers whatever it is
+        let Some(dynamic) = dynamic.filter(|_| cx.adjust != 0) else {
+            crate::analysis::elf::got_pointers(cx.img);
+            return Ok(());
+        };
         let gots = cx.img.sections.iter().filter(|s| s.name.starts_with(".got") && s.zero_tail == 0);
         for at in gots.map(|s| s.addr).collect::<Vec<_>>() {
             if cx.word(at).is_some_and(|v| v.wrapping_add(cx.adjust) == dynamic) {
