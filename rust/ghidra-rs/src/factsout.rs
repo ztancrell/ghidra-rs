@@ -2267,6 +2267,20 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         }
         // room up to the next reference or defined data
         let next = addrs.range(a + 1..).next().copied().unwrap_or(space_end);
+        // room for the data constant propagation sizes: `createData`
+        // (ConstantPropagationContextEvaluator.java:292-362) asks only for undefined data starting
+        // at the address and clears the undefined data in its way (CLEAR_ALL_UNDEFINED_CONFLICT_DATA),
+        // so a plain reference inside becomes offcut and has no data of its own; an instruction, a
+        // data-type or the block's end there keeps the data from being made
+        // lean: the lower address wins whatever the order; Java goes by the order the accesses were
+        // walked in where three sized accesses overlap in a chain, or one address has two sizes
+        let room = |size: u64| {
+            let end = a.saturating_add(size);
+            let inside = |x: &u64| !outside.contains(x) && !defs.contains_key(x) && !rtti.contains_key(x);
+            addrs.range(a + 1..end).all(inside)
+                && (a + 1..end).all(|x| ex.range_at(x).is_none() && ex.insn_at(x).is_none())
+                && img.block_of(a).is_some_and(|s| end <= s.addr + s.data.len() as u64)
+        };
         let sized = targets.get(&a).map_or(0, |t| t.size);
         let def = defs.get(&a).filter(|d| rtti.range(a + 1..a.saturating_add(d.len(ex.ptr))).next().is_none());
         let (name, size, ty) = match def {
@@ -2304,7 +2318,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
                 writeln!(out, "string\t{a:x}\t{len}\t{plain}")?;
                 (format!("{label}_{a:08x}"), *len, ty)
             }
-            None if sized >= 1 && a + sized <= next => {
+            None if sized >= 1 && (a + sized <= next || room(sized)) => {
                 (format!("DAT_{a:08x}"), sized, ex.typeref(&format!("undefined{sized}")))
             }
             None => (format!("DAT_{a:08x}"), 1, undefined.clone()),
@@ -2621,6 +2635,25 @@ mod tests {
             let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
             assert_eq!(facts(&img, &an, &sl).contains("PTR_DAT_00402020"), pointer, "{relocations:x?}");
         }
+    }
+
+    /// `createData` (ConstantPropagationContextEvaluator.java:292-362) clears the undefined data in
+    /// its way: a read of four bytes makes them one `undefined4`, though a byte inside is read too.
+    #[test]
+    fn a_sized_read_keeps_its_size_over_a_reference_inside() {
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        // MOV EAX,[0x402010]; MOV CL,[0x402011]; MOV EDX,[0x402022]; MOV ESI,0x402024; RET
+        let mut text = vec![0xa1, 0x10, 0x20, 0x40, 0, 0x8a, 0x0d, 0x11, 0x20, 0x40, 0];
+        text.extend([0x8b, 0x15, 0x22, 0x20, 0x40, 0, 0xbe, 0x24, 0x20, 0x40, 0, 0xc3]);
+        let mut data = vec![0; 0x40];
+        // a pointer in the read at 0x402022: defined data, which is in the way
+        data[0x24..0x28].copy_from_slice(&0x402030u32.to_le_bytes());
+        let img = text_and_data(text, data);
+        let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+        let facts = facts(&img, &an, &sl);
+        assert!(facts.contains("data\t402010\t4\t"), "the read of four bytes");
+        assert!(!facts.contains("DAT_00402011"), "the byte inside is offcut");
+        assert!(facts.contains("data\t402022\t1\t"), "a pointer inside keeps the data from being made");
     }
 
     /// The label of a UTF-16 string has its characters, in the byte order of the program.
