@@ -136,6 +136,8 @@ pub struct RelocCx<'a> {
     pub img: &'a mut Image,
     /// what the image base was moved by (`Image::elf_adjust`)
     pub adjust: u64,
+    /// the image base of the program (ElfHeader.findImageBase: the lowest PT_LOAD, moved)
+    pub image_base: u64,
     /// ElfHeader.isPreLinked (ElfHeader.java:1582-1626): "PRE" at the file's end, or DT_GNU_PRELINKED
     pub prelinked: bool,
     /// the bytes of a word of the file's class
@@ -671,6 +673,7 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
     let mut cx = RelocCx {
         img: &mut img,
         adjust: adj,
+        image_base: moved(min_load),
         prelinked,
         word: word as usize,
         dynamic: &dynamic,
