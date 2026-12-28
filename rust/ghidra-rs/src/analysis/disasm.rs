@@ -247,8 +247,14 @@ impl Analysis {
                 Val::C(x) => val(&crate::sleigh::Varnode { space: code, offset: x, size: w }, fold),
                 // memory nothing was stored to holds a symbol of its own (its first value), as
                 // Ghidra keeps an unknown location: `MOV EBP,[ESP+0xc]` is the third argument
+                // a constant 0 read back from a symbolic space is no value, nor is -1 as a 64-bit
+                // value (VarnodeContext.getValue, the `isSymbolicAddr` case, java:515-516: the offset
+                // is a long, so a 4-byte 0xffffffff stays a value)
                 Val::S(b, d) => match fold.mem.iter().find(|m| m.0 == p) {
-                    Some(m) => m.1.map(|v| (v, m.2)),
+                    Some(m) => {
+                        let trusted = |v: &Val| !matches!(v, Val::C(0 | u64::MAX));
+                        m.1.filter(trusted).map(|v| (v, m.2))
+                    }
                     None => Some((
                         Val::S(1 << 63 | (b.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ d as u64) >> 1, 0),
                         Mark::default(),
