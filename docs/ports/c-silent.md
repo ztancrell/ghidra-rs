@@ -60,6 +60,9 @@ no `data` record (they are offcut).
 
 Not Java's rule in two cases, marked `lean:` in the code: three sized accesses that overlap in a chain, and
 one address read with two sizes (0x4ceea0 above). Both need the order Java walked the accesses in.
+Superseded (2026-12-28): "one address read with two sizes" as a case without a rule. Several sizes at one address
+have a rule of their own since `93539fc391` and `f269adb85d` ("After the review", "After the second review"); it is
+still not the order of Java's walks.
 
 ## Results
 
@@ -115,6 +118,8 @@ Java has went missing, and nine functions outside M500 moved away from the C pri
   The 8 bytes at 0xed8718 came from `XOR EBP,EBP`, `MOV [ESP + 0x18],EBP` at 0x5317c2 and a read of that
   slot at 0x53188c: the fold took the 0 as the index of `[EDX + 0xed8718]`. Java's
   `VarnodeContext.getValue` returns null for a constant 0 or -1 loaded from a symbolic space.
+  Superseded: "or -1" for every size. Java compares the offset, a 64-bit value, so only an 8-byte -1 is dropped
+  ("After the second review").
 - The 4 bytes at 0xb6695c came from `REP MOVSD` at 0x9c318f after 1-byte reads at 0x9c314e and 0x9c3170 in
   the same function (0x9c3090); with the rule for several sizes it is 1 byte, as in Java. Why Java's walk
   sizes none of them was not traced.
@@ -148,6 +153,11 @@ were decompiled: 19: 8 better, 0 worse, 11 the same (none that was equal differs
 
 **Lost against the first fix, and open:**
 
+Superseded (second review): three statements of this list. "Java makes that reference, so it has the zero by
+another way there": Java makes no reference to address 4 in 0x72fcc0. "The 32 sizes ... the same cause as
+0x72fcc0": the 24 tables were lost to the -1 half of the rule and are back; the cause of the others is unknown.
+"Both follow from `cb132458d1`": only for the tables and 0x72fcc0. See "After the second review".
+
 - **0x5c0a40** differs again (`_DAT_00ed9f84`): `DAT_00ed9f84` is read with 2 and 4 bytes, 0xed9f87 lies
   inside, and the rule for several sizes takes the 2 that fits; Java has 4. The rule that gives 4 here gives
   4 at 0xb6695c too, where Java has 1: the order of Java's walks decides, and it is not known here.
@@ -160,3 +170,70 @@ were decompiled: 19: 8 better, 0 worse, 11 the same (none that was equal differs
 
 Both follow from `cb132458d1`. Without it, 0x5317b0 and the eight functions beside it differ from the C with
 Java's facts again; with it, 0x72fcc0 differs and the `func` records gain 17. Which to keep is open.
+
+## After the second review (2026-12-28)
+
+A second independent review of `5011629bf3..8443cad4b2` ran Java 12.3 on the open cases (the references to
+each address, from the project of the fair reference). One commit, `f269adb85d`, answers it.
+
+- **-1 read back from the stack** (`analysis/disasm.rs`, the `load` closure). The port dropped all-ones at the
+  width of the load. Java tests `lvalue.getOffset() == -1` on a long (`VarnodeContext.java:515-516`); constants
+  are stored by byte and put together unsigned (java:700-745, 773-806), so a 4-byte 0xffffffff is a value and
+  only an 8-byte -1 is dropped. mercs2's 0x4891e0: `MOV EAX,[0xd29e60]` (the image holds ffffffff),
+  `MOV [ESP + 0x20],EAX`, a read of that slot at 0x489c30, `SHL EAX,5`, `FSTP [EAX + 0x14153e0]`; Java has that
+  WRITE reference to 0x14153c0. The 24 tables at 0x14153c0 to 0x14273d4 are `undefined4` again.
+  Test: `all_ones_in_four_bytes_from_a_stack_slot_is_a_value`.
+- **Several sizes, none of which ends before the next reference** (`factsout.rs`, the data loop): the last one
+  seen that has room stays, as one size does; it fell to one byte. Java's `createData` never leaves one byte
+  there. mercs2's 0x179b800 (4 and 8 bytes, 0x179b801 referenced) is `undefined8` as in Java, and 0x179b801 and
+  0x179b804 have no record, as in Java. These three are all the records the fallback changes on mercs2.
+  Test: `two_sizes_that_both_reach_over_a_reference_keep_the_last`.
+- **0x72fcc0 still differs** (`0x4` here, `&DAT_00000004` in Java), and the zero rule is not the reason Java
+  differs from it: Java drops the zero of this function too (`XOR EDI,EDI` at 0x72fd33, `MOV [ESP + 0x14],EDI`
+  at 0x72fdc3, the read at 0x72fde1) and makes no reference to address 4 here. Java's two references to
+  address 4 are `MOV EDX,dword ptr [EBX]` at 0x1c6f88e and 0x229df32 (functions 0x1c6f4f0 and 0x229db94); the
+  symbol they make is what Java's C of 0x72fcc0 prints. Unknown: how EBX is 4 there, and which reference gave
+  master its record at address 4.
+
+| check, on `f269adb85d` | master `0f7747edaf` | first fix `5011629bf3` | `cb132458d1` | now |
+|---|---|---|---|---|
+| fmt, clippy, tests (MacBook) | 390 passed | 391 | 394 | clean; 396 passed, 0 failed, 1 ignored |
+| fair, M500 | 386 / 408 (5, 17) | 390 / 408 (5, 13) | 388 / 408 (5, 15) | 388 / 408 (5, 15) |
+| project 12.3 / 12.2, M500 | 266, 262 / 499 | 269, 265 | 268, 264 | 268, 264 |
+| with Java's facts; M8, fair and project | 405 / 408, 7 / 7; 6 / 7, 2 / 7 | the same | the same | the same |
+| fair `data` equal / different / missing / extra | 262,797 / 8,013 / 24,053 / 4,530 | 262,824 / 7,981 / 24,058 / 4,484 | 262,806 / 7,992 / 24,065 / 4,476 | 262,831 / 7,967 / 24,065 / 4,475 |
+| fair `func` equal; `undef` equal / different | 29,186; 55,813 / 510 | 29,186; 55,821 / 505 | 29,203; 55,825 / 501 | 29,203; 55,825 / 501 |
+| `data` sizes changed against master: Java's now / Java's before / neither | | | 129: 90 / 32 / 7 | 107: 92 / 8 / 7 |
+| mercs2 references and purges (`analyze`) | | | as master's | as master's (227,699 and 30,684 lines) |
+| the 57 m8 bars | | | as master's | as master's |
+
+No function of the six rows moved against `cb132458d1`. Against master the fair row gains 0x40ff50, 0x5cdfe0 and
+0x5dce80 and loses 0x72fcc0; the project rows gain 0x5cdfe0 and 0x5dce80 and lose none. Of the 79 functions
+outside M500 (the same 19 and 60): 8 and 52 better than master, none worse, 11 and 8 the same; one moved
+against `cb132458d1`, 0x516140, from 4 different lines to none.
+
+**Still away from Java, cause unknown:**
+
+- Eight of the 32 sizes: no record at 0x10014944, 0x10014948, 0x1001494c, 0x22d9cd0, 0x427d70, address 4 and
+  0x2175642, and 0x2175641 is 4 bytes (1 in Java). Master had each of them. In Java 0x22d9cd0 and 0x427d70 are
+  DATA references of the operand (`MOV DL,byte ptr [EDX + 0x22d9cd0]` at 0x1ce4f59, `[EDX + 0x427d70]` at
+  0x23de70d), and 0x10014944 has two direct writes (0x22e156f, 0x23386a3) and `[ECX*0x8 + 0x10014944]`. Why
+  there is no record here once the zero is dropped was not traced.
+- The 7 in neither: 0x240cc7c, 0x240cca0, 0x240ccc4, 0x240cce4 and 0x911abc have no record (1 byte in Java,
+  4 on master); 0xd88e90 is 4 bytes (8 in Java) and 0xed9f84 is 2 (4 in Java, so 0x5c0a40 still differs): the
+  order of Java's walks.
+- **Other processors**, `analyze --references` and `--purges` against a build of master, on the `ls` of arm64,
+  armhf, mips, mipsel, mips64el, ppc, ppc64, ppc64el and riscv64, `elf64` t1, t1-pie and t2, and `riscv`
+  hello-go, t32.so and t64.so: the purges and the Function Start Search counts are the same on all; the
+  references differ on two.
+  - armhf `ls` loses `000182aa 00040118`, a reference Java makes (DATA, by the ARM constant reference
+    analyzer). The index of `ldr.w r2,[r3,#0xc0]` there comes through `ands` and `lsrs #31` from values that
+    include a read of `[sp,#0x1c]`. Which value Java has there is unknown.
+  - `riscv/hello-go` loses 12 references. Java 12.3 (a fresh import, default analysis) makes nine of them, as
+    DATA references (from 0x350b6, 0x3f7e6, 0x3f810, 0x3f8b2, 0x3f8cc, 0x3f94c, 0x3f966, 0x4888c and 0x59030),
+    and not the other three (0x22420 to 0x168ad8 and 0x168ae0, 0x3e700 to 0x160668).
+  - Both are the zero half of the rule, as master has them and the -1 fix does not bring them back. In Java
+    all ten are DATA references, not READ or WRITE, so Java does not get them from a known index; from what it
+    does get them is unknown. Tried and taken out: a dropped zero as a symbol of its own, as the register an
+    unknown value is put in gets a space of its own (`VarnodeContext.putValue`, java:966-978). It changed no
+    reference of these two binaries and no `data` count of mercs2.
