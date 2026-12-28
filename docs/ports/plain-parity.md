@@ -516,6 +516,31 @@ Desktop, `rust/target/mf2/final.out` of the worktree. "Before" is master with Fu
   desktop: 142.8 and 139.1 s; 138.7 and 142.0 s. No difference shows. (A first try, with other programs busy,
   had 149.4 and 144.4 s against 184.6 and 151.5 s, and does not count.)
 
+## The rows after the review of the five fixes (2026-12-27)
+
+Desktop, `rust/target/mf3/final.out` of the worktree. "Before" is `b9da0359ab`, "after" the four code fixes of
+2026-12-27 in the section "Five fixes after the review": loads of any size are reads, UTF-16 in the program's
+byte order, the relocation check in the facts, and the relocation directories Java skips.
+
+| mercs2, own discovery against Java 12.3 | before | after |
+|---|---|---|
+| functions both / Java only / ghidra-rs only | 30,353 / 58 / 331 | the same |
+| instructions both / Java only / ghidra-rs only | 2,401,679 / 7,280 / 16,589 | the same |
+| references of 225,248, both / Java only / ghidra-rs only | 214,336 / 10,912 / 13,363 | the same |
+| C identical: fair / project 12.3 / project 12.2 | 386 of 408 / 266 / 262 of 499 | the same |
+
+- **Nothing moves on mercs2**: no function is gained or lost, and the instructions, references, purges and both
+  facts files are byte for byte those before. It has no base relocations and is little endian, so only the loads
+  could matter there, and no code depends on them. The build does have the fixes: on small programs a byte or a
+  word loaded through a register now keeps the code at its target undecoded (5 instructions before, 3 after, as
+  in Java), and `PTR_DAT_00402020` is gone from the facts of a relocatable one.
+- `ls` x86-64 and AArch64: the same functions, instructions and references. The 18 samples of
+  `tools/start-search-check.sh`: the same functions, purges and thunks. The 57 m8 bars are master's. One thread
+  and many write the same references and purges (mercs2).
+- `cargo fmt --check` and `cargo clippy --release --all-targets -- -D warnings` clean; `cargo test --release`:
+  390 passed, 0 failed, 1 ignored in 22 result lines.
+- Not run again: the 592 DLLs of Wine.
+
 ## After the last review fixes (`2eb99d6bd2`)
 
 Desktop, 2026-12-24. The fixes: one no-return flag for a function and its thunks, live and on replay of a
