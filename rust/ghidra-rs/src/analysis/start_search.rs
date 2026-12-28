@@ -80,6 +80,8 @@ pub(super) struct StartHits {
     pub(super) protected: BTreeSet<u64>,
     /// the functions a `noreturn` pattern matched in (func.setNoReturn, :327-329)
     pub(super) noreturn: BTreeSet<u64>,
+    /// the functions a `thunk="true"` pattern matched at (CreateThunkFunctionCmd, :331-335)
+    pub(super) thunks: BTreeSet<u64>,
     /// the labels of the patterns that matched, by address (setFunctionLabel, :350-373)
     pub(super) labels: Vec<(u64, String)>,
     /// `validcode="function"` matches where no function is: the breadcrumbs the function
@@ -245,8 +247,8 @@ impl Analysis {
     // followed here either). Upgrade: with the MIPS modes.
     // lean: a match inside an instruction of no function takes nothing; Java asks
     // CreateFunctionCmd, which makes no function where no instruction starts.
-    // lean: `thunk="true"` is not applied here: `pattern_thunk` applies it when the function
-    // is made (item 3 of wave 2, thunks). `noreturn` is the function's flag in the output;
+    ///   `thunk="true"` makes the function a thunk (`pattern_thunk`, in `start_apply`).
+    // lean: `noreturn` is the function's flag in the output;
     // the flow of its callers does not see it.
     fn start_at(&self, pr: &Program, sl: &Sleigh, p: &mut Parse, s: &Section, o: usize, hits: &mut StartHits) {
         let a = s.addr + o as u64;
@@ -312,6 +314,9 @@ impl Analysis {
                                 if let (Some(func), true) = (func, f.noreturn) {
                                     hits.noreturn.insert(func);
                                 }
+                                if func == Some(a) && f.thunk {
+                                    hits.thunks.insert(a);
+                                }
                                 if let Some(label) = &f.label {
                                     hits.labels.push((a, label.clone()));
                                 }
@@ -355,6 +360,8 @@ impl Analysis {
             flows.extend(self.computed_target(i));
             flows.extend(&i.rw);
         }
+        flows.extend(self.jump_refs.values());
+        flows.extend(self.jump_more.values());
         flows.extend(self.frame_refs.iter().filter(|r| r.2).map(|r| r.1));
         let pr = Program { img, owner, sets, flows, pure_data };
         let mut hits = StartHits::default();
@@ -425,6 +432,9 @@ impl Analysis {
         self.start_potential.extend(&hits.potential);
         self.start_noreturn.extend(&hits.noreturn);
         self.start_labels.extend(hits.labels);
+        // CreateThunkFunctionCmd at these is the caller's: the driver tells the function analyzers of the
+        // functions it makes and cuts, with the no-return marks of the bodies in place
+        self.start_thunks.extend(&hits.thunks);
         self.funcs.extend(&hits.funcs);
         for definite in [pass == StartPass::Pre, pass != StartPass::Pre] {
             // `descend` takes the last first
@@ -489,23 +499,40 @@ impl Analysis {
     /// The function variant on the functions `made` an edit makes, which the analysis manager
     /// tells FunctionStartFuncAnalyzer of like any other: the label and the `noreturn` mark of
     /// the patterns that match at one. A pattern asks for the function at its match, so each
-    /// gets its body here.
-    pub(crate) fn start_at_made(&mut self, img: &Image, sl: &Sleigh, made: &BTreeSet<u64>) -> Result<(), String> {
+    /// gets its body here. Returns the functions a `thunk="true"` pattern matched at, where the thunk
+    /// command ran.
+    pub(crate) fn start_at_made(
+        &mut self,
+        img: &Image,
+        sl: &Sleigh,
+        made: &BTreeSet<u64>,
+    ) -> Result<BTreeSet<u64>, String> {
         let added: BTreeSet<u64> = made.intersection(&self.start_potential).copied().collect();
         if added.is_empty() {
-            return Ok(());
+            return Ok(BTreeSet::new());
         }
         let pats = StartPatterns::of(img.lang)?;
         self.body_owner = self.bodies.iter().flat_map(|(&f, b)| b.iter().map(move |&a| (a, f))).collect();
-        for &f in &added {
+        let had: Vec<(u64, bool, bool)> =
+            added.iter().map(|&f| (f, self.start_labels.contains_key(&f), self.start_noreturn.contains(&f))).collect();
+        // a body for each, the target of a thunk a pattern makes among them
+        for &f in made.iter().filter(|f| self.funcs.contains(f) && self.insns.contains_key(f)) {
             let body = self.body_of(f);
             self.body_owner.extend(body.iter().map(|&a| (a, f)));
             self.bodies.insert(f, body);
         }
         let (mut p, mut owner, mut queue) = (sl.new_parse(), self.listing(img), Vec::new());
         self.start_task(img, sl, &mut p, &mut owner, &mut queue, &pats, StartPass::Functions, &added, false);
+        let tried = std::mem::take(&mut self.start_thunks);
+        for &f in &tried {
+            self.pattern_thunk(img, f, &mut BTreeSet::new());
+        }
+        for (f, label, mark) in had {
+            let new = (!label && self.start_labels.contains_key(&f), !mark && self.start_noreturn.contains(&f));
+            self.start_made.insert(f, new);
+        }
         self.body_owner = HashMap::new(); // as `run` leaves it
-        Ok(())
+        Ok(tried)
     }
 }
 

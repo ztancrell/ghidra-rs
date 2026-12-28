@@ -150,8 +150,6 @@ impl Analysis {
             return None;
         }
         let ops = sl.pcode(p).ok()?;
-        // lean: x86 alone, where no register wider than a flag has a value at a function's entry
-        // (CreateThunkFunctionCmd.addSetRegisters). Upgrade: the program context's registers
         // the addresses the operands name themselves: a varnode in memory that is no flow
         // target. Java has a DEFAULT reference to each as soon as the instruction is there
         let named: Vec<u64> = ops
@@ -162,10 +160,7 @@ impl Analysis {
                 ins.chain(op.out.as_ref()).filter(|v| v.space == sl.code_space()).map(|v| v.offset)
             })
             .collect();
-        let regs = match img.lang.id.starts_with("x86:") {
-            true => super::RegUse::of(&ops, self.reg_space, sl.code_space()),
-            false => super::RegUse::BAD,
-        };
+        let regs = super::RegUse::of(&ops, self.reg_space, sl.code_space());
         let single = ops.len() == 1; // `Instruction.getPcode`, before any call fixup
         let code = sl.code_space();
         // MIPS: a branch-likely's (and `bc1t`'s) `if (!cond) goto inst_next`
@@ -714,7 +709,7 @@ impl Analysis {
         owner
     }
 
-    /// Recursive descent from every queued address. Call targets in .text become functions.
+    /// Recursive descent from every queued address. Outside `run` the call targets become functions.
     pub(super) fn descend(
         &mut self,
         img: &Image,
@@ -748,7 +743,7 @@ impl Analysis {
                 owner[o] = 1;
                 owner[o + 1..o + ins.len as usize].fill(2);
                 if let Some(t) = ins.target.filter(|&t| self.is_code(img, t)) {
-                    if ins.flow == Flow::Call {
+                    if ins.flow == Flow::Call && !self.queued {
                         self.funcs.insert(t);
                     }
                     if ins.flow != Flow::Call && owner[(t - self.code_lo) as usize] == 0 {
@@ -766,7 +761,9 @@ impl Analysis {
                 if let Some(t) =
                     ins.computed.filter(|&t| img.lang.const_analyzer && ins.flow == Flow::CallInd && t % 4 == 0)
                 {
-                    self.funcs.insert(t);
+                    if !self.queued {
+                        self.funcs.insert(t);
+                    }
                     queue.push(t);
                 }
                 if ins.flow == Flow::JumpInd {

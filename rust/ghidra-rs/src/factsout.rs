@@ -2919,5 +2919,22 @@ mod tests {
         assert_eq!(marks(&p.an)[0], (0x401010, false));
         let store = p.finish(base.clone()).unwrap();
         assert_eq!(after(store.to_string().split_once('\n').unwrap().1)[0], (0x401010, false));
+        // a mark of its own ahead of the thunk: the end keeps the mark its pattern made, live and on replay
+        for on in [false, true] {
+            let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+            p.set_noreturn(0x401020, on);
+            p.set_thunk(0x401020, Some(0x401010)).unwrap();
+            assert_eq!(marks(&p.an)[0], (0x401010, true));
+            let store = p.finish(base.clone()).unwrap().to_string();
+            assert!(store.contains("noreturn 0x00401020 end 0x00401010\n"), "{store}");
+            assert_eq!(after(store.split_once('\n').unwrap().1)[0], (0x401010, true));
+        }
+        // a function made live has its pattern's label and mark at once
+        let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+        assert!(p.create_function(0x401040));
+        assert_eq!(marks(&p.an), [(0x401010, true), (0x401040, true)]);
+        p.set_thunk(0x401020, Some(0x401040)).unwrap();
+        assert_eq!(marks(&p.an).last(), Some(&(0x401040, true)));
+        p.finish(base.clone()).unwrap();
     }
 }
