@@ -268,7 +268,41 @@ fn load<Pe: ImageNtHeaders>(file: &PeFile<Pe>, bytes: &[u8], lang: &'static Lang
         }
         d = add(d, 20);
     }
+    if wide {
+        runtime_functions(file, &mut img, va);
+    }
     Ok(img)
+}
+
+/// ExceptionDataDirectory and ImageRuntimeFunctionEntries_X86: the exception directory (`.pdata`)
+/// is a table of RUNTIME_FUNCTION entries of 12 bytes (begin, end, unwind info, each an RVA).
+/// Java makes a function at each begin that is not 0 and whose unwind info is not chained to
+/// another entry's (UNW_FLAG_CHAININFO: a fragment of a function, not its start), in the table's
+/// order (ImageRuntimeFunctionEntry_X86.markup, AbstractProgramLoader.markAsFunction): they go to
+/// `elf_funcs`, the functions of the loader.
+// lean: read through the loaded image, where Java reads the file (NTHeader.rvaToPointer); they
+// differ for a table or unwind info outside every section's raw bytes. Not on a PE32, whose
+// exception directory Java reads the same way (FileHeader.isX86): none was seen with one.
+// Upgrade: the file's bytes, and the PE32
+fn runtime_functions<Pe: ImageNtHeaders>(file: &PeFile<Pe>, img: &mut Image, va: impl Fn(u32) -> u64) {
+    const CHAININFO: u8 = 4;
+    let Some(d) = file.data_directory(pe::IMAGE_DIRECTORY_ENTRY_EXCEPTION) else { return };
+    let (dir, size) = (d.virtual_address.get(LE), d.size.get(LE));
+    if dir == 0 || size as i32 <= 0 {
+        return;
+    }
+    let mut made = std::collections::HashSet::new();
+    for i in 0..size / 12 {
+        let field = |k: u32| img.read_u32(va(dir.wrapping_add(12 * i + 4 * k)));
+        // Java stops at the end of the file with no entry made; here the table ends there
+        let (Some(begin), Some(unwind)) = (field(0), field(2)) else { break };
+        // the flags are the top five bits of the first byte of UNWIND_INFO
+        let flags = img.block_of(va(unwind)).map_or(0, |s| s.data[(va(unwind) - s.addr) as usize] >> 3);
+        let chained = unwind != 0 && flags & CHAININFO != 0;
+        if begin != 0 && !chained && made.insert(begin) {
+            img.elf_funcs.push((va(begin), String::new()));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -479,6 +513,21 @@ mod tests {
         let mut arm = pe64(0x80);
         arm[0x84..0x86].copy_from_slice(&0xaa64u16.to_le_bytes());
         assert!(Image::from_pe(&arm).is_err_and(|e| e.contains("0xaa64")));
+    }
+
+    /// ImageRuntimeFunctionEntry_X86.markup: a function at each entry of the exception directory
+    /// whose begin is not 0 and whose unwind info is not chained, and the analysis disassembles it.
+    #[test]
+    fn the_exception_directory_makes_functions() {
+        const BASE: u64 = 0x1_4000_0000;
+        let img = Image::from_pe(&pe64(0x80)).unwrap();
+        let made: Vec<u64> = img.elf_funcs.iter().map(|f| f.0).collect();
+        assert_eq!(made, [BASE + 0x1010, BASE + 0x1030]);
+        let sl = img.lang.load_sleigh(&img.lang.sla_path()).unwrap();
+        let an = Analysis::run(&img, &sl, &[], false).unwrap();
+        let funcs: Vec<u64> = an.funcs.iter().copied().collect();
+        assert_eq!(funcs, [BASE + 0x1000, BASE + 0x1010, BASE + 0x1030]);
+        assert!(!an.insns.contains_key(&(BASE + 0x1020)));
     }
 
     /// PeLoader.CompilerOpinion and x86.opinion: the compiler spec of a PE32+ by its compiler.
