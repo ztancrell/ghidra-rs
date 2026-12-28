@@ -474,13 +474,20 @@ tools were decided on 2026-12-05 (`../DESIGN.md`).
 ## Analysis (Milestone 2): the mercs2 Ghidra scripts
 
 ```sh
-ghidra-rs analyze <pe32|elf64|aarch64-elf|ppc32be-elf|arm-elf|riscv-elf|mach-o|psp-prx> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--references <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
+ghidra-rs analyze <pe32|pe64|elf64|i386-elf|aarch64-elf|ppc32be-elf|arm-elf|riscv-elf|mach-o|psp-prx> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--references <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
                          [--decomp-prelude <out>] [--facts <out> [--protos <file>] [--exports <dir>]...] [--seeds <csv> | --functions-from <csv>]... [--store <file>] [--sla <file>]
 ```
 
 A Mach-O file (x86-64 or arm64, thin or universal) is loaded as Java's import loads it and
 analyzed; `--abi-callers`, `--store`, `--facts` and `--decomp-prelude` do not take one
 ([docs/ports/macho.md](../docs/ports/macho.md)).
+
+A 64-bit PE of x86-64 (PE32+) is loaded as Java's import loads it, with the compiler spec Java
+gives it by its compiler and the functions of its exception directory, and analyzed. `edit`,
+`export`, `--store` and `--abi-callers` take a 32-bit PE only; `--facts` and `--decomp-prelude`
+do not take a PE32+ of the `windows` compiler spec. An i386 ELF is loaded with its dynamic
+relocations and analyzed, no more ([docs/ports/pe64.md](../docs/ports/pe64.md)). Superseded:
+"`analyze <pe32|elf64|...>`" without `pe64` and `i386-elf`.
 
 `--facts` is stage S10, slices 2 and 3 (below): the facts `load facts` reads, from this
 analysis. It reads the strings model `Features/Base/data/stringngrams/StringModel.sng` of the
