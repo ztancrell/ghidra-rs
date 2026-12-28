@@ -280,7 +280,8 @@ slots and the sizes of data accesses still come from the older walk. (Superseded
 and data accesses from the older walk", without the references.)
 
 A LOAD of another size than a pointer goes into `Ins::rw` and `Ins::load` only, not `Ins::refs`, as
-in `decode_ops`, and not into the references the Reference analyzer goes by (`Refs`). `--references` writes both lists, so it still has the reference. Records equal to
+in `decode_ops`. Of the references the Reference analyzer goes by (`Refs`) it joins the reads, as in Java, and
+not the destinations (superseded, 2026-12-27: neither). `--references` writes both lists, so it still has the reference. Records equal to
 Java's, by `tools/facts-diff.sh`, on mercs2 with ghidra-rs's functions (and with Java's):
 
 | build | equal on master, wrong now | wrong on master, equal now |

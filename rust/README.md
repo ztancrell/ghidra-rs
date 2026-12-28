@@ -8615,9 +8615,13 @@ analyzer makes: the strings at 0xb642d4, 0xb642e4 and 0xb642ec (a byte LOAD of t
 character at 0x9bbdb3 and the like stops the 13-byte string; the Strings analyzer then makes it
 16 bytes with its padding), a pointer made at 0xb604a9 (Java: `undefined1`) and the label it
 gives 0x4e494f, the table slot 0x616518 (a byte LOAD of 0x61651b at 0x6159cd stops the pointer)
-and `DAT_00400200` inside Java's IMAGE_NT_HEADERS32 (a 2-byte LOAD at 0x9ee748). In Java these
-references are either not there when the Reference analyzer looks or not made; which, and why,
-was not traced (it needs a trace of Java's analysis of mercs2). The other 8 of the 25 are data
+and `DAT_00400200` inside Java's IMAGE_NT_HEADERS32 (a 2-byte LOAD at 0x9ee748). Java makes
+such a READ whatever its size (SymbolicPropogator.java:927-947; seen in its listing for a byte loaded
+through a register), so what is left is the order: the reference was not there yet when the Reference
+analyzer looked at these places. That is by elimination; no trace of Java's analysis of mercs2 was made.
+The analysis's own Reference step counts such a load as a read of its target (`Refs::reads`).
+(Superseded, 2026-12-27: "either not there when the Reference analyzer looks or not made; which, and
+why, was not traced".) The other 8 of the 25 are data
 Java has and master does not: the record is there now, without the size (`undefined` where Java
 has `undefined1` or `undefined2`). Writing the size and the data from the facts' side was
 tried and changed no record (the facts of both builds are byte-identical), so it is not in.

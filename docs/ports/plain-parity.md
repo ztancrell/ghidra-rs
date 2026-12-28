@@ -441,11 +441,13 @@ A review of the fix above found five differences from Java. The tests failed on 
   Reference task took the references of jumps and calls as any other's. Java looks at each word once a call, by
   the first reference to it in address order (`checkedTargets`, java:326-329): `CALL [EAX + slot]; PUSH slot`
   makes no pointer, `PUSH slot; CALL [EAX + slot]` makes one. `Refs::reads` is `hasDataAccessReferences` now:
-  what a memory operand reads or writes in any block, less the slot of a jump or call (INDIRECTION in Java)
-  and the loads of a byte or word through a folded address, which are no references of Java's listing
-  (`Ins::load`). It held only addresses of code, and such slots too. Tests:
-  `slot_of_a_call_is_no_pointer_x86_32` and `a_byte_loaded_through_a_register_is_no_read_x86_32`
-  (`tests/analysis.rs`).
+  what a memory operand reads or writes in any block, less the slot of a jump or call (INDIRECTION in Java). A load
+  of any size counts, through a register too: SymbolicPropogator.java:927-947 makes its READ whatever the
+  size, and Constant Propagation runs before Reference. (Superseded, 2026-12-27: the loads of a byte or word
+  through a folded address were left out, as "no references of Java's listing". Java 12.3 lists
+  `00401005 -> 00401020 READ` for `MOV ECX,0x401020; MOV AL,[ECX]` and does not disassemble 0x401020.) It held
+  only addresses of code, and such slots too. Tests: `slot_of_a_call_is_no_pointer_x86_32` and
+  `a_byte_loaded_through_a_register_is_a_read_x86_32` (`tests/analysis.rs`).
   Three of the 592 DLLs change, in code of no function: `msi.dll` loses 41 references at 33 instructions Java
   has no code at, `comctl32.dll` 114 at 65 instructions Java does have. There a call through 0x1009cc84 brought
   0x10007c20 early; Java has no reference to that word, and one to 0x1009cc80 from a `MOV`, the top of a table

@@ -57,8 +57,9 @@ impl Analysis {
             let Some(i) = self.insns.get(&a) else { continue };
             refs.dests.extend(i.refs.iter().chain(&i.code_imms).chain(&i.target));
             refs.dests.extend(self.tables.get(&a).into_iter().flatten());
-            // `rw` alone has the loads that are no reference too (`Ins::load`)
-            refs.reads.extend(i.refs.iter().filter(|&&t| i.rw.contains(&t) && Some(t) != i.slot));
+            // `rw` has the loads of any size (`Ins::load`), each a READ (SymbolicPropogator.java:927-947);
+            // the slot of a jump or call is INDIRECTION
+            refs.reads.extend(i.rw.iter().filter(|&&t| Some(t) != i.slot));
             // (MIPS: the constants of a branch and its delay slot are the slot instruction's,
             // which flows nowhere)
             let flows = !img.lang.delay_slot && !matches!(i.flow, Flow::Fall | Flow::Return);

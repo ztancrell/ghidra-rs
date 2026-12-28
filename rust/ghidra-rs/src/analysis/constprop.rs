@@ -1453,14 +1453,15 @@ impl Analysis {
     fn take_references(&mut self, img: &Image, cx: &mut Listing, refs: Vec<ConstRef>, targets: &mut Vec<u64>) {
         for r in refs.into_iter().filter(|r| !r.external && img.block_of(r.to).is_some()) {
             self.add_const_ref(img, r);
-            // no reference of the listing (`add_const_ref`)
+            // a READ whatever its size (SymbolicPropogator.java:927-947, hasDataAccessReferences)
+            if matches!(r.kind, RefKind::Read | RefKind::Write) {
+                cx.refs.reads.insert(r.to);
+            }
+            // of another size than a pointer: kept out of the destinations (`add_const_ref`)
             if r.kind == RefKind::Read && r.load != 0 && r.load != self.width {
                 continue;
             }
             cx.refs.dests.insert(r.to);
-            if matches!(r.kind, RefKind::Read | RefKind::Write) {
-                cx.refs.reads.insert(r.to);
-            }
             if !self.is_code(img, r.to) {
                 continue;
             }
@@ -1515,9 +1516,9 @@ impl Analysis {
             }
         };
         match r.kind {
-            // as `decode_ops`: a LOAD of another size than a pointer is no data reference of the
-            // listing, only a memory access. The facts' Reference analyzer reads `refs`, and Java's
-            // does not see these (rust/README.md, "Not kept from change 1")
+            // as `decode_ops`: a LOAD of another size than a pointer is a memory access, and kept out of
+            // `refs`, the data references. Java has the READ in its listing; as a data reference here it
+            // makes more records of the facts wrong than right (rust/README.md, "Not kept from change 1")
             RefKind::Read if r.load != 0 && r.load != self.width => {
                 add(&mut i.rw);
                 i.load = i.load.max(r.load.min(255) as u8);
@@ -1993,10 +1994,10 @@ mod tests {
         assert_eq!(run(&[0xeb, 0x0e], "function 0x00401020 remove\n").thunked_end(0x401010), 0x401010);
     }
 
-    /// A LOAD of another size than a pointer is no reference of the listing (rust/README.md, "Not
-    /// kept from change 1"), so the Reference analyzer does not see its target.
+    /// A LOAD of another size than a pointer reads its target, which is no data reference here
+    /// (rust/README.md, "Not kept from change 1").
     #[test]
-    fn a_narrow_load_is_no_reference_of_the_listing() {
+    fn a_narrow_load_is_a_read_and_no_data_reference() {
         // 401000 MOV EAX,0x402000; MOVZX ECX,byte ptr [EAX + 3]; MOV EDX,[EAX + 8]; RET
         let text = vec![0xb8, 0x00, 0x20, 0x40, 0x00, 0x0f, 0xb6, 0x48, 0x03, 0x8b, 0x50, 0x08, 0xc3];
         let img = image(text, vec![0; 0x10]);
@@ -2008,5 +2009,6 @@ mod tests {
         an.constant_references(&img, &sl, &mut cx, &BTreeSet::from([0x401000]));
         assert_eq!(an.insns[&0x401005].rw, [0x402003]);
         assert!(refs.dests.contains(&0x402008) && !refs.dests.contains(&0x402003));
+        assert!(refs.reads.contains(&0x402008) && refs.reads.contains(&0x402003));
     }
 }

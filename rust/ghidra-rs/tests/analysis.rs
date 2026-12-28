@@ -934,10 +934,11 @@ fn slot_of_a_call_is_no_pointer_x86_32() {
     }
 }
 
-// A load of a byte through a folded address makes no reference in Java's listing (`Ins::load`), so it does
-// not count as a read of the code there: the constant still leads to it.
+// A load through a register makes a READ of any size (SymbolicPropogator.java:927-947), before the Reference
+// analyzer looks: the code a byte is loaded from is not disassembled (hasDataAccessReferences,
+// OperandReferenceAnalyzer.java:414).
 #[test]
-fn a_byte_loaded_through_a_register_is_no_read_x86_32() {
+fn a_byte_loaded_through_a_register_is_a_read_x86_32() {
     let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
     let text = bytes_at(
         0x30,
@@ -949,7 +950,7 @@ fn a_byte_loaded_through_a_register_is_no_read_x86_32() {
     );
     let an = Analysis::run(&text_and_data(0x401000, text, vec![0; 0x10]), &sl, &[0x401000], true).unwrap();
     assert_eq!(an.insns[&0x401005].rw, [0x401020]);
-    assert!(an.insns.contains_key(&0x401020));
+    assert!(!an.insns.contains_key(&0x401020));
 }
 
 // checkForAscii and checkForUnicode come before checkForPointer (OperandReferenceAnalyzer.java:
