@@ -1,7 +1,3 @@
-
-Superseded (2026-12-28): the first row. Three of its six (0x40ff50, 0x5cdfe0, 0x5dce80) print Java's C
-since `m3-silent17`: a sized `DAT_` keeps its size over a plain reference inside it. Every one of the 22 M500
-functions that differed, loud and silent, has its cause in [c-silent.md](c-silent.md).
 # Plain parity: ghidra-rs with no Java input against Java's own auto-analysis
 
 Branch `w2-plain-parity` (2026-12-23), from `w2-constprop-queue` `87652961f2`. On master since 2026-12-24, merged
@@ -620,6 +616,10 @@ The 20 M500 functions between the fair row and its ceiling, and the one of M8, b
 | a callee Java has no function at (`func_0x00445750`) | 1 | 0x442c90 | `ClearFlowAndRepairCmd`: Java's listing has 0x445744-0x44586f undefined | not traced |
 | a function this build no longer makes | 1 | 0x740900 | `ClearFlowAndRepairCmd` | made again in own discovery (2026-12-24, "The 165 functions only Java makes, by cause": Java reaches its caller through a pointer in `.securom`, and so does this build now). The fair row has it too since then (386 of 408) |
 | M8: `___report_gsfailure` (0x9ef1dc) does not return in Java | 1 | 0x9eec5e | not traced: the name is not in `PEFunctionsThatDoNotReturn` | open |
+
+Superseded (2026-12-28): the first row. Three of its six (0x40ff50, 0x5cdfe0, 0x5dce80) print Java's C
+since `m3-silent17`: a sized `DAT_` keeps its size over a plain reference inside it. Every one of the 22 M500
+functions that differed, loud and silent, has its cause in [c-silent.md](c-silent.md).
 
 On the whole program the facts still differ in 1,363 `func` records (of 30,440 functions both
 have), 292 bodies, 629 overrides Java has and 147 it has not, and 191 and 126 functions only
