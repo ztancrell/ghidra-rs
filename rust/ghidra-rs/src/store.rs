@@ -685,6 +685,19 @@ impl<'a> Project<'a> {
                 self.store.functions.insert(a, true);
             }
             let split: BTreeSet<u64> = self.owners_of([a]).into_iter().chain([a]).collect();
+            // CreateFunctionCmd.subtractBodyFromExisting (java:407-460): a body a record fixed loses what
+            // the new function takes of it: from the new entry to the end of the new body where the owner
+            // lies before, to the owner's entry where it lies behind. The flow gives the others theirs
+            let end = self.an.body_of(a).last().copied().unwrap_or(a);
+            for &g in split.iter().filter(|g| **g != a) {
+                let Some(old) = self.an.fixed_bodies.get(&g).map(|_| self.an.body_of(g)) else { continue };
+                let cut = if g < a { a..=end } else { a..=g - 1 };
+                let body = ranges(&self.an, old.into_iter().filter(|i| !cut.contains(i)));
+                if !body.is_empty() {
+                    self.an.fixed_bodies.insert(g, body.clone());
+                    self.store.bodies.insert(g, body);
+                }
+            }
             self.rebody(split.iter().copied());
             if again {
                 // no record says it was gone, so its body and those it cuts are kept as they are made here: a
@@ -702,7 +715,8 @@ impl<'a> Project<'a> {
                 // function the thunk makes at its target, and less the mark an `off` before took
                 let made = BTreeSet::from([a]);
                 let funcs = self.an.start_potential.contains(&a).then(|| self.an.funcs.clone());
-                self.an.start_at_made(self.img, self.sl, &made).expect("the pattern files `Analysis::run` read");
+                let tried =
+                    self.an.start_at_made(self.img, self.sl, &made).expect("the pattern files `Analysis::run` read");
                 if self.store.steps.iter().any(|s| matches!(s, Step::NoReturn(g, false) if *g == a)) {
                     self.an.start_noreturn.remove(&a);
                 }
@@ -720,6 +734,21 @@ impl<'a> Project<'a> {
                         for &i in body {
                             self.owners.entry(i).or_default().push(f);
                         }
+                    }
+                }
+                // what the pattern's thunk command came to when it ran: Java's runs once, when the function
+                // is added (FunctionStartAnalyzer.java:331-335), and a replay finds every function of the
+                // edits there at once, so a record says it. An import's needs none
+                for f in tried {
+                    if !self.an.ext_thunks.contains_key(&f) && !self.an.thunks.contains_key(&f) {
+                        let t = self.an.thunk_of.get(&f).copied();
+                        self.set_thunk(f, t).expect("the thunk the pattern made");
+                    }
+                }
+                // and the thunk its code made the function at the target (CreateFunctionCmd.resolveThunk)
+                for &t in &new {
+                    if let Some(&e) = self.an.thunk_of.get(&t).filter(|_| !self.an.thunks.contains_key(&t)) {
+                        self.set_thunk(t, Some(e)).expect("the thunk its code made it");
                     }
                 }
             }

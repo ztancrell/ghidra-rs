@@ -1526,7 +1526,14 @@ impl Analysis {
             RefKind::Data | RefKind::Param => add(&mut i.refs),
             RefKind::ComputedCall | RefKind::ComputedJump => {
                 if code && i.slot.is_none() {
-                    i.computed = i.computed.or(Some(r.to));
+                    let jump = r.kind == RefKind::ComputedJump && !self.tables.contains_key(&r.from);
+                    match i.computed {
+                        // a second target of a jump through a register is a flow reference in Java too:
+                        // `Ins` holds the first, `jump_more` this one
+                        Some(t) if t != r.to && jump => drop(self.jump_more.entry(r.from).or_insert(r.to)),
+                        Some(_) => {}
+                        None => i.computed = Some(r.to),
+                    }
                 } else if code && r.kind == RefKind::ComputedJump && !self.tables.contains_key(&r.from) {
                     // the COMPUTED_JUMP of a jump through a pointer, as the calls have theirs in `call_refs`:
                     // `flows_of` reads it, and with it CreateThunkFunctionCmd.isThunk
@@ -2018,5 +2025,26 @@ mod tests {
         assert_eq!(an.insns[&0x401005].rw, [0x402003]);
         assert!(refs.dests.contains(&0x402008) && !refs.dests.contains(&0x402003));
         assert!(refs.reads.contains(&0x402008) && refs.reads.contains(&0x402003));
+    }
+
+    /// A second constant target at a jump through a register is kept beside the first (`jump_more`): two
+    /// flow references in Java, so CreateThunkFunctionCmd takes the jump for no thunk.
+    #[test]
+    fn a_second_target_of_a_register_jump_is_kept() {
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        // 401000 JMP EAX; 401002 RET; 401003 RET
+        let data = vec![0xff, 0xe0, 0xc3, 0xc3];
+        let text = Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data };
+        let exports = vec![(0x401000, "main".into()), (0x401002, "a".into()), (0x401003, "b".into())];
+        let img = Image { sections: vec![text], exports, ..Image::default() };
+        let mut an = Analysis::run(&img, &sl, &[], false).unwrap();
+        an.insns.get_mut(&0x401000).unwrap().computed = None;
+        an.jump_more.clear();
+        let to = |to| ConstRef { from: 0x401000, to, kind: RefKind::ComputedJump, external: false, load: 0 };
+        an.add_const_ref(&img, to(0x401002));
+        an.add_const_ref(&img, to(0x401002));
+        assert_eq!((an.insns[&0x401000].computed, an.jump_more.get(&0x401000)), (Some(0x401002), None));
+        an.add_const_ref(&img, to(0x401003));
+        assert_eq!((an.insns[&0x401000].computed, an.jump_more.get(&0x401000)), (Some(0x401002), Some(&0x401003)));
     }
 }

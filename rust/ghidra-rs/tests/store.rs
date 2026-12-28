@@ -665,3 +665,79 @@ fn what_flows_into_a_removed_function_keeps_its_body() {
     assert!(!p.an.funcs.contains(&E));
     p.finish(base).unwrap();
 }
+
+// CreateFunctionCmd.subtractBodyFromExisting (java:407-460): a function made inside a body that a record
+// fixed takes its range out of that body, live and on replay. No instruction is in two bodies.
+#[test]
+fn a_function_made_inside_a_fixed_body_cuts_it() {
+    let (img, sl) = (thunks(), Sleigh::load(&Sleigh::sla_path("x86")).unwrap());
+    let base = marked(&img, &sl, &[], &[]);
+    let jump = N + 1;
+    // removing E fixes the body of N, which flows into it
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    p.remove_function(E);
+    assert_eq!(p.an.bodies[&N], [N, jump]);
+    assert!(p.create_function(jump));
+    assert_eq!((&p.an.bodies[&N][..], &p.an.bodies[&jump][..]), (&[N][..], &[jump, E][..]));
+    let store = p.finish(base.clone()).unwrap().to_string();
+    assert!(store.contains("body 0x00401018 0x00401018-0x00401018\n"), "{store}");
+    // N made again has a fixed body too
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    p.remove_function(N);
+    assert!(p.create_function(N));
+    assert!(p.create_function(jump));
+    assert_eq!((&p.an.bodies[&N][..], &p.an.bodies[&jump][..]), (&[N][..], &[jump][..]));
+    p.finish(base).unwrap();
+}
+
+/// The MIPS image of the stub at 0x401040, which jumps through 0x402000 to 0x401020, with `edit` on its words.
+fn mips_stub(edit: impl Fn(&mut Vec<u32>)) -> (Image, Sleigh) {
+    let lang = ghidra_rs::lang::by_id("MIPS:LE:32:default").unwrap();
+    let sl = lang.load_sleigh(&lang.sla_path()).unwrap();
+    // 401000 jal 401040; nop; jal 401020; nop; jr ra; nop | 401020 jr ra; nop | 401040 the stub
+    let mut w = vec![0u32; 0x40];
+    (w[0], w[2], w[4], w[8]) = (0x0c000000 | (0x401040 >> 2), 0x0c000000 | (0x401020 >> 2), 0x03e00008, 0x03e00008);
+    (w[16], w[17], w[18], w[19]) = (0x3c0f0040, 0x8df92000, 0x03200008, 0x25f82000);
+    edit(&mut w);
+    let mk = |n: &str, exec, addr, data| Section { name: n.into(), exec, readonly: true, zero_tail: 0, addr, data };
+    let text = w.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    let mut data = 0x401020u32.to_le_bytes().to_vec();
+    data.resize(0x20, 0);
+    let sections = vec![mk(".text", true, 0x401000, text), mk(".rodata", false, 0x402000, data)];
+    (Image { lang, sections, ..Image::default() }, sl)
+}
+
+// FunctionStartAnalyzer's thunk command runs once, when the function at the match is added (java:331-335):
+// a stub made while its target lies in another function's body is no thunk, and stays none when the target
+// is made a function later, live and on replay.
+#[test]
+fn a_pattern_thunk_is_what_it_was_when_its_function_was_made_mips() {
+    // 401008 beq a0,zero,401020: the target is in the body of 0x401000
+    let (img, sl) = mips_stub(|w| w[2] = 0x10800005);
+    let base = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    assert!(p.create_function(0x401040));
+    assert!(p.create_function(0x401020));
+    assert!(p.an.thunk_of.is_empty(), "{:x?}", p.an.thunk_of);
+    let store = p.finish(base.clone()).unwrap().to_string();
+    assert!(store.contains("thunk 0x00401040 off\n"), "{store}");
+    // the target first: a thunk
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    assert!(p.create_function(0x401020));
+    assert!(p.create_function(0x401040));
+    assert_eq!(p.an.thunk_of, [(0x401040, 0x401020)].into());
+    p.finish(base).unwrap();
+}
+
+// The function a pattern's thunk makes at its target is a thunk itself where its code says so
+// (CreateFunctionCmd.resolveThunk), live and on replay.
+#[test]
+fn the_target_of_a_pattern_thunk_is_a_thunk_by_its_code_mips() {
+    // 401020 j 401030; nop | 401030 jr ra; nop
+    let (img, sl) = mips_stub(|w| (w[8], w[12]) = (0x08000000 | (0x401030 >> 2), 0x03e00008));
+    let base = Analysis::run(&img, &sl, &[0x401000, 0x401030], true).unwrap();
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    assert!(p.create_function(0x401040));
+    assert_eq!(p.an.thunk_of, [(0x401020, 0x401030), (0x401040, 0x401020)].into());
+    p.finish(base).unwrap();
+}

@@ -45,6 +45,16 @@ this branch refused; `ac77c88bdb` fixes them ("After the first review", below). 
 - A function an edit made at a start pattern and removed leaves no label and no mark of the pattern
   (`Analysis::start_made`); the function a `thunk="true"` pattern makes at its target has a record of its own,
   and an edit that takes the thunk off is not undone on replay.
+- A function made at a `thunk="true"` pattern writes what the pattern's thunk command came to when it ran,
+  `thunk <addr> <target>` or `thunk <addr> off`, and a `thunk` record for the function made at the target where
+  its own code makes that one a thunk. Java's command runs once, when the function is added
+  (`FunctionStartAnalyzer.java:331-335`); a replay finds every function of the edits there at once, so it goes
+  by the record. A thunk of an import gets none, and a store without the record reads as before. No new form
+  of record: both were there on master.
+- A function made inside a body that a `body` record fixed takes its range out of that body
+  (`CreateFunctionCmd.subtractBodyFromExisting`, java:407-460): from the new entry to the end of the new body
+  where the owner's entry lies before it, up to the owner's entry where it lies behind. The record is written
+  again with what is left. A thunk whose jump becomes a function stays the thunk it was, as on master.
 
 ## After the first review (2026-12-28)
 
@@ -75,6 +85,35 @@ read the same on both. A store written by `814cd864db` or `9a643d19df` with the 
 is an "unknown record" now, an error and no edit dropped (`an_end_record_without_its_end_is_an_error`); neither
 commit was merged, so it has no reader.
 
+## After the second review (2026-12-28)
+
+A second independent review, of `4c1d066ab0`, gave five findings. Superseded: "None is refused on the branch
+that master saves" (above): that held for the reviewer's x86 image, which has no `thunk="true"` pattern. On a
+MIPS image with such a stub, 257 of the 3,101 sequences of up to three edits (make, remove, thunk off, reflow, on
+the stub, its target and the function around it) were refused on `4c1d066ab0` and saved by master.
+
+| # | finding | answer | test |
+|---|---|---|---|
+| 1 | A stub of a `thunk="true"` pattern made while its target lay in another function's body, then the target made a function: the replay made a thunk the live edit had not, and `finish` refused | fixed: a `thunk` record of what the command came to | `a_pattern_thunk_is_what_it_was_when_its_function_was_made_mips` |
+| 2 | The function a pattern's thunk makes at its target is a thunk by its own code live, and a plain function on replay: refused | fixed: a `thunk` record for it | `the_target_of_a_pattern_thunk_is_a_thunk_by_its_code_mips` |
+| 3 | A function made inside a body that a `body` record fixed did not cut it: an instruction in two bodies, saved without an error; master cut it | fixed: Java's rule on the fixed body | `a_function_made_inside_a_fixed_body_cuts_it` |
+| 4 | A jump through a register with two constant targets is a thunk of the first | fixed: the second is kept (`jump_more`), and `known_target` gives no target then | `a_second_target_of_a_register_jump_is_kept`, `a_register_jump_with_two_targets_is_no_thunk`; not the guard in `known_target` |
+| 5 | Function Start Search's flows and Repair Flow Damage's references read the first target of such a jump only | fixed | none |
+
+The reviewers' programs on the fixed library (`rust/target/w2-thunks/review2/`), master -> `4c1d066ab0` -> now:
+
+- The MIPS sequences above: 49 -> 257 -> 0 of 3,101 refused; master's 49 are "bodies differ".
+- All 2,299,968 sequences of three edits on the x86 image, with clears, disassembles and functions made inside
+  bodies: 213,723 -> 151,690 -> 151,690 refused, none of them saved by master; an instruction in two bodies at
+  the end of 13 -> 390 -> 12; no flag or thunk that differs after a save, no panic.
+- The first reviewer's sequences (1,331,000 of length 3 in one session and in one per edit, 250,000 random
+  ones): 0 refused, the outputs those of `ac77c88bdb`.
+- 187,652 stores that master's library wrote read the same on master and now: functions, thunks, flags, bodies.
+
+Not fixed, and the same on master: `finish` refuses many sessions with an edit after a `clear` of code that a
+function holds ("bodies differ"), and a function made whose entry is cleared afterwards ("no instruction
+there"). These are most of the 151,690.
+
 ## Left out
 
 Each has a `lean:` comment at the code.
@@ -99,7 +138,11 @@ Each has a `lean:` comment at the code.
   function goes.
 - An import thunk of more than one instruction (`CMP; JMP [slot]`) is kept for the no-return flag only: the facts
   and `Project::thunked` show it as a plain function.
-- A body an edit fixed in a `body` record stays until a `reflow`: a function made inside it later does not cut it.
+- Superseded: "a body an edit fixed in a `body` record stays until a `reflow`: a function made inside it later
+  does not cut it". It is cut ("After the second review").
+- Of the targets the constants find at a computed jump, two are kept (`Ins::computed` or `jump_refs`, and
+  `jump_more`); a third is dropped. More than one is no thunk, and the flows and references of a third are not
+  seen.
 - `thunk_target` wants the target to be a function already; Java makes it.
 
 ## Results (2026-12-28, `ac77c88bdb` against master `0f7747edaf`)

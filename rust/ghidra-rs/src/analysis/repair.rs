@@ -167,6 +167,7 @@ impl Analysis {
             Flow::JumpInd => {
                 let t = self.computed_target(i).or_else(|| self.jump_refs.get(&a).copied());
                 out.extend(t.map(|t| (t, Ref::Flow { call: false })));
+                out.extend(t.and(self.jump_more.get(&a)).map(|&t| (t, Ref::Flow { call: false })));
             }
             Flow::Fall | Flow::Return => {}
         }

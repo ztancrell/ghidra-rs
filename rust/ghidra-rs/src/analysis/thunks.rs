@@ -100,8 +100,11 @@ impl Analysis {
             Flow::Jump | Flow::CondJump | Flow::Call => i.target.into_iter().collect(),
             Flow::JumpInd => match (self.tables.get(&a), self.jump_refs.get(&a)) {
                 (Some(cases), _) => cases.iter().copied().collect::<BTreeSet<u64>>().into_iter().collect(),
-                (None, Some(&t)) => [t].into_iter().chain(self.jump_more.get(&a).copied()).collect(),
-                _ => computed(),
+                // a second target counts beside the first, the reference's or the instruction's own
+                (None, first) => {
+                    let first = first.copied().or_else(|| self.computed_target(i));
+                    first.into_iter().chain(first.and(self.jump_more.get(&a).copied())).collect()
+                }
             },
             Flow::CallInd => match self.call_refs.get(&a) {
                 Some(refs) => refs.iter().copied().collect(),
@@ -229,6 +232,10 @@ impl Analysis {
     // from the entry with a fresh fold
     fn known_target(&mut self, to: Thunked) -> Option<Thunked> {
         let Thunked::Unknown(a) = to else { return Some(to) };
+        // two targets: getFlows().length != 1
+        if self.jump_more.contains_key(&a) {
+            return None;
+        }
         let t = self.insns[&a].computed?;
         self.jump_refs.insert(a, t);
         Some(Thunked::At(t))
@@ -466,6 +473,21 @@ mod tests {
         );
         an.insns.values_mut().for_each(|i| i.regs = RegUse::default());
         an.jump_refs.insert(0x10, 0x40);
+        assert_eq!(an.thunked_addr(0x10, true), Some(Thunked::At(0x40)));
+        an.jump_more.insert(0x10, 0x50);
+        assert_eq!(an.thunked_addr(0x10, true), None);
+    }
+
+    /// The same where the first target is the instruction's own, of a jump through a register.
+    #[test]
+    fn a_register_jump_with_two_targets_is_no_thunk() {
+        use crate::analysis::RegUse;
+        let (mut an, _) = bare(
+            &[(0x10, Flow::JumpInd, None), (0x40, Flow::Return, None), (0x50, Flow::Return, None)],
+            &[0x10, 0x40, 0x50],
+        );
+        an.insns.values_mut().for_each(|i| i.regs = RegUse::default());
+        an.insns.get_mut(&0x10).unwrap().computed = Some(0x40);
         assert_eq!(an.thunked_addr(0x10, true), Some(Thunked::At(0x40)));
         an.jump_more.insert(0x10, 0x50);
         assert_eq!(an.thunked_addr(0x10, true), None);
