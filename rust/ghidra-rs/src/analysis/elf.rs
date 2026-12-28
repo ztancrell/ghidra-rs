@@ -94,6 +94,14 @@ pub trait ElfMachine: Sync {
         self.relocate(cx, r)
     }
 
+    /// One entry of a packed table (RELR), the word at `at`. Java applies it as the relocation
+    /// type the machine names (ElfRelocationContext.getRelrRelocationType,
+    /// ElfProgramBuilder.java:972-975), its RELATIVE. Here what the image base was moved by is
+    /// added in place; a machine whose RELATIVE writes something else has its own (i386).
+    fn relr(&self, cx: &mut RelocCx, at: u64) -> bool {
+        cx.add_in_place(at, cx.adjust)
+    }
+
     /// ElfExtension.evaluateElfSymbol on a defined symbol: the value it stands for, or None for
     /// one that is no symbol of the program. `moved` gives an address of the file its address
     /// in the image.
@@ -723,7 +731,7 @@ fn load<Elf: FileHeader<Endian = Endianness>>(
                         (1..bits).filter(|b| w >> b & 1 != 0).map(|b| next.wrapping_add(word * (b - 1))).collect()
                     };
                     for &a in &at {
-                        if !cx.add_in_place(moved(a), adj) {
+                        if !machine.relr(&mut cx, moved(a)) {
                             other += 1;
                         }
                     }

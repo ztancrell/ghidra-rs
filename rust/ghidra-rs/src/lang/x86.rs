@@ -173,6 +173,15 @@ impl ElfMachine for X86Elf {
         Tables { rela: Table::Counted, rel: Table::Applied, relr: Table::Applied }
     }
 
+    /// A RELR entry is an R_386_RELATIVE (X86_32_ElfRelocationContext.getRelrRelocationType): the
+    /// image base plus the word in place, as in `relocate`.
+    fn relr(&self, cx: &mut RelocCx, at: u64) -> bool {
+        if cx.prelinked {
+            return cx.add_in_place(at, cx.adjust);
+        }
+        cx.word(at).is_some_and(|w| cx.put(at, cx.image_base.wrapping_add(w)))
+    }
+
     fn relocate(&self, cx: &mut RelocCx, r: &Reloc) -> Result<bool, String> {
         let in_place = cx.word(r.at).unwrap_or(0);
         let addend = r.addend.map_or(in_place, |a| a as u64);
