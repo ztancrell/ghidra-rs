@@ -1,5 +1,5 @@
 
-Superseded (2026-12-27): the first row. Four of its six (0x40ff50, 0x5c0a40, 0x5cdfe0, 0x5dce80) print Java's C
+Superseded (2026-12-28): the first row. Three of its six (0x40ff50, 0x5cdfe0, 0x5dce80) print Java's C
 since `m3-silent17`: a sized `DAT_` keeps its size over a plain reference inside it. Every one of the 22 M500
 functions that differed, loud and silent, has its cause in [c-silent.md](c-silent.md).
 # Plain parity: ghidra-rs with no Java input against Java's own auto-analysis
