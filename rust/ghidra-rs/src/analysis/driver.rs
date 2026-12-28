@@ -4,6 +4,7 @@
 use super::constprop::Listing;
 use super::noreturn::{listed_noreturn, ELF_NORETURN, PE_NORETURN};
 use super::start_search::{StartPass, StartPatterns};
+use super::thunks::Thunked;
 use super::{ptr_value, repair, Analysis, Flow, Format, Image, Refs};
 use crate::lang::CallRules;
 use crate::queue::{priority, Analyzer, Kind, Manager};
@@ -37,7 +38,10 @@ impl Analysis {
             funcs: BTreeSet::new(),
             noreturn: HashSet::new(),
             fallthru: HashSet::new(),
-            slot_jumps_inside: HashSet::new(),
+            jump_refs: BTreeMap::new(),
+            import_slots: img.imports.keys().copied().collect(),
+            delay_slot: img.lang.delay_slot,
+            allowed: None,
             pic_switch_misses: BTreeSet::new(),
             mips_switch_misses: BTreeSet::new(),
             aarch64_switch_misses: BTreeSet::new(),
@@ -423,7 +427,9 @@ impl Analysis {
         // whether After Code and After Data had their call with the whole program
         let mut searched_after = (!code_at_load, false);
         // with `exact`, only the given functions are made (CreateFunctionCmd)
-        let allowed: Option<HashSet<u64>> = exact.then(|| extra.iter().copied().collect());
+        let allowed: Option<std::sync::Arc<HashSet<u64>>> =
+            exact.then(|| std::sync::Arc::new(extra.iter().copied().collect()));
+        an.allowed = allowed.clone();
         // the non-returning functions the bodies go by (FindNoReturnFunctionsAnalyzer's side);
         // discovery's disassembly goes by `an.noreturn`, the imports'
         let mut body_noreturn = an.noreturn.clone();
@@ -435,8 +441,8 @@ impl Analysis {
         let mut repair = repair::RepairCounts::default();
         while let Some((task, set)) = mgr.next_task() {
             let mut data = BTreeSet::new();
-            // (thunk, target) of SlotJumps: the target is made with the task's new functions
-            let mut slot_thunks = Vec::new();
+            // the instructions SlotJumps looks at
+            let mut jumps = BTreeSet::new();
             match task {
                 Task::EntryPoints => {
                     // where the context goes with the flow (ARM's TMode): in address order, as
@@ -653,7 +659,10 @@ impl Analysis {
                     std::mem::swap(&mut an.noreturn, &mut body_noreturn);
                 }
                 Task::SharedReturns => an.shared_returns(&set),
-                Task::SlotJumps => slot_thunks = an.slot_jumps(img, sl, &mut p, &mut owner, &set),
+                Task::SlotJumps => {
+                    jumps = set.iter().filter_map(|f| an.bodies.get(f)).flatten().copied().collect();
+                    an.slot_references(img, sl, &mut p, &mut owner, &jumps);
+                }
                 // X86FunctionPurgeAnalyzer.canAnalyze: 32-bit only
                 Task::Purge if !lang.callee_purge => {}
                 Task::Purge => an.callee_purge(img, &set, &body_noreturn),
@@ -683,7 +692,7 @@ impl Analysis {
                         _ => Vec::new(),
                     };
                     for f in own {
-                        if an.create_function(f, allowed.as_ref(), &mut Vec::new(), &mut defined)
+                        if an.create_function(f, allowed.as_deref(), &mut Vec::new(), &mut defined)
                             && !pats.main.is_empty()
                         {
                             an.pattern_thunk(img, &pats.main, f);
@@ -706,24 +715,14 @@ impl Analysis {
                         .filter(|(a, i)| i.flow == Flow::Call && i.target != Some(**a + i.len as u64))
                         .filter_map(|(_, i)| i.target)
                         .collect();
-                    let thunk = |f: u64| {
-                        let import = |i: &super::Ins| {
-                            i.flow == Flow::JumpInd && i.slot.is_some_and(|s| img.imports.contains_key(&s))
-                        };
-                        let first = an.insns.get(&f).and_then(|i| match i.nop {
-                            true => an.insns.get(&(f + i.len as u64)),
-                            false => Some(i),
-                        });
-                        an.thunked_addr(f).is_some() || first.is_some_and(import)
-                    };
                     let early: Vec<u64> = an
                         .funcs
                         .iter()
                         .copied()
-                        .filter(|f| !an.bodies.contains_key(f) && called.contains(f) && thunk(*f))
+                        .filter(|f| !an.bodies.contains_key(f) && called.contains(f) && an.is_thunk(*f))
                         .collect();
                     for f in early {
-                        if an.create_function(f, allowed.as_ref(), &mut Vec::new(), &mut defined)
+                        if an.create_function(f, allowed.as_deref(), &mut Vec::new(), &mut defined)
                             && !pats.main.is_empty()
                         {
                             an.pattern_thunk(img, &pats.main, f);
@@ -736,7 +735,7 @@ impl Analysis {
                     // functions at the new calls, the no-return analyzer on the instructions
                     // cleared, re-disassembled or handed to codeDefined
                     let mut cx =
-                        repair::Repair::new(img, sl, &mut p, &mut owner, allowed.as_ref(), &mut defined, &mut repair);
+                        repair::Repair::new(img, sl, &mut p, &mut owner, allowed.as_deref(), &mut defined, &mut repair);
                     while !found.is_empty() {
                         let before = an.funcs.clone();
                         let again = an.repair_flow_damage(&mut cx, &found)?;
@@ -754,7 +753,7 @@ impl Analysis {
                         let new: Vec<u64> =
                             an.funcs.difference(&before).copied().filter(|f| !an.bodies.contains_key(f)).collect();
                         for f in new {
-                            an.create_function(f, allowed.as_ref(), &mut Vec::new(), cx.changed);
+                            an.create_function(f, allowed.as_deref(), &mut Vec::new(), cx.changed);
                         }
                         found = an.find_noreturn(cx.changed, &mut noreturn_seen, &int3);
                     }
@@ -767,25 +766,14 @@ impl Analysis {
                 // through a pointer has a reference by then
                 let had: BTreeSet<u64> =
                     new.iter().copied().filter(|f| an.insns.get(f).is_some_and(|i| i.walked)).collect();
+                an.slot_references(img, sl, &mut p, &mut owner, &had);
                 for f in new {
-                    if an.create_function(f, allowed.as_ref(), &mut Vec::new(), &mut defined) && !pats.main.is_empty() {
+                    if an.create_function(f, allowed.as_deref(), &mut Vec::new(), &mut defined) && !pats.main.is_empty()
+                    {
                         an.pattern_thunk(img, &pats.main, f);
                     }
                 }
-                if !had.is_empty() {
-                    slot_thunks.extend(an.slot_jumps(img, sl, &mut p, &mut owner, &had));
-                    let ends: Vec<u64> = slot_thunks.iter().map(|t| t.1).collect();
-                    for t in ends {
-                        an.create_function(t, allowed.as_ref(), &mut Vec::new(), &mut defined);
-                    }
-                }
-                // CreateFunctionCmd again on the function, now a thunk (functionDefined)
-                for (f, t) in slot_thunks {
-                    if an.bodies.contains_key(&t) && an.thunked_end(t) != f {
-                        an.thunk_of.insert(f, t);
-                        defined.insert(f);
-                    }
-                }
+                an.reference_thunks(&jumps, &mut defined);
                 body_noreturn = std::mem::replace(&mut an.noreturn, known);
                 mgr.notify(Kind::Function, &defined);
             }
@@ -842,12 +830,6 @@ impl Analysis {
                 repair.overlap
             ));
         }
-        if !an.slot_jumps_inside.is_empty() {
-            an.warnings.push(format!(
-                "not ported: CreateThunkFunctionCmd.isThunk for a jump through a slot past the entry: {} such jumps, no thunk made here",
-                an.slot_jumps_inside.len()
-            ));
-        }
         if let Some((n, first)) = an.decomp_switch.failures() {
             an.warnings.push(format!(
                 "Decompiler Switch Analysis (hooks::decompiler_switch): the decompiler gave no jump tables for {n} functions with an indirect jump, first {first}"
@@ -893,6 +875,7 @@ impl Analysis {
                 an.pic_switch_misses.first().copied().unwrap_or(0)
             ));
         }
+        an.allowed = None;
         an.body_owner = HashMap::new();
         an.call_refs = HashMap::new();
         // a thunk's purge is its thunked function's (FunctionDB.getStackPurgeSize)
@@ -918,7 +901,7 @@ impl Analysis {
             let one_jump = target.is_some_and(|t| t != f && an.funcs.contains(&t));
             match (an.thunk_of.contains_key(&f), one_jump) {
                 // a thunk of more than one instruction is the facts' too (`thunked_addr`)
-                (true, false) if an.thunked_addr(f) == an.thunk_of.get(&f).copied() => (m, o),
+                (true, false) if an.thunked_addr(f, true) == an.thunk_of.get(&f).map(|&t| Thunked::At(t)) => (m, o),
                 (true, false) => (m + 1, o),
                 (false, true) => (m, o + 1),
                 _ => (m, o),

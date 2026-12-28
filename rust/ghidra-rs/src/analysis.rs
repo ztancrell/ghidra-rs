@@ -32,6 +32,7 @@ mod repair;
 mod shared_returns;
 mod start_search;
 mod switch;
+mod thunks;
 mod vftables;
 
 pub use disasm::{Fixups, Fold, Mark, Val};
@@ -65,35 +66,36 @@ pub struct Ins {
     pub load: u8,              // bytes of a LOAD, not a pointer's size, through a folded address: READ in `rw` only
     pub own_refs: bool, // constprop.rs: `refs`, `rw`, `code_imms` and `computed` are its operands' and the walks', not the local fold's
     pub walked: bool,   // Constant Propagation has had it (a walk, or its turn in the analyzer's set)
-    pub regs: RegUse,   // what a thunk may hold of it (CreateThunkFunctionCmd.getThunkedAddr); x86 only
+    pub regs: RegUse,   // what a thunk may hold of it (CreateThunkFunctionCmd.getThunkedAddr)
     pub direct: u8,     // bit k: `rw[k]` is an operand's own address (Java's DEFAULT reference), not a folded one
 }
 
 /// The registers an instruction's p-code reads and writes, as CreateThunkFunctionCmd's
 /// getThunkedAddr asks them of each instruction it walks (addRegisterUsage,
-/// CreateThunkFunctionCmd.java:865-913): up to three events in p-code order, packed in 21
+/// CreateThunkFunctionCmd.java:865-913): up to four events in p-code order, packed in 32
 /// bits each (kind, offset, size). A register of one byte is left out: a flag
 /// (`allow8bitNonUse`).
-// lean: an instruction with more than three events, or with a register past 31 bytes or past
-// 16383 in the register space, is `BAD` as one with a STORE or a COPY into memory is: no
+// lean: an instruction with more than four events, or with a register past 63 bytes or past
+// 16 MiB in the register space, is `BAD` as one with a STORE or a COPY into memory is: no
 // thunk holds it. Upgrade: a list of events
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct RegUse(u64);
+pub struct RegUse([u32; 4]);
 
 impl RegUse {
     /// No thunk holds the instruction; also where its p-code is not known.
-    pub const BAD: RegUse = RegUse(1 << 63);
-    const READ: u64 = 1; // read by an op with a smaller output: the value does not count as used
-    const USE: u64 = 2;
-    const WRITE: u64 = 3;
+    pub const BAD: RegUse = RegUse([u32::MAX; 4]);
+    const READ: u32 = 1; // read by an op with a smaller output: the value does not count as used
+    const USE: u32 = 2;
+    const WRITE: u32 = 3;
 
     /// `ops`: the instruction's p-code as decoded (`Instruction.getPcode(false)`); `reg`,
     /// `ram`: the register space and the default one.
     pub fn of(ops: &[crate::sleigh::PcodeOp], reg: u32, ram: u32) -> RegUse {
-        let mut events: Vec<(u64, u64)> = Vec::new(); // the register (offset and size), the kind
+        let mut events: Vec<(u32, u32)> = Vec::new(); // the register (offset and size), the kind
         let wide = |v: &crate::sleigh::Varnode| v.space == reg && v.size > 1;
-        let key =
-            |v: &crate::sleigh::Varnode| (v.size <= 31 && v.offset < 1 << 14).then_some(v.offset << 5 | v.size as u64);
+        let key = |v: &crate::sleigh::Varnode| {
+            (v.size <= 63 && v.offset < 1 << 24).then_some((v.offset as u32) << 6 | v.size)
+        };
         for op in ops {
             match (op.opc, op.out) {
                 (3, _) => return Self::BAD,                                 // a STORE
@@ -117,10 +119,12 @@ impl RegUse {
                 }
             }
         }
-        if events.len() > 3 {
+        let mut packed = [0; 4];
+        if events.len() > packed.len() {
             return Self::BAD;
         }
-        RegUse(events.iter().enumerate().fold(0, |x, (n, e)| x | (e.1 << 19 | e.0) << (21 * n)))
+        packed.iter_mut().zip(&events).for_each(|(x, e)| *x = e.1 << 30 | e.0);
+        RegUse(packed)
     }
 
     /// addRegisterUsage with the registers `set` and `used` so far (offset, size). False where
@@ -129,9 +133,8 @@ impl RegUse {
         if self == Self::BAD {
             return false;
         }
-        for n in 0..3 {
-            let e = self.0 >> (21 * n) & 0x1f_ffff;
-            let (kind, v) = (e >> 19, (e >> 5 & 0x3fff, e & 31));
+        for e in self.0 {
+            let (kind, v) = (e >> 30, (u64::from(e >> 6 & 0xff_ffff), u64::from(e & 63)));
             match kind {
                 0 => break,
                 Self::WRITE => {
@@ -187,9 +190,15 @@ pub struct Analysis {
     /// before the mark to another thunk of the same function, or to the thunked function, fall
     /// through still (the disassembler overrides the calls it makes later: isNoReturnCall).
     pub fallthru: HashSet<u64>,
-    /// Jumps through a slot past a function's entry, which Java's Reference analyzer may make
-    /// a thunk (CreateThunkFunctionCmd.isThunk on the holding function, not ported).
-    slot_jumps_inside: HashSet<u64>,
+    /// The COMPUTED_JUMP references at jumps through a pointer or a register that no switch and no
+    /// `Ins::computed` has: the target by the jump (`slot_references`, resolveComputableFlow).
+    jump_refs: BTreeMap<u64, u64>,
+    /// the slots of `Image::imports`, for the thunks through one
+    import_slots: HashSet<u64>,
+    /// a branch and its delay slot are one instruction here (`Language::delay_slot`)
+    delay_slot: bool,
+    /// during `run` with a function list: the only functions made
+    allowed: Option<std::sync::Arc<HashSet<u64>>>,
     /// PIC switch jumps (`pic_switch_table`) whose table, bound or cases were not found.
     pub pic_switch_misses: BTreeSet<u64>,
     /// MIPS: computed jumps (`jr` of a register other than `ra`) `mips_switch_table` found no
@@ -409,7 +418,10 @@ mod tests {
             funcs: BTreeSet::new(),
             noreturn: HashSet::new(),
             fallthru: HashSet::new(),
-            slot_jumps_inside: HashSet::new(),
+            jump_refs: BTreeMap::new(),
+            import_slots: HashSet::new(),
+            delay_slot: false,
+            allowed: None,
             pic_switch_misses: BTreeSet::new(),
             mips_switch_misses: BTreeSet::new(),
             aarch64_switch_misses: BTreeSet::new(),

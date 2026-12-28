@@ -1,8 +1,7 @@
 //! Functions, their bodies and their thunks: CreateFunctionCmd (`create_function`,
-//! `resolve_thunk`, `fixup_body`), and the walks that give a function's body.
+//! `fixup_body`), and the walks that give a function's body.
 
 use super::{Analysis, Flow, Image, Ins};
-use crate::sleigh::Sleigh;
 use std::collections::{BTreeSet, HashSet};
 
 impl Analysis {
@@ -138,121 +137,6 @@ impl Analysis {
         body
     }
 
-    /// CreateFunctionCmd.resolveThunk with CreateThunkFunctionCmd: a function that
-    /// getThunkedAddr takes for a thunk (`thunked_addr`) is a thunk of the function at the target,
-    /// made first where there is none (getReferencedFunction), but not where the target lies in
-    /// another function's body, has no instruction, or is a thunk on the way. The thunk's body
-    /// is `body` less the target's body; where `body` held the target, that must leave one
-    /// range from the entry, else it must not overlap the target. Returns the thunk's body.
-    fn resolve_thunk(
-        &mut self,
-        f: u64,
-        body: &[u64],
-        allowed: Option<&HashSet<u64>>,
-        referring: &mut Vec<u64>,
-        changed: &mut BTreeSet<u64>,
-    ) -> Option<Vec<u64>> {
-        let t = self.thunked_addr(f).filter(|&t| t != f)?;
-        if referring.contains(&f) {
-            return None;
-        }
-        if !self.bodies.contains_key(&t) {
-            if self.body_owner.contains_key(&t) || !self.insns.contains_key(&t) || referring.contains(&t) {
-                return None;
-            }
-            referring.push(f);
-            let made = self.create_function(t, allowed, referring, changed);
-            referring.pop();
-            // getFunctionContaining(entry): the target's body may hold the entry now
-            if !made || self.body_owner.contains_key(&f) {
-                return None;
-            }
-        }
-        let thunk: Vec<u64> = body.iter().copied().filter(|a| self.body_owner.get(a) != Some(&t)).collect();
-        // createThunkFunction throws OverlappingFunctionException where the body holds a third
-        // function's code (made with the target); CreateFunctionCmd tries again
-        if thunk.iter().any(|a| self.body_owner.get(a).is_some_and(|&g| g != f)) {
-            return None;
-        }
-        let one_range =
-            thunk.first() == Some(&f) && thunk.windows(2).all(|w| w[0] + self.insns[&w[0]].len as u64 == w[1]);
-        let held = body.binary_search(&t).is_ok();
-        if held && !one_range || !held && thunk.len() != body.len() {
-            return None;
-        }
-        self.thunk_of.insert(f, t);
-        Some(thunk)
-    }
-
-    /// The target of a jump through a pointer (`JMP [slot]`, SecuROM's slots) as
-    /// ConstantPropagationAnalyzer finds it: the slot's value (VarnodeContext reads writable
-    /// memory, as the analyzer's "trust writable memory" default; an import slot is external),
-    /// non-zero, in an executable block, not inside an instruction nor inside a function but at
-    /// its entry (evaluatePureDataRef).
-    fn slot_jump(&self, img: &Image, owner: &[u8], a: u64) -> Option<u64> {
-        let i = self.insns.get(&a).filter(|i| i.flow == Flow::JumpInd)?;
-        let s = i.slot.filter(|s| !img.imports.contains_key(s))?;
-        let t = img.read_ptr(s).filter(|&t| t != 0 && self.is_code(img, t))?;
-        let inside = owner[(t - self.code_lo) as usize] >= 2 || self.body_owner.get(&t).is_some_and(|&g| g != t);
-        (!inside).then_some(t)
-    }
-
-    /// Constant propagation's computed jumps through a pointer on the functions of `set`: the
-    /// COMPUTED_JUMP reference's target is disassembled (evaluateReference), and a function
-    /// whose entry is such a jump becomes a thunk of it, its target made a function, as the
-    /// Reference analyzer does (OperandReferenceAnalyzer: a computed jump of a function that
-    /// is no thunk but CreateThunkFunctionCmd.isThunk, CreateFunctionCmd again). Returns
-    /// (thunk, target); the targets are in `funcs`, for CreateFunctionCmd after the task.
-    // ponytail: only jumps through a direct slot, with the slot's value as the image holds it
-    // (Java's propagation would see a store to the slot earlier in the flow); and the thunk
-    // step runs on functions added, where Java's Reference analyzer runs on code added and
-    // CreateFunctionCmd.resolveThunk on the rest. Where the constant analyzer is ported
-    // (constprop.rs) this runs at 600 and its walks have disassembled the targets; elsewhere at
-    // 596, and it disassembles them.
-    pub(super) fn slot_jumps(
-        &mut self,
-        img: &Image,
-        sl: &Sleigh,
-        p: &mut crate::sleigh::Parse,
-        owner: &mut [u8],
-        set: &BTreeSet<u64>,
-    ) -> Vec<(u64, u64)> {
-        let jumps: Vec<(u64, u64)> = set
-            .iter()
-            .filter_map(|f| self.bodies.get(f))
-            .flatten()
-            .filter_map(|&a| self.slot_jump(img, owner, a).map(|t| (a, t)))
-            .collect();
-        let mut queue: Vec<u64> =
-            jumps.iter().map(|&(_, t)| t).filter(|&t| owner[(t - self.code_lo) as usize] == 0).collect();
-        self.descend(img, sl, p, owner, &mut queue, &mut Vec::new());
-        let mut thunks = Vec::new();
-        for (a, t) in jumps {
-            // memRefs.length <= 2: the read of the slot and the COMPUTED_JUMP
-            if self.insns[&a].refs.len() > 1 {
-                continue;
-            }
-            // CreateThunkFunctionCmd.isThunk on the function holding a jump past its entry is
-            // not ported (counted, `slot_jumps_inside`)
-            if !set.contains(&a) {
-                self.slot_jumps_inside.insert(a);
-                continue;
-            }
-            if self.thunk_of.contains_key(&a) || t == a || !self.insns.contains_key(&t) {
-                continue;
-            }
-            // getReferencedFunction: a function at the target, or none containing it
-            if !self.bodies.contains_key(&t) {
-                if self.body_owner.contains_key(&t) {
-                    continue;
-                }
-                self.funcs.insert(t);
-            }
-            thunks.push((a, t));
-        }
-        thunks
-    }
-
     /// Function.setBody (FUNCTION_BODY_CHANGED; a new function's body with FUNCTION_ADDED).
     pub(super) fn set_body(&mut self, f: u64, body: Vec<u64>, changed: &mut BTreeSet<u64>) {
         for a in self.bodies.get(&f).into_iter().flatten() {
@@ -271,67 +155,19 @@ impl Analysis {
     /// CreateFunctionCmd.fixupFunctionBody: the flow from the entry, as at creation; a
     /// function that is no thunk and whose entry jumps to a function becomes its thunk
     /// (resolveThunk); a body that overlaps others cuts them as at creation.
-    // ponytail: the thunk case takes a target that is a function already and a body that
-    // overlaps none; Java's would make the target and set the thunk even where the body then
-    // fails (CreateThunkFunctionCmd.applyTo on an existing function)
+    // lean: a function whose signature has a source (an import's) is no candidate in Java
+    // (getSignatureSource). Upgrade: with signatures in the analysis
     pub(super) fn fixup_body(&mut self, f: u64, changed: &mut BTreeSet<u64>) {
         let new = self.walk(f, |a| self.bodies.contains_key(&a));
-        let overlaps = new.iter().any(|a| self.body_owner.get(a).is_some_and(|&g| g != f));
-        if !self.thunk_of.contains_key(&f) && !overlaps {
-            if let Some(t) =
-                self.thunked_addr(f).filter(|t| *t != f && self.bodies.contains_key(t) && self.thunked_end(*t) != f)
-            {
-                self.thunk_of.insert(f, t);
-                if self.bodies.get(&f) != Some(&new) {
-                    self.set_body(f, new, changed);
-                }
-                return;
-            }
+        if !self.thunk_of.contains_key(&f) && self.rethunk(f, Some(&new), changed) {
+            return;
         }
         if new.is_empty() || self.bodies.get(&f) == Some(&new) {
             return;
         }
+        let overlaps = new.iter().any(|a| self.body_owner.get(a).is_some_and(|&g| g != f));
         let new = if overlaps { self.subtract_existing(f, new, changed) } else { new };
         self.set_body(f, new, changed);
-    }
-
-    /// CreateThunkFunctionCmd.getThunkedAddr with its check for side effects
-    /// (CreateThunkFunctionCmd.java:548-649): the address the function at `f` would be a thunk
-    /// of. The first instruction is the entry's, or, where that has no p-code (`ENDBR64`,
-    /// `NOP`), the next in address order (getInstructionAfter, java:565-572). A direct jump
-    /// there is a thunk (getSimpleFlow). Else up to eight instructions are walked while they
-    /// fall through: none may store, or read a register that none of them set (`RegUse`); a
-    /// jump of at most 8 bytes is walked through (isLocalBranch); the walk ends at a direct
-    /// jump, and its target is the thunked address where every register set on the way was
-    /// used (getFlowingAddrFromFinalState). So `CMP [mem],0; JMP f` is a thunk of `f`, and
-    /// `MOV ECX,1; JMP f` is not.
-    // lean: a walk that ends at a jump through a pointer or a register is no thunk here
-    // (getFlowingAddress over the references of the instruction; `slot_jumps` has the body of
-    // one such jump), nor is one that ends at a call that does not return. Upgrade: the
-    // references of the last instruction
-    pub(super) fn thunked_addr(&self, f: u64) -> Option<u64> {
-        let mut a = match self.insns.get(&f)?.nop {
-            true => *self.insns.range(f + 1..).next()?.0,
-            false => f,
-        };
-        let first = &self.insns[&a];
-        if first.flow == Flow::Jump {
-            return first.target;
-        }
-        let (mut set, mut used) = (Vec::new(), Vec::new());
-        for _ in 0..8 {
-            let i = self.insns.get(&a)?;
-            if !i.regs.apply(&mut set, &mut used) {
-                return None;
-            }
-            match (i.flow, i.target) {
-                (Flow::Fall, _) => a += i.len as u64,
-                (Flow::Jump, Some(t)) if t.abs_diff(a) <= 8 => a = t,
-                (Flow::Jump, Some(t)) => return set.iter().all(|v| used.contains(v)).then_some(t),
-                _ => return None,
-            }
-        }
-        None
     }
 
     /// The function `f` is a thunk of by its own record (`thunk_of`). As FunctionDB.isThunk, which reads
@@ -465,89 +301,5 @@ impl Analysis {
 
     pub fn body_size(&self, f: u64) -> u64 {
         self.bodies[&f].iter().map(|a| self.insns[a].len as u64).sum()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::analysis::tests::bare;
-    use crate::analysis::Flow;
-
-    #[test]
-    fn thunk_body_never_takes_a_third_functions_code() {
-        // 0x10 JMP 0x12; 0x12 JMP 0x11 makes 0x11 first: 0x10's first body less 0x12's would
-        // hold 0x11, so the thunk is tried again on the flow up to the entries made
-        let (an, _) = bare(
-            &[(0x10, Flow::Jump, Some(0x12)), (0x11, Flow::Return, None), (0x12, Flow::Jump, Some(0x11))],
-            &[0x10],
-        );
-        assert_eq!(an.bodies[&0x10], [0x10]);
-        assert_eq!(an.bodies[&0x11], [0x11]);
-        assert_eq!(an.thunk_of.get(&0x10), Some(&0x12));
-        assert_eq!(an.thunk_of.get(&0x12), Some(&0x11));
-    }
-
-    #[test]
-    fn a_thunk_may_compare_before_its_jump() {
-        use crate::analysis::RegUse;
-        use crate::sleigh::{PcodeOp, Varnode};
-        let (reg, ram, uniq, cons) = (1, 2, 3, 0);
-        let v = |space, offset, size| Varnode { space, offset, size };
-        let op = |opc, out, ins: &[Varnode]| PcodeOp { opc, out, ins: ins.to_vec() };
-        // CMP byte ptr [0x1000],0: a read of memory and flags of one byte
-        let cmp = [op(22, Some(v(reg, 0x200, 1)), &[v(ram, 0x1000, 1), v(cons, 0, 1)])];
-        // MOV ECX,1: a register set
-        let mov = [op(1, Some(v(reg, 4, 4)), &[v(cons, 1, 4)])];
-        // JMP ECX: the register used
-        let jmp_reg = [op(6, None, &[v(reg, 4, 4)])];
-        // MOV EAX,[ESP + 4]: ESP read, which nothing set
-        let load = [
-            op(19, Some(v(uniq, 0x100, 4)), &[v(reg, 0x10, 4), v(cons, 4, 4)]),
-            op(2, Some(v(reg, 0, 4)), &[v(cons, ram as u64, 4), v(uniq, 0x100, 4)]),
-        ];
-        // MOV [0x1000],EAX: a COPY into memory; PUSH: a STORE; MOV EDI,EDI: a COPY onto itself
-        let to_mem = [op(1, Some(v(ram, 0x1000, 4)), &[v(reg, 0, 4)])];
-        let store = [op(3, None, &[v(cons, ram as u64, 4), v(reg, 0x10, 4), v(reg, 0, 4)])];
-        let same = [op(1, Some(v(reg, 0x1c, 4)), &[v(reg, 0x1c, 4)])];
-        let of = |ops: &[PcodeOp]| RegUse::of(ops, reg, ram);
-        assert_eq!(of(&cmp), RegUse::default());
-        assert_eq!(of(&same), RegUse::default());
-        assert_eq!(of(&to_mem), RegUse::BAD);
-        assert_eq!(of(&store), RegUse::BAD);
-        let (mut set, mut used) = (Vec::new(), Vec::new());
-        assert!(!of(&load).apply(&mut set, &mut used));
-        assert!(of(&mov).apply(&mut set, &mut used) && set == [(4, 4)] && used.is_empty());
-        assert!(of(&jmp_reg).apply(&mut set, &mut used) && used == [(4, 4)]);
-
-        // 0x10 CMP; 0x11 JMP 0x40 is a thunk of 0x40. 0x20 MOV ECX,1; 0x21 JMP 0x40 leaves ECX
-        // set and is none; 0x30 reads ESP and is none; 0x50 walks a short jump
-        let (mut an, _) = bare(
-            &[
-                (0x10, Flow::Fall, None),
-                (0x11, Flow::Jump, Some(0x40)),
-                (0x20, Flow::Fall, None),
-                (0x21, Flow::Jump, Some(0x40)),
-                (0x30, Flow::Fall, None),
-                (0x31, Flow::Jump, Some(0x40)),
-                (0x40, Flow::Return, None),
-                (0x50, Flow::Fall, None),
-                (0x51, Flow::Jump, Some(0x54)),
-                (0x54, Flow::Jump, Some(0x40)),
-            ],
-            &[0x40],
-        );
-        let mut put = |a: u64, ops: &[PcodeOp]| an.insns.get_mut(&a).unwrap().regs = of(ops);
-        [0x10, 0x50].iter().for_each(|&a| put(a, &cmp));
-        [0x11, 0x21, 0x31, 0x51, 0x54].iter().for_each(|&a| put(a, &[]));
-        put(0x20, &mov);
-        put(0x30, &load);
-        assert_eq!([0x10, 0x20, 0x30, 0x50].map(|f| an.thunked_addr(f)), [Some(0x40), None, None, Some(0x40)]);
-        // CreateFunctionCmd makes the thunk, with the compare in its body
-        let mut changed = Default::default();
-        assert!(an.create_function(0x10, None, &mut Vec::new(), &mut changed));
-        assert_eq!((an.thunk_of.get(&0x10), &an.bodies[&0x10][..]), (Some(&0x40), &[0x10, 0x11][..]));
-        // an instruction whose p-code is not known ends the walk
-        an.insns.get_mut(&0x50).unwrap().regs = RegUse::BAD;
-        assert_eq!(an.thunked_addr(0x50), None);
     }
 }

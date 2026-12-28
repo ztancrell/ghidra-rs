@@ -150,8 +150,6 @@ impl Analysis {
             return None;
         }
         let ops = sl.pcode(p).ok()?;
-        // lean: x86 alone, where no register wider than a flag has a value at a function's entry
-        // (CreateThunkFunctionCmd.addSetRegisters). Upgrade: the program context's registers
         // the addresses the operands name themselves: a varnode in memory that is no flow
         // target. Java has a DEFAULT reference to each as soon as the instruction is there
         let named: Vec<u64> = ops
@@ -162,10 +160,7 @@ impl Analysis {
                 ins.chain(op.out.as_ref()).filter(|v| v.space == sl.code_space()).map(|v| v.offset)
             })
             .collect();
-        let regs = match img.lang.id.starts_with("x86:") {
-            true => super::RegUse::of(&ops, self.reg_space, sl.code_space()),
-            false => super::RegUse::BAD,
-        };
+        let regs = super::RegUse::of(&ops, self.reg_space, sl.code_space());
         let single = ops.len() == 1; // `Instruction.getPcode`, before any call fixup
         let code = sl.code_space();
         // MIPS: a branch-likely's (and `bc1t`'s) `if (!cond) goto inst_next`
