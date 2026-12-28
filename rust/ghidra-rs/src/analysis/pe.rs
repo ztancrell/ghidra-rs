@@ -60,8 +60,12 @@ impl Image {
         }
         // BaseRelocationDataDirectory.parse, BaseRelocation: blocks of a page, a size and 16-bit entries,
         // each a type and an offset. Java's table has every entry, the padding of type 0 too, and none of
-        // a block whose page is past 2 GiB or whose size is past 0x10000 (MAX_SANE_COUNT)
-        if let Some(d) = pe.data_directory(object::pe::IMAGE_DIRECTORY_ENTRY_BASERELOC) {
+        // a block whose page is past 2 GiB or whose size is past 0x10000 (MAX_SANE_COUNT).
+        // None of a directory at an address outside the image or of a negative size
+        // (DataDirectory.processDataDirectory, DataDirectory.java:70-81, and NTHeader.checkRVA)
+        let image_size = opt.size_of_image().min(1 << 31);
+        let relocs = pe.data_directory(object::pe::IMAGE_DIRECTORY_ENTRY_BASERELOC);
+        if let Some(d) = relocs.filter(|d| d.virtual_address.get(LE) < image_size && d.size.get(LE) as i32 >= 0) {
             let mut at = u64::from(base) + u64::from(d.virtual_address.get(LE));
             let end = at + u64::from(d.size.get(LE));
             while let Some((page, size)) = img.read_u32(at).zip(img.read_u32(at + 4)).filter(|_| at < end) {
@@ -201,6 +205,22 @@ mod tests {
             let got: Vec<u64> =
                 [0x401020, 0x401030, 0x401040, 0x401050].into_iter().filter(|a| an.insns.contains_key(a)).collect();
             assert_eq!(got, want, "{blocks:x?}");
+        }
+    }
+
+    /// DataDirectory.processDataDirectory (DataDirectory.java:70-81): a directory at an address outside
+    /// the image, or of a negative size, is skipped, and the program has no relocations then.
+    #[test]
+    fn a_base_relocation_directory_java_skips() {
+        // the size of the image and the directory's, as they are in `pe`
+        for (size_of_image, size, taken) in
+            [(0x3000u32, 10u32, true), (0x2000, 10, false), (0x3000, 0x8000_000a, false)]
+        {
+            let mut b = pe(&[(0x1000, &[0x3001])]);
+            b[0x90..0x94].copy_from_slice(&size_of_image.to_le_bytes());
+            b[0xe4..0xe8].copy_from_slice(&size.to_le_bytes());
+            let img = Image::from_pe(&b).unwrap();
+            assert_eq!(img.relocations.contains(&0x401001), taken, "{size_of_image:#x} {size:#x}");
         }
     }
 }

@@ -428,7 +428,9 @@ A review of the fix above found five differences from Java. The tests failed on 
 
 - **A relocatable PE has pointers only at its relocations** (`isValidRelocationAddress`, java:956 and
   1045-1056). The PE loader reads the base relocations now (`Image::relocations`, `analysis/pe.rs`), every entry
-  as Java does (PeLoader.java:349-361), the padding of type 0 too. `Image::may_point` asks for one at the slot
+  as Java does (PeLoader.java:349-361), the padding of type 0 too. A directory at an
+  address outside the image, or of a size with the top bit set, is skipped (DataDirectory.java:70-81,
+  2026-12-27; test `a_base_relocation_directory_java_skips`). `Image::may_point` asks for one at the slot
   of a referenced word in any block (`pointer_targets`) and at each word of an address table (`table_entry`;
   AddressTable.java:1434-1445, with the option on in both callers). The facts ask it
   too (`reference_data`, `factsout.rs`, 2026-12-27; test
