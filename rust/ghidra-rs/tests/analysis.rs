@@ -742,24 +742,55 @@ fn a_function_of_a_vftable_behind_a_no_return_call_stays() {
     }
     text.resize(0xa0, 0);
     let mut data = Vec::new();
-    // the CompleteObjectLocator's address, the vftable
-    for w in [0x402040u32, 0x401060, 0x401065, 0x401070, 0x401080, 0x401090, 0] {
-        data.extend(w.to_le_bytes());
-    }
-    data.resize(0x4c, 0);
-    data.extend(0x402060u32.to_le_bytes()); // its type descriptor
-    data.resize(0x68, 0);
-    data.extend(b".?AVfoo@@\0");
+    let words = |data: &mut Vec<u8>, at: usize, words: &[u32]| {
+        data.resize(at, 0);
+        data.extend(words.iter().flat_map(|w| w.to_le_bytes()));
+    };
+    // the address of the complete object locator, the vftable
+    words(&mut data, 0, &[0x402040, 0x401060, 0x401065, 0x401070, 0x401080, 0x401090, 0]);
+    // the locator, the class hierarchy, its array and the class itself, of the type descriptor at
+    // 403000; the vftable of `type_info` would be at 4020a0
+    words(&mut data, 0x40, &[0, 0, 0, 0x403000, 0x402060]);
+    words(&mut data, 0x60, &[0, 0, 1, 0x402070]);
+    words(&mut data, 0x70, &[0x402080]);
+    words(&mut data, 0x80, &[0x403000, 0, 0, u32::MAX, 0, 0x40, 0x402060]);
     data.resize(0x110, 0);
+    let mut descriptor = Vec::new();
+    words(&mut descriptor, 0, &[0x4020a0, 0]);
+    descriptor.extend(b".?AVfoo@@\0");
+    descriptor.resize(0x20, 0);
+    // clang's DOS header and stub: the analyzer runs on its programs and Visual Studio's only
+    let mut headers = Vec::new();
+    words(&mut headers, 0x3c, &[0x78]);
+    headers.extend([0x0e, 0x1f, 0xba, 0x0e, 0x00, 0xb4, 0x09, 0xcd, 0x21, 0xb8, 0x01, 0x4c, 0xcd, 0x21]);
+    headers.extend(b"This program cannot be run in DOS mode.$");
+    headers.resize(0x200, 0);
     let img = Image {
         sections: vec![
+            Section {
+                name: "Headers".into(),
+                exec: false,
+                readonly: true,
+                zero_tail: 0,
+                addr: 0x400000,
+                data: headers,
+            },
             Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: text },
             Section { name: ".rdata".into(), exec: false, readonly: true, zero_tail: 0, addr: 0x402000, data },
+            Section {
+                name: ".data".into(),
+                exec: false,
+                readonly: false,
+                zero_tail: 0,
+                addr: 0x403000,
+                data: descriptor,
+            },
         ],
         imports: [(0x402100, ("KERNEL32.DLL".into(), "ExitProcess".into()))].into(),
         ..Image::default()
     };
     let an = Analysis::run(&img, &sl, &[0x401000], false).unwrap();
+    assert_eq!(an.rtti.tables.iter().map(|t| (t.at, t.count)).collect::<Vec<_>>(), [(0x402004, 5)]);
     assert!(an.is_noreturn(0x401040));
     assert_eq!(an.bodies.get(&0x401065), Some(&vec![0x401065, 0x401067]));
 }
