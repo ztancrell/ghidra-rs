@@ -32,6 +32,7 @@ const USAGE: &str = "usage: ghidra-rs disasm <binary|psp-prx|raw|hex> [--func <s
        ghidra-rs elf-xml <elf> <out.xml>            (an ELF as `analyze` loads it, relocated, as a `<binaryimage>` file of its language: AArch64, ARM or PowerPC; the input of tools/aarch64-decomp.sh, arm-decomp.sh and ppc-decomp.sh)
        ghidra-rs gdt-protos <archive.gdt> <out>     (the prototype file of tools/ghidra-protos.sh, from the archive)
        ghidra-rs dwarf <elf> <out>                  (the DWARF import's data types and signatures, as tools/ghidra/DumpDwarf.java)
+       ghidra-rs pdb <pdb> <out>                    (the records of a Microsoft PDB file; tools/pdb-check.sh compares them with llvm-pdbutil's)
        ghidra-rs decompile -i <script> [--store <file> [--new-store]]
        ghidra-rs mcp                (an MCP server on stdio: open, functions, decompile, disasm, xrefs, rename, retype, comment; docs/mcp.md)
        ghidra-rs datatest [--ref <decomp_dbg>] <test.xml|dir>...
@@ -96,6 +97,11 @@ fn run() -> Result<(), String> {
             t.elapsed().as_secs_f64()
         );
         return std::fs::write(&args[2], text).map_err(|e| format!("{}: {e}", args[2]));
+    }
+    if args.len() == 3 && args[0] == "pdb" {
+        let data = std::fs::read(&args[1]).map_err(|e| format!("{}: {e}", args[1]))?;
+        let pdb = ghidra_rs::pdb::Pdb::read(&data).map_err(|e| format!("{}: {e}", args[1]))?;
+        return std::fs::write(&args[2], ghidra_rs::pdb::dump::dump(&pdb)).map_err(|e| format!("{}: {e}", args[2]));
     }
     if args.len() >= 3 && args[0] == "decompile" && args[1] == "-i" {
         let mut console = match &args[3..] {
