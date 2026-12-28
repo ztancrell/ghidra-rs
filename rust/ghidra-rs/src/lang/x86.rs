@@ -80,3 +80,31 @@ impl ElfMachine for X64Elf {
         })
     }
 }
+
+/// x86:LE:64:default as a 64-bit PE has it, with the compiler spec `windows` (Visual Studio:
+/// x86-64-win.cspec, the patterns of x86-64win_patterns.xml). A PE32+ of gcc is [`X86_64`]'s,
+/// with gcc's compiler spec and patterns, as x86.opinion gives it. The two entries here are not
+/// in [`super::LANGUAGES`], whose ids are unique: `analysis/pe.rs` picks them by the compiler.
+const WIN64: Language = Language {
+    id: "x86:LE:64:default",
+    desc: "Intel/AMD 64-bit x86",
+    sla: "../../Ghidra/Processors/x86/data/languages/x86-64.sla",
+    cspec: "x86-64-win.cspec",
+    ptr_size: 8,
+    reg_size: 8,
+    stage: "a 64-bit PE (loaded and analyzed: docs/ports/pe64.md)",
+    sp: "RSP",
+    call_rules: CallRules::Cspec(include_str!("../../../../Ghidra/Processors/x86/data/languages/x86-64-win.cspec")),
+    not_ported: Some("not ported for a 64-bit PE: Function ID, RTTI, the references of the exception directory's unwind info, the TEB, the data types of the headers and directories; the X86 Function Callee Purge analyzer does not run on 64-bit (Java's canAnalyze)"),
+    compiler: "windows",
+    trap_byte: Some(0xcc),
+    switch_table: Some(hooks::x86_64_switch),
+    constant_evaluator: Some(&crate::analysis::constprop::X86),
+    switch_history: true,
+    ..Language::BASE
+};
+pub static X86_64_WIN: Language = WIN64;
+
+/// The same with the compiler spec `clangwindows` (clang: x86-64-win.cspec too), for which
+/// patternconstraints.xml names no pattern file.
+pub static X86_64_CLANG: Language = Language { compiler: "clangwindows", ..WIN64 };

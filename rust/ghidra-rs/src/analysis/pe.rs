@@ -1,115 +1,274 @@
-//! The loader of a 32-bit PE (`Image::from_pe`).
+//! The loader of a PE (`Image::from_pe`): a 32-bit one (PE32) and a 64-bit one of x86-64 (PE32+),
+//! as Java's PeLoader imports them. docs/ports/pe64.md has what of the 64-bit import is ported.
 
 use super::{Image, Section};
+use crate::lang::{x86, Language};
+use object::read::pe::{ImageNtHeaders, ImageOptionalHeader, PeFile, PeFile32, PeFile64};
+use object::{pe, LittleEndian as LE, Object};
+
+/// What PeLoader.CompilerOpinion tells of the compiler, as far as an opinion of x86.opinion goes by
+/// it: `gcc` and `clang` are the secondary keys of a 64-bit PE; any other answer (Visual Studio,
+/// Borland, CLI, unknown) leaves the `windows` compiler spec.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Compiler {
+    VisualStudio,
+    Gcc,
+    Clang,
+    Other,
+}
+
+/// PeLoader.CompilerOpinion.getOpinion (PeLoader.java, class CompilerOpinion): the compiler by the
+/// offset of the PE header, the Rich header, the DOS stub and its message, the symbol table
+/// pointer of the file header, and the names of the sections. `lfanew` is `e_lfanew`, `cli`
+/// whether the optional header has a COM descriptor, `sections` the section names.
+// lean: Go's build id and build info are not looked for (isGolang), so a Go program is taken as
+// gcc's, as Java takes one without them. Upgrade: GoBuildId.read and GoBuildInfo
+pub(crate) fn compiler(bytes: &[u8], lfanew: u32, cli: bool, sections: &[String]) -> Compiler {
+    #[derive(PartialEq)]
+    enum Hint {
+        Unknown,
+        Borland,
+        GccVs,
+        GccVsClang,
+        Clang,
+    }
+    const STUB_BORLAND: &[u8] =
+        &[0xba, 0x10, 0x00, 0x0e, 0x1f, 0xb4, 0x09, 0xcd, 0x21, 0xb8, 0x01, 0x4c, 0xcd, 0x21, 0x90, 0x90];
+    const STUB: &[u8] = &[0x0e, 0x1f, 0xba, 0x0e, 0x00, 0xb4, 0x09, 0xcd, 0x21, 0xb8, 0x01, 0x4c, 0xcd, 0x21];
+    let int = |at: usize| bytes.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    if cli {
+        return Compiler::Other;
+    }
+    let mut offset = Hint::Unknown;
+    if lfanew == 0x80 {
+        offset = Hint::GccVs;
+    } else if lfanew == 0x78 {
+        offset = Hint::Clang;
+    } else if lfanew > 0x80 {
+        // the Rich header: "DanS" under its XOR key
+        let (a, b) = (int(0x80), int(0x84));
+        if a != 0 && b != 0 && a ^ b == 0x536e_6144 {
+            return Compiler::VisualStudio;
+        }
+        if lfanew == 0x100 || lfanew == 0x200 {
+            offset = Hint::Borland;
+        } else if lfanew > 0x300 {
+            return Compiler::Other;
+        }
+    }
+    let Some(asm) = bytes.get(0x40..0x140) else { return Compiler::Other };
+    let mut stub = if asm.starts_with(STUB_BORLAND) {
+        Hint::Borland
+    } else if asm.starts_with(STUB) {
+        Hint::GccVsClang
+    } else {
+        Hint::Unknown
+    };
+    // compareBytesToChars: the whole message, and a byte after it, inside the 256 bytes
+    let says = |at: usize, text: &[u8]| at + text.len() < asm.len() && asm[at..].starts_with(text);
+    let mut message = Hint::Unknown;
+    match asm.windows(4).position(|w| w == b"This") {
+        None => stub = Hint::Unknown,
+        Some(at) if says(at, b"This program must be run under Win32\r\n$") => {
+            if offset == Hint::Borland {
+                return Compiler::Other;
+            }
+            message = Hint::Borland;
+        }
+        Some(at) if says(at, b"This program cannot be run in DOS mode.\r\r\n$") => message = Hint::GccVs,
+        Some(at) if says(at, b"This program cannot be run in DOS mode.$") => message = Hint::Clang,
+        Some(_) => {}
+    }
+    if message == Hint::GccVs && stub == Hint::GccVsClang && lfanew == 0x80 {
+        // PointerToSymbolTable of the file header: 0 for Visual Studio
+        if int(lfanew as usize + 12) != 0 {
+            return Compiler::Gcc;
+        }
+    } else if (offset == Hint::Clang || message == Hint::Clang) && stub == Hint::GccVsClang {
+        return Compiler::Clang;
+    } else if message == Hint::Unknown || stub == Hint::Unknown {
+        return Compiler::Other;
+    }
+    let has = |name: &str| sections.iter().any(|s| s == name);
+    if message == Hint::Borland || stub == Hint::Borland || has("CODE") {
+        Compiler::Other
+    } else if has(".bss") {
+        Compiler::Gcc
+    } else if !has(".idata") {
+        Compiler::VisualStudio
+    } else {
+        Compiler::Other
+    }
+}
+
+/// The language and compiler spec of a 64-bit PE: x86.opinion's for the machine 34404 (AMD64),
+/// by the compiler (`secondary`): `gcc`, `clangwindows`, else `windows`.
+fn language64(machine: u16, compiler: Compiler) -> Result<&'static Language, String> {
+    if machine != pe::IMAGE_FILE_MACHINE_AMD64 {
+        return Err(format!("a 64-bit PE of machine {machine:#x}: only x86-64 (0x8664) is ported"));
+    }
+    Ok(match compiler {
+        Compiler::Gcc => &x86::X86_64,
+        Compiler::Clang => &x86::X86_64_CLANG,
+        Compiler::VisualStudio | Compiler::Other => &x86::X86_64_WIN,
+    })
+}
+
+/// Whether the file is a PE32+: the magic of its optional header.
+fn is_pe64(bytes: &[u8]) -> bool {
+    let word = |at: usize, n: usize| bytes.get(at..at.checked_add(n)?);
+    let Some(&[a, b, c, d]) = word(0x3c, 4) else { return false };
+    let opt = (u32::from_le_bytes([a, b, c, d]) as usize).saturating_add(24);
+    word(opt, 2) == Some(&pe::IMAGE_NT_OPTIONAL_HDR64_MAGIC.to_le_bytes())
+}
 
 impl Image {
+    /// The language `from_pe` gives the file, without loading it: the 32-bit PE's for any file
+    /// that is no PE32+.
+    pub fn pe_language(bytes: &[u8]) -> Result<&'static Language, String> {
+        if !is_pe64(bytes) {
+            return Ok(<&Language>::default());
+        }
+        let file = PeFile64::parse(bytes).map_err(|e| e.to_string())?;
+        pe_language64(&file, bytes)
+    }
+
     pub fn from_pe(bytes: &[u8]) -> Result<Image, String> {
-        use object::read::pe::{ImageNtHeaders, ImageOptionalHeader, PeFile32};
-        use object::{LittleEndian as LE, Object};
-        let pe = PeFile32::parse(bytes).map_err(|e| e.to_string())?;
-        let opt = pe.nt_headers().optional_header();
-        let base = opt.image_base() as u32;
-        let hdr = opt.size_of_headers() as usize;
+        if is_pe64(bytes) {
+            let file = PeFile64::parse(bytes).map_err(|e| e.to_string())?;
+            let lang = pe_language64(&file, bytes)?;
+            return load(&file, bytes, lang);
+        }
+        let file = PeFile32::parse(bytes).map_err(|e| e.to_string())?;
         // the language by the machine of the file header (`lang::Language::pe_machine`).
         // lean: a PE32 of a machine that is not in the registry is still taken as x86, as before
         // the registry. Upgrade: refuse it
-        let lang = crate::lang::for_pe(pe.nt_headers().file_header().machine.get(LE)).unwrap_or_default();
-        let mut img = Image { lang, ..Image::default() };
-        img.sections.push(Section {
-            name: "Headers".into(),
-            exec: false,
-            readonly: false, // not a section of the file, so not in bfd's list
-            zero_tail: 0,
-            addr: base.into(),
-            data: bytes[..hdr.min(bytes.len())].to_vec(),
-        });
-        for s in pe.section_table().iter() {
-            let name = String::from_utf8_lossy(s.raw_name()).trim_end_matches('\0').to_string();
-            let mut data = s.pe_data(bytes).map_err(|e| e.to_string())?.to_vec();
-            data.resize(s.virtual_size.get(LE) as usize, 0);
-            let exec =
-                s.characteristics.get(LE) & (object::pe::IMAGE_SCN_CNT_CODE | object::pe::IMAGE_SCN_MEM_EXECUTE) != 0;
-            let flags = s.characteristics.get(LE);
-            let readonly = flags & object::pe::IMAGE_SCN_MEM_WRITE == 0;
-            // bfd (_bfd_XXi_swap_scnhdr_in) takes the virtual size when the raw size is larger, or
-            // for uninitialized data without raw bytes; else the raw size
-            let (raw, virt) = (s.size_of_raw_data.get(LE), s.virtual_size.get(LE));
-            let uninit = flags & object::pe::IMAGE_SCN_CNT_UNINITIALIZED_DATA != 0;
-            let bfd_size = if raw > virt || uninit && raw == 0 { virt } else { raw };
-            let zero_tail = virt.saturating_sub(bfd_size);
-            let addr = base + s.virtual_address.get(LE);
-            img.sections.push(Section { name, exec, readonly, zero_tail, addr: addr.into(), data });
-        }
-        let entry = opt.address_of_entry_point();
-        img.entry = (entry != 0).then_some((base + entry).into());
-        for x in pe.exports().map_err(|e| e.to_string())? {
-            img.exports.push(((x.address() as u32).into(), String::from_utf8_lossy(x.name()).into_owned()));
-        }
-        // The loader types the export address table as image-base offsets (ibo32): each slot
-        // references base + RVA.
-        if let Some(d) = pe.data_directory(object::pe::IMAGE_DIRECTORY_ENTRY_EXPORT) {
-            let at = base + d.virtual_address.get(LE);
-            img.export_dir = (at.into(), d.size.get(LE).into());
-            let (n, funcs) =
-                (img.read_u32((at + 0x14).into()).unwrap_or(0), img.read_u32((at + 0x1c).into()).unwrap_or(0));
-            for i in 0..n.min(0x10000) {
-                if let Some(rva) = img.read_u32((base + funcs + 4 * i).into()).filter(|&r| r != 0) {
-                    img.eat.push(((base + funcs + 4 * i).into(), (base + rva).into()));
-                }
+        // lean: a 32-bit PE keeps the `windows` compiler spec whatever its compiler; Java gives
+        // one of gcc or clang its own (x86.opinion). Upgrade: `compiler` here too, measured
+        let lang = crate::lang::for_pe(file.nt_headers().file_header().machine.get(LE)).unwrap_or_default();
+        load(&file, bytes, lang)
+    }
+}
+
+fn pe_language64(file: &PeFile64, bytes: &[u8]) -> Result<&'static Language, String> {
+    let names: Vec<String> = file.section_table().iter().map(section_name).collect();
+    let cli =
+        file.data_directory(pe::IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR).is_some_and(|d| d.virtual_address.get(LE) != 0);
+    let lfanew = file.dos_header().nt_headers_offset();
+    language64(file.nt_headers().file_header().machine.get(LE), compiler(bytes, lfanew, cli, &names))
+}
+
+fn section_name(s: &pe::ImageSectionHeader) -> String {
+    String::from_utf8_lossy(s.raw_name()).trim_end_matches('\0').to_string()
+}
+
+/// PeLoader's import of the file: `file` is the PE32 or the PE32+ reading of `bytes`.
+fn load<Pe: ImageNtHeaders>(file: &PeFile<Pe>, bytes: &[u8], lang: &'static Language) -> Result<Image, String> {
+    let opt = file.nt_headers().optional_header();
+    let wide = file.nt_headers().is_type_64();
+    // An address of the image: 64 bits in a PE32+, and 32 bits that wrap in a PE32
+    let add = move |a: u64, n: u64| if wide { a.wrapping_add(n) } else { u64::from((a as u32).wrapping_add(n as u32)) };
+    let base = add(opt.image_base(), 0);
+    let va = move |rva: u32| add(base, rva.into());
+    let hdr = opt.size_of_headers() as usize;
+    let mut img = Image { lang, ..Image::default() };
+    img.sections.push(Section {
+        name: "Headers".into(),
+        exec: false,
+        readonly: false, // not a section of the file, so not in bfd's list
+        zero_tail: 0,
+        addr: base,
+        data: bytes[..hdr.min(bytes.len())].to_vec(),
+    });
+    for s in file.section_table().iter() {
+        let name = section_name(s);
+        let mut data = s.pe_data(bytes).map_err(|e| e.to_string())?.to_vec();
+        data.resize(s.virtual_size.get(LE) as usize, 0);
+        let exec = s.characteristics.get(LE) & (pe::IMAGE_SCN_CNT_CODE | pe::IMAGE_SCN_MEM_EXECUTE) != 0;
+        let flags = s.characteristics.get(LE);
+        let readonly = flags & pe::IMAGE_SCN_MEM_WRITE == 0;
+        // bfd (_bfd_XXi_swap_scnhdr_in) takes the virtual size when the raw size is larger, or
+        // for uninitialized data without raw bytes; else the raw size
+        let (raw, virt) = (s.size_of_raw_data.get(LE), s.virtual_size.get(LE));
+        let uninit = flags & pe::IMAGE_SCN_CNT_UNINITIALIZED_DATA != 0;
+        let bfd_size = if raw > virt || uninit && raw == 0 { virt } else { raw };
+        let zero_tail = virt.saturating_sub(bfd_size);
+        img.sections.push(Section { name, exec, readonly, zero_tail, addr: va(s.virtual_address.get(LE)), data });
+    }
+    let entry = opt.address_of_entry_point();
+    img.entry = (entry != 0).then_some(va(entry));
+    for x in file.exports().map_err(|e| e.to_string())? {
+        img.exports.push((add(x.address(), 0), String::from_utf8_lossy(x.name()).into_owned()));
+    }
+    // The loader types the export address table as image-base offsets (ibo32): each slot
+    // references base + RVA.
+    if let Some(d) = file.data_directory(pe::IMAGE_DIRECTORY_ENTRY_EXPORT) {
+        let dir = d.virtual_address.get(LE);
+        let at = va(dir);
+        img.export_dir = (at, d.size.get(LE).into());
+        let (n, funcs) = (img.read_u32(add(at, 0x14)).unwrap_or(0), img.read_u32(add(at, 0x1c)).unwrap_or(0));
+        for i in 0..n.min(0x10000) {
+            let slot = add(va(funcs), u64::from(4 * i));
+            if let Some(rva) = img.read_u32(slot).filter(|&r| r != 0) {
+                img.eat.push((slot, va(rva)));
             }
         }
-        // BaseRelocationDataDirectory.parse, BaseRelocation: blocks of a page, a size and 16-bit entries,
-        // each a type and an offset. Java's table has every entry, the padding of type 0 too, and none of
-        // a block whose page is past 2 GiB or whose size is past 0x10000 (MAX_SANE_COUNT).
-        // None of a directory at an address outside the image or of a negative size
-        // (DataDirectory.processDataDirectory, DataDirectory.java:70-81, and NTHeader.checkRVA)
-        let image_size = opt.size_of_image().min(1 << 31);
-        let relocs = pe.data_directory(object::pe::IMAGE_DIRECTORY_ENTRY_BASERELOC);
-        if let Some(d) = relocs.filter(|d| d.virtual_address.get(LE) < image_size && d.size.get(LE) as i32 >= 0) {
-            let mut at = u64::from(base) + u64::from(d.virtual_address.get(LE));
-            let end = at + u64::from(d.size.get(LE));
-            while let Some((page, size)) = img.read_u32(at).zip(img.read_u32(at + 4)).filter(|_| at < end) {
-                if page == 0 || (size as i32) < 8 {
-                    break;
-                }
-                if page as i32 > 0 && size <= 0x10000 {
-                    let entries = img.block_of(at).and_then(|s| s.data.get((at - s.addr) as usize + 8..));
-                    let entries = entries.unwrap_or_default().as_chunks().0.iter().take((size as usize - 8) / 2);
-                    let offset = |e: &[u8; 2]| u32::from(u16::from_le_bytes(*e) & 0xfff);
-                    let slots: Vec<u64> = entries.map(|e| (base + page + offset(e)).into()).collect();
-                    img.relocations.extend(slots);
-                }
-                at += u64::from(size);
-            }
-        }
-        // Import descriptors, read through the loaded image: names and thunks may lie in other
-        // sections than the directory (the mercs2 image keeps its IAT in .rdata and the
-        // directory in .securom), which object's section-bound ImportTable cannot read.
-        let dir = pe.data_directory(object::pe::IMAGE_DIRECTORY_ENTRY_IMPORT).map_or(0, |d| d.virtual_address.get(LE));
-        // A zero directory means no imports; otherwise the table ends at an all-zero descriptor.
-        let mut d = base + dir;
-        while dir != 0 && d < base + dir + 20 * 0x10000 {
-            let f = |i: u32| img.read_u32((d + 4 * i).into()).unwrap_or(0);
-            let (orig, name, first) = (f(0), f(3), f(4));
-            if name == 0 || first == 0 {
+    }
+    // BaseRelocationDataDirectory.parse, BaseRelocation: blocks of a page, a size and 16-bit entries,
+    // each a type and an offset. Java's table has every entry, the padding of type 0 too, and none of
+    // a block whose page is past 2 GiB or whose size is past 0x10000 (MAX_SANE_COUNT).
+    // None of a directory at an address outside the image or of a negative size
+    // (DataDirectory.processDataDirectory, DataDirectory.java:70-81, and NTHeader.checkRVA)
+    let image_size = opt.size_of_image().min(1 << 31);
+    let relocs = file.data_directory(pe::IMAGE_DIRECTORY_ENTRY_BASERELOC);
+    if let Some(d) = relocs.filter(|d| d.virtual_address.get(LE) < image_size && d.size.get(LE) as i32 >= 0) {
+        let mut at = base.wrapping_add(u64::from(d.virtual_address.get(LE)));
+        let end = at.wrapping_add(u64::from(d.size.get(LE)));
+        while let Some((page, size)) = img.read_u32(at).zip(img.read_u32(at.wrapping_add(4))).filter(|_| at < end) {
+            if page == 0 || (size as i32) < 8 {
                 break;
             }
-            let lib = img.c_string((base + name).into()).to_uppercase();
-            let mut i = 0;
-            let names = if orig != 0 { orig } else { first };
-            while let Some(th) = img.read_u32((base + names + 4 * i).into()).filter(|&t| t != 0) {
-                let name = if th & 0x8000_0000 != 0 {
-                    format!("Ordinal_{}", th & 0xffff)
-                } else {
-                    img.c_string((base + th + 2).into())
-                };
-                img.imports.insert((base + first + 4 * i).into(), (lib.clone(), name));
-                i += 1;
+            if page as i32 > 0 && size <= 0x10000 {
+                let entries = img.block_of(at).and_then(|s| s.data.get((at - s.addr) as usize + 8..));
+                let entries = entries.unwrap_or_default().as_chunks().0.iter().take((size as usize - 8) / 2);
+                let offset = |e: &[u8; 2]| u32::from(u16::from_le_bytes(*e) & 0xfff);
+                let slots: Vec<u64> = entries.map(|e| va(page.wrapping_add(offset(e)))).collect();
+                img.relocations.extend(slots);
             }
-            d += 20;
+            at = at.wrapping_add(u64::from(size));
         }
-        Ok(img)
     }
+    // Import descriptors, read through the loaded image: names and thunks may lie in other
+    // sections than the directory (the mercs2 image keeps its IAT in .rdata and the
+    // directory in .securom), which object's section-bound ImportTable cannot read.
+    // A thunk is a word of the image: 8 bytes in a PE32+, whose top bit names an ordinal
+    // (ThunkData: IMAGE_ORDINAL_FLAG64)
+    let dir = file.data_directory(pe::IMAGE_DIRECTORY_ENTRY_IMPORT).map_or(0, |d| d.virtual_address.get(LE));
+    let (word, by_ordinal) = if wide { (8, 1u64 << 63) } else { (4, 1u64 << 31) };
+    // A zero directory means no imports; otherwise the table ends at an all-zero descriptor.
+    let mut d = va(dir);
+    let end = add(d, 20 * 0x10000);
+    while dir != 0 && d < end {
+        let f = |i: u64| img.read_u32(add(d, 4 * i)).unwrap_or(0);
+        let (orig, name, first) = (f(0), f(3), f(4));
+        if name == 0 || first == 0 {
+            break;
+        }
+        let lib = img.c_string(va(name)).to_uppercase();
+        let names = if orig != 0 { orig } else { first };
+        let mut i = 0u64;
+        while let Some(th) = img.read_word(add(va(names), word * i)).filter(|&t| t != 0) {
+            let name = if th & by_ordinal != 0 {
+                format!("Ordinal_{}", th & 0xffff)
+            } else {
+                img.c_string(add(va(th as u32), 2))
+            };
+            img.imports.insert(add(va(first), word * i), (lib.clone(), name));
+            i += 1;
+        }
+        d = add(d, 20);
+    }
+    Ok(img)
 }
 
 #[cfg(test)]
@@ -222,5 +381,133 @@ mod tests {
             let img = Image::from_pe(&b).unwrap();
             assert_eq!(img.relocations.contains(&0x401001), taken, "{size_of_image:#x} {size:#x}");
         }
+    }
+
+    /// A PE32+ of x86-64 at 0x140000000 with `.text` at RVA 0x1000 and `.rdata` at 0x2000; the PE
+    /// header is at `lfanew`. `.rdata` holds an import descriptor of `k.dll` (`Foo`, then ordinal
+    /// 7), an exception directory of four entries (0x1010; 0x1020, whose unwind info is chained;
+    /// one of zeros; 0x1030 without unwind info) and a base relocation block with a DIR64 entry
+    /// for the first IAT slot.
+    fn pe64(lfanew: usize) -> Vec<u8> {
+        let mut b = vec![0u8; 0x800];
+        let mut put = |at: usize, bytes: &[u8]| b[at..at + bytes.len()].copy_from_slice(bytes);
+        let (opt, r) = (lfanew + 24, |rva: usize| rva - 0x1a00); // `.rdata` in the file
+        let sec = opt + 0xf0;
+        let words: [(usize, u32); 49] = [
+            (0, 0x5a4d),
+            (0x3c, lfanew as u32),
+            (lfanew, 0x4550),
+            (lfanew + 4, 0x0002_8664),  // AMD64, two sections
+            (lfanew + 20, 0x0022_00f0), // size of the optional header, characteristics
+            (opt, 0x20b),               // PE32+
+            (opt + 16, 0x1000),         // entry point
+            (opt + 24, 0x4000_0000),    // image base 0x140000000
+            (opt + 28, 1),
+            (opt + 32, 0x1000),
+            (opt + 36, 0x200),
+            (opt + 56, 0x3000),      // size of image
+            (opt + 60, 0x400),       // size of headers
+            (opt + 108, 16),         // data directories
+            (opt + 112 + 8, 0x2000), // imports
+            (opt + 112 + 12, 40),
+            (opt + 112 + 8 * 3, 0x20a0), // exceptions
+            (opt + 112 + 8 * 3 + 4, 48),
+            (opt + 112 + 8 * 5, 0x20e0), // base relocations
+            (opt + 112 + 8 * 5 + 4, 12),
+            (sec, u32::from_le_bytes(*b".tex")),
+            (sec + 4, u32::from(b't')),
+            (sec + 8, 0x200),
+            (sec + 12, 0x1000),
+            (sec + 16, 0x200),
+            (sec + 20, 0x400),
+            (sec + 36, 0x6000_0020), // code, execute, read
+            (sec + 40, u32::from_le_bytes(*b".rda")),
+            (sec + 44, u32::from_le_bytes(*b"ta\0\0")),
+            (sec + 48, 0x200),
+            (sec + 52, 0x2000),
+            (sec + 56, 0x200),
+            (sec + 60, 0x600),
+            (sec + 76, 0x4000_0040), // data, read
+            (r(0x2000), 0x2040),     // the descriptor: the names, the library, the IAT
+            (r(0x200c), 0x2080),
+            (r(0x2010), 0x2060),
+            (r(0x2040), 0x2090), // the name thunks: a hint and name, then ordinal 7
+            (r(0x2048), 7),
+            (r(0x204c), 0x8000_0000),
+            (r(0x2060), 0x2090), // the IAT
+            (r(0x20a0), 0x1010), // RUNTIME_FUNCTION entries
+            (r(0x20a8), 0x20d0),
+            (r(0x20ac), 0x1020),
+            (r(0x20b4), 0x20d4),
+            (r(0x20c4), 0x1030),
+            (r(0x20d0), 0x01),   // UNWIND_INFO: version 1, no flags
+            (r(0x20d4), 0x21),   // version 1, UNW_FLAG_CHAININFO
+            (r(0x20e0), 0x2000), // the relocation block of page 0x2000
+        ];
+        words.iter().for_each(|&(at, v)| put(at, &v.to_le_bytes()));
+        put(r(0x20e4), &[12, 0, 0, 0, 0x60, 0xa0, 0, 0]); // its size; DIR64 at 0x060; padding
+        put(r(0x2080), b"k.dll\0");
+        put(r(0x2092), b"Foo\0");
+        put(0x400, &[0xc3]); // 140001000 RET
+        for (at, code) in [(0x410, 0xc8), (0x420, 0xd0), (0x430, 0xd8)] {
+            put(at, &[0x48, 0x89, code, 0xc3]); // MOV RAX,reg; RET
+        }
+        b
+    }
+
+    /// PeLoader on a PE32+: addresses of 64 bits, import thunks of 8 bytes whose top bit names an
+    /// ordinal, base relocations, the language of x86.opinion for the machine AMD64.
+    #[test]
+    fn a_pe32_plus_loads_at_its_64_bit_base() {
+        const BASE: u64 = 0x1_4000_0000;
+        let img = Image::from_pe(&pe64(0x80)).unwrap();
+        assert_eq!((img.lang.id, img.lang.ptr_size), ("x86:LE:64:default", 8));
+        let blocks: Vec<(&str, u64, usize)> =
+            img.sections.iter().map(|s| (s.name.as_str(), s.addr, s.data.len())).collect();
+        assert_eq!(
+            blocks,
+            [("Headers", BASE, 0x400), (".text", BASE + 0x1000, 0x200), (".rdata", BASE + 0x2000, 0x200)]
+        );
+        assert_eq!(img.entry, Some(BASE + 0x1000));
+        let mut imports: Vec<_> = img.imports.iter().map(|(a, (l, n))| (*a, l.as_str(), n.as_str())).collect();
+        imports.sort_unstable();
+        assert_eq!(imports, [(BASE + 0x2060, "K.DLL", "Foo"), (BASE + 0x2068, "K.DLL", "Ordinal_7")]);
+        let mut relocations: Vec<u64> = img.relocations.iter().copied().collect();
+        relocations.sort_unstable();
+        assert_eq!(relocations, [BASE + 0x2000, BASE + 0x2060]);
+        // a PE32+ of another machine is refused; the 32-bit reading of the file is not tried
+        let mut arm = pe64(0x80);
+        arm[0x84..0x86].copy_from_slice(&0xaa64u16.to_le_bytes());
+        assert!(Image::from_pe(&arm).is_err_and(|e| e.contains("0xaa64")));
+    }
+
+    /// PeLoader.CompilerOpinion and x86.opinion: the compiler spec of a PE32+ by its compiler.
+    #[test]
+    fn the_compiler_of_a_pe32_plus_picks_its_compiler_spec() {
+        const STUB: &[u8] = &[0x0e, 0x1f, 0xba, 0x0e, 0x00, 0xb4, 0x09, 0xcd, 0x21, 0xb8, 0x01, 0x4c, 0xcd, 0x21];
+        let spec = |b: &[u8]| Image::from_pe(b).map(|i| (i.lang.compiler, i.lang.cspec)).unwrap();
+        let stub = |lfanew: usize, message: &[u8]| {
+            let mut b = pe64(lfanew);
+            b[0x40..0x40 + STUB.len()].copy_from_slice(STUB);
+            b[0x4e..0x4e + message.len()].copy_from_slice(message);
+            b
+        };
+        // no DOS stub: unknown, which is the `windows` spec
+        assert_eq!(spec(&pe64(0x80)), ("windows", "x86-64-win.cspec"));
+        // the stub of gcc and Visual Studio at 0x80: gcc by the symbol table pointer or `.bss`
+        let mut gcc = stub(0x80, b"This program cannot be run in DOS mode.\r\r\n$");
+        assert_eq!(spec(&gcc), ("windows", "x86-64-win.cspec"));
+        gcc[0x8c] = 1;
+        assert_eq!(spec(&gcc), ("gcc", "x86-64-gcc.cspec"));
+        // clang's header offset and message
+        assert_eq!(
+            spec(&stub(0x78, b"This program cannot be run in DOS mode.$")),
+            ("clangwindows", "x86-64-win.cspec")
+        );
+        // a Rich header: Visual Studio, whatever else the file has
+        let mut vs = stub(0x100, b"This program cannot be run in DOS mode.\r\r\n$");
+        vs[0x80..0x88].copy_from_slice(&[0x44 ^ 1, 0x61, 0x6e, 0x53, 1, 0, 0, 0]);
+        vs[0x10c] = 1;
+        assert_eq!(spec(&vs), ("windows", "x86-64-win.cspec"));
     }
 }
