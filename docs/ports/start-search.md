@@ -142,7 +142,7 @@ function at its end, as FunctionDB.setThunkedFunction does.
 
 | what | why | effect on the samples |
 |---|---|---|
-| `thunk="true"` at the match | thunks are item 3 of wave 2. `pattern_thunk` still applies it when the function is made, where the language has `plt_slot` | none on AArch64 and ARM (439 / 439, 278 / 283 as before); on PowerPC and MIPS a stub a pattern finds is a plain function, as before |
+| `thunk="true"` at the match | Superseded (2026-12-27, built on `w2-thunks`, not merged): it is applied at the match, in the search and in the function variant, on every processor ([thunks.md](thunks.md)). It read: "thunks are item 3 of wave 2. `pattern_thunk` still applies it when the function is made, where the language has `plt_slot`" | none on AArch64 and ARM (439 / 439, 278 / 283 as before); on PowerPC and MIPS a stub a pattern finds is a plain function, as before |
 | `noreturn` reaching the callers | the mark is the function's flag in the output; the flow of its callers does not see it, as before. Nor does a thunk of the function show it, where Java's has the flag of its end | not measured |
 | a pattern with `<setcontext>` on a language without context by address | MIPS: `ISA_MODE` (mips16), which the disassembly does not follow either. The pattern is skipped | not measured: the three MIPS samples were not checked for mips16 code |
 | `validcode="true"` or `"subroutine"`, `contiguous="false"` | no pattern file of the repository has one. They read; the first asks `valid_subroutine` without `validcodemax`, the second is checked as `"true"` | none |
@@ -278,10 +278,14 @@ worktree needs them built (`rust/build-sla.sh`) or linked from a checkout that h
   `w2-missing-funcs`). Superseded (2026-12-24): 58, since twelve of the 45 are made; see "The rows after the
   five fixes" in [plain-parity.md](plain-parity.md).
 - The three small sets Java's byte analyzers get after their first call.
-- `thunk="true"` in the search and in the function variant, with `CreateThunkFunctionCmd` (item 3).
+- `thunk="true"` in the search and in the function variant, with `CreateThunkFunctionCmd` (item 3). Superseded
+  (2026-12-27): built on `w2-thunks`, not merged ([thunks.md](thunks.md)).
 - A reference store for `pureDataReferencesOnly` (`pure_data_refs` is the fold's constants).
 
 ## Open: edits of thunks and marks
+
+Superseded (2026-12-27): the six findings are closed on `w2-thunks`, not merged. [thunks.md](thunks.md), "Edits of
+thunks and marks in a store", says what each fix does. The findings as they were:
 
 For wave 2, item 3 (thunks). They come from the reviews of `w2-plain-parity` and of the seven fixes above; each
 was confirmed in the code, and the first two by a run through `Project`. Paths are under `rust/ghidra-rs/src`.
