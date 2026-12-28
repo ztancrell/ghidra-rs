@@ -334,7 +334,7 @@ fn demangled_ns(d: &crate::gnuparse::GnuDemangled) -> Vec<String> {
 
 /// `DemangledObject.ensureNameLength` (DemangledObject.java:683-699): a name of more than
 /// `SymbolUtilities.MAX_SYMBOL_NAME_LENGTH` (2000) UTF-16 units is its first 1000 and `...`.
-fn ensure_name_length(name: &str) -> String {
+pub(crate) fn ensure_name_length(name: &str) -> String {
     let units: Vec<u16> = name.encode_utf16().collect();
     match units.len() <= 2000 {
         true => name.to_string(),
@@ -342,71 +342,149 @@ fn ensure_name_length(name: &str) -> String {
     }
 }
 
-/// `TypeDescriptorModel.getDescriptorAsNamespace` (TypeDescriptorModel.java:605-641) for the type
-/// descriptor of each vftable of `types` (vftable -> descriptor address and name,
-/// `scripts::vftable_types`): the namespaces of the demangled class or struct
-/// (`DemangledObject.createNamespace`, DemangledObject.java:621-667, each name through
-/// `ensureNameLength`), the descriptor's own name where it does not demangle to one
-/// (java:617-621), and `<name>_<descriptor address>` where another descriptor already has the
-/// namespace (java:627-638). `None`: a name the demangler port does not convert.
-// lean: "already has" goes by the order of the vftables' addresses, where Java has the order
-// its RTTI analyzer reaches the descriptors in. Upgrade: the analyzer's own order (RttiAnalyzer).
-fn vftable_namespaces(types: &BTreeMap<u64, (u64, String)>) -> BTreeMap<u64, Option<Vec<String>>> {
-    let ctx = crate::mdmang::Context { arch: 32, is_function: false };
-    let mut owner: HashMap<Vec<String>, u64> = HashMap::new();
-    let mut out = BTreeMap::new();
-    for (&table, (td, name)) in types {
-        let path = match crate::mdmang::microsoft_demangle_type(name, ctx) {
-            Ok(Some(p)) => Some(p.iter().map(|n| ensure_name_length(n)).collect()),
-            Ok(None) => Some(vec![name.clone()]),
-            Err(_) => None,
-        };
-        let path = path.map(|mut path: Vec<String>| {
-            if *owner.entry(path.clone()).or_insert(*td) != *td {
-                if let Some(last) = path.last_mut() {
-                    let _ = write!(last, "_{td:08x}");
-                }
-            }
-            path
-        });
-        out.insert(table, path);
-    }
-    out
+/// The type records of the RTTI analyzer's structures, by name, id and record: the ones Java makes
+/// with `MSDataTypeUtils` and the `getDataType` of each model, in a program with 4-byte pointers.
+/// The ids are this file's own, clear of the archives'.
+// lean: 32-bit only, as `--facts` is on a PE. Upgrade: the image-base offsets (`ImageBaseOffset32`)
+// and the packing of 8 of a 64-bit program, with its facts
+const RTTI_TYPES: [(&str, &str, &str); 9] = [
+    (
+        "TypeDescriptor",
+        "de00000000000010",
+        "<type name=\"TypeDescriptor\" id=\"0xde00000000000010\" metatype=\"struct\" size=\"8\" alignment=\"4\">\
+         <field name=\"pVFTable\" offset=\"0\"><type name=\"\" metatype=\"ptr\" size=\"4\"><void/></type></field>\
+         <field name=\"spare\" offset=\"4\"><type name=\"\" metatype=\"ptr\" size=\"4\"><void/></type></field></type>",
+    ),
+    (
+        "_s__RTTICompleteObjectLocator",
+        "de00000000000011",
+        "<type name=\"_s__RTTICompleteObjectLocator\" id=\"0xde00000000000011\" metatype=\"struct\" size=\"20\" \
+         alignment=\"4\"><field name=\"signature\" offset=\"0\">DWORD</field><field name=\"offset\" offset=\"4\">DWORD\
+         </field><field name=\"cdOffset\" offset=\"8\">DWORD</field><field name=\"pTypeDescriptor\" offset=\"12\">\
+         <type name=\"\" metatype=\"ptr\" size=\"4\"><typeref name=\"TypeDescriptor\" id=\"0xde00000000000010\"/></type>\
+         </field><field name=\"pClassDescriptor\" offset=\"16\"><type name=\"\" metatype=\"ptr\" size=\"4\">\
+         <typeref name=\"RTTIClassHierarchyDescriptor\" id=\"0xde00000000000015\"/></type></field></type>",
+    ),
+    (
+        "_s__RTTIClassHierarchyDescriptor",
+        "de00000000000012",
+        "<type name=\"_s__RTTIClassHierarchyDescriptor\" id=\"0xde00000000000012\" metatype=\"struct\" size=\"16\" \
+         alignment=\"4\"><field name=\"signature\" offset=\"0\">DWORD</field><field name=\"attributes\" offset=\"4\">DWORD\
+         </field><field name=\"numBaseClasses\" offset=\"8\">DWORD</field><field name=\"pBaseClassArray\" offset=\"12\">\
+         <type name=\"\" metatype=\"ptr\" size=\"4\"><type name=\"\" metatype=\"ptr\" size=\"4\">\
+         <typeref name=\"RTTIBaseClassDescriptor\" id=\"0xde00000000000016\"/></type></type></field></type>",
+    ),
+    (
+        "_s__RTTIBaseClassDescriptor",
+        "de00000000000013",
+        "<type name=\"_s__RTTIBaseClassDescriptor\" id=\"0xde00000000000013\" metatype=\"struct\" size=\"28\" \
+         alignment=\"4\"><field name=\"pTypeDescriptor\" offset=\"0\"><type name=\"\" metatype=\"ptr\" size=\"4\">\
+         <typeref name=\"TypeDescriptor\" id=\"0xde00000000000010\"/></type></field><field name=\"numContainedBases\" \
+         offset=\"4\">DWORD</field><field name=\"where\" offset=\"8\"><typeref name=\"PMD\" id=\"0xde00000000000017\"/>\
+         </field><field name=\"attributes\" offset=\"20\">DWORD</field><field name=\"pClassHierarchyDescriptor\" \
+         offset=\"24\"><type name=\"\" metatype=\"ptr\" size=\"4\"><typeref name=\"RTTIClassHierarchyDescriptor\" \
+         id=\"0xde00000000000015\"/></type></field></type>",
+    ),
+    (
+        "RTTICompleteObjectLocator",
+        "de00000000000014",
+        "<def name=\"RTTICompleteObjectLocator\" id=\"0xde00000000000014\">\
+         <typeref name=\"_s__RTTICompleteObjectLocator\" id=\"0xde00000000000011\"/></def>",
+    ),
+    (
+        "RTTIClassHierarchyDescriptor",
+        "de00000000000015",
+        "<def name=\"RTTIClassHierarchyDescriptor\" id=\"0xde00000000000015\">\
+         <typeref name=\"_s__RTTIClassHierarchyDescriptor\" id=\"0xde00000000000012\"/></def>",
+    ),
+    (
+        "RTTIBaseClassDescriptor",
+        "de00000000000016",
+        "<def name=\"RTTIBaseClassDescriptor\" id=\"0xde00000000000016\">\
+         <typeref name=\"_s__RTTIBaseClassDescriptor\" id=\"0xde00000000000013\"/></def>",
+    ),
+    (
+        "PMD",
+        "de00000000000017",
+        "<type name=\"PMD\" id=\"0xde00000000000017\" metatype=\"struct\" size=\"12\" alignment=\"4\">\
+         <field name=\"mdisp\" offset=\"0\"><typeref name=\"ptrdiff_t\" id=\"0xde00000000000018\"/></field>\
+         <field name=\"pdisp\" offset=\"4\"><typeref name=\"ptrdiff_t\" id=\"0xde00000000000018\"/></field>\
+         <field name=\"vdisp\" offset=\"8\"><typeref name=\"ptrdiff_t\" id=\"0xde00000000000018\"/></field></type>",
+    ),
+    (
+        "ptrdiff_t",
+        "de00000000000018",
+        "<def name=\"ptrdiff_t\" id=\"0xde00000000000018\">\
+         <type name=\"int\" id=\"0xc000000000000099\" metatype=\"int\" size=\"4\"/></def>",
+    ),
+];
+
+/// `DWORD` of `RTTI_TYPES`
+const DWORD: &str = "<type name=\"dword\" id=\"0xc00000000000007f\" metatype=\"uint\" size=\"4\"/>";
+
+/// `char` as the name behind a type descriptor has it: the type itself, in Java's records
+const CHAR: &str = "<type name=\"char\" id=\"0xc00000000000007b\" metatype=\"int\" size=\"1\" char=\"true\"/>";
+
+/// `<typeref>` of one of `RTTI_TYPES`.
+fn rtti_typeref(name: &str) -> String {
+    let id = RTTI_TYPES.iter().find(|t| t.0 == name).map_or("0", |t| t.1);
+    format!("<typeref name=\"{name}\" id=\"0x{id}\"/>")
 }
 
-/// A record of `vftable_data`: the symbol, the pointers of its array (0: a lone pointer) and the
-/// namespace of the class.
-type VfData = (&'static str, u64, Vec<String>);
+/// A record of the RTTI analyzer's data: its symbol, its size, its data-type, the namespace of the
+/// class (empty: the global one) and, of a string, the characters it has.
+struct RttiData {
+    name: String,
+    size: u64,
+    ty: String,
+    ns: Vec<String>,
+    string: Option<usize>,
+}
 
-/// The data the RTTI analyzer lays down at the vftables (`CreateVfTableBackgroundCmd`,
-/// CreateVfTableBackgroundCmd.java:139-240): at each vftable with pointers (`Analysis::vf_slots`,
-/// `VfTableModel`'s element count) an array of them named `vftable` (`createVfTableMarkup`,
-/// `VfTableModel.getDataType`, VfTableModel.java:138-142), and before it a pointer named
-/// `vftable_meta_ptr` (`createMetaPointer`, `createMetaMarkup`), both in the namespace of the
-/// class (`RttiUtil.createSymbolFromDemangledType`, RttiUtil.java:70-76). Address -> name,
-/// element count (0: the lone pointer) and namespace; `Err`: a vftable whose class name is not
-/// derived.
-// lean: the vftables only. The other RTTI structures the analyzer lays down
-// (RTTI_Type_Descriptor, RTTI_Complete_Object_Locator, RTTI_Class_Hierarchy_Descriptor,
-// RTTI_Base_Class_Array, RTTI_Base_Class_Descriptor: CreateRtti0-4BackgroundCmd), the pointer at
-// a table's terminator (createTableTerminator) and the plate comments are not made, and a
-// symbol already at the address is not looked at (there is none without a PDB).
-// Upgrade: the RttiAnalyzer's models, one record kind each.
-fn vftable_data(img: &Image, an: &Analysis) -> BTreeMap<u64, Result<VfData, ()>> {
-    let types = crate::scripts::vftable_types(img);
+/// The data the RTTI analyzer lays down (`Analysis::rtti`), with its symbols in the namespaces of the
+/// classes. The name behind a type descriptor and the zero behind a vftable have no symbol of their
+/// own: they get the label of their data-type (`s_<text>_<address>`, `PTR_<address>`), as Java's
+/// dynamic symbols. `Err`: a class whose name is not derived (`mdmang::microsoft_demangle_type`), or
+/// data without a symbol.
+fn rtti_data(img: &Image, an: &Analysis, pointer: &str) -> BTreeMap<u64, Result<RttiData, ()>> {
+    use crate::analysis::rtti::Kind;
+    let ptr = u64::from(img.ptr_size());
+    let array = |of: &str, n: u32, size: u64| {
+        format!("<type name=\"\" metatype=\"array\" size=\"{size}\" arraysize=\"{n}\">{of}</type>")
+    };
+    // the namespaces with a descriptor of an underived name
+    let underived: HashSet<usize> =
+        an.rtti.underived.iter().filter_map(|a| Some(an.rtti.labels.get(a)?.last()?.ns)).collect();
     let mut out = BTreeMap::new();
-    for (table, ns) in vftable_namespaces(&types) {
-        let count = (0u64..).take_while(|i| an.vf_slots.contains_key(&(table + 4 * i))).count() as u64;
-        match ns {
-            _ if count == 0 => {}
-            Some(ns) => {
-                out.insert(table - 4, Ok(("vftable_meta_ptr", 0, ns.clone())));
-                out.insert(table, Ok(("vftable", count, ns)));
+    for (&a, &kind) in &an.rtti.data {
+        let size = kind.size(ptr);
+        let ty = match kind {
+            Kind::TypeDescriptor => rtti_typeref("TypeDescriptor"),
+            Kind::TypeName(n) => array(CHAR, n, size),
+            Kind::CompleteObjectLocator => rtti_typeref("RTTICompleteObjectLocator"),
+            Kind::ClassHierarchyDescriptor => rtti_typeref("RTTIClassHierarchyDescriptor"),
+            Kind::BaseClassArray(n) => {
+                let to = rtti_typeref("RTTIBaseClassDescriptor");
+                array(&format!("<type name=\"\" metatype=\"ptr\" size=\"4\">{to}</type>"), n, size)
             }
-            None => {
-                out.insert(table, Err(()));
+            Kind::BaseClassDescriptor => rtti_typeref("RTTIBaseClassDescriptor"),
+            Kind::VfTable(n) => array(pointer, n, size),
+            Kind::Pointer => pointer.to_string(),
+        };
+        let label = an.rtti.labels.get(&a).and_then(|l| l.last());
+        let mut string = None;
+        let rec = match (label, kind) {
+            (Some(l), _) if !underived.contains(&l.ns) => Ok((l.name.clone(), an.rtti.namespaces[l.ns].clone())),
+            (None, Kind::TypeName(_)) => {
+                let text = img.block_of(a).map_or(&[][..], |s| &s.data[(a - s.addr) as usize..]);
+                let text = text.iter().take(size as usize).take_while(|&&b| b != 0).map(|&b| char::from(b));
+                string = Some(text.clone().count());
+                Ok((format!("{}_{a:08x}", string_label("s_", text)), Vec::new()))
             }
-        }
+            (None, Kind::Pointer) => Ok((format!("PTR_{a:08x}"), Vec::new())),
+            _ => Err(()),
+        };
+        out.insert(a, rec.map(|(name, ns)| RttiData { name, size, ty, ns, string }));
     }
     out
 }
@@ -2218,9 +2296,9 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     let pointer = format!("<type name=\"\" metatype=\"ptr\" size=\"{}\">{undefined}</type>", ex.ptr);
     let mut covered = 0u64; // the end of the data symbol before
     let mut defined: Vec<(u64, u64)> = Vec::new(); // instructions and data with a data-type
-                                                   // the RTTI analyzer's vftables: it runs before the Reference analyzer (priority 599), so
-                                                   // what that one would define over a vftable is not made
-    let rtti = if img.format != crate::analysis::Format::Pe { BTreeMap::new() } else { vftable_data(img, an) };
+                                                   // the RTTI analyzer runs before the Reference analyzer (priority 599), so what that one would
+                                                   // define over its data is not made
+    let rtti = rtti_data(img, an, &pointer);
     let addrs: BTreeSet<u64> = targets.keys().chain(defs.keys()).chain(rtti.keys()).chain(&outside).copied().collect();
     // the last address of the program's space
     let space_end = if ex.ptr == 8 { u64::MAX } else { u32::MAX.into() };
@@ -2237,19 +2315,12 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
             continue;
         }
         match rtti.get(&a) {
-            Some(Ok((name, count, ns))) => {
-                let (size, ty) = match *count {
-                    0 => (4, pointer.clone()),
-                    n => (
-                        4 * n,
-                        format!(
-                            "<type name=\"\" metatype=\"array\" size=\"{}\" arraysize=\"{n}\">{pointer}</type>",
-                            4 * n
-                        ),
-                    ),
-                };
+            Some(Ok(RttiData { name, size, ty, ns, string })) => {
+                if let Some(chars) = string {
+                    writeln!(out, "string\t{a:x}\t{size}\t{chars}")?;
+                }
                 let doc = format!("<doc id=\"0x{:x}\">", ex.ns_id(ns));
-                let sym = ex.symbol_xml(name, a, size, &ty).replacen("<doc id=\"0x0\">", &doc, 1);
+                let sym = ex.symbol_xml(name, a, *size, ty).replacen("<doc id=\"0x0\">", &doc, 1);
                 writeln!(out, "data\t{a:x}\t{size}\t{sym}")?;
                 covered = a + size;
                 defined.push((a, a + size));
@@ -2378,6 +2449,11 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     if !ex.types.contains(UNDEFINED.0) {
         writeln!(out, "type\t{}\t{}", UNDEFINED.0, UNDEFINED.1)?;
     }
+    if !rtti.is_empty() {
+        for (_, id, rec) in RTTI_TYPES {
+            writeln!(out, "type\t{id}\t{}", rec.replace("DWORD", DWORD))?;
+        }
+    }
     if !img.is_elf() {
         for (id, rec) in TEB_TYPES.iter().filter(|t| !ex.types.contains(t.0)) {
             writeln!(out, "type\t{id}\t{rec}")?;
@@ -2443,24 +2519,54 @@ mod tests {
         assert!(Exports::parse("<EXPORT ORDINAL=\"1\" NAME=\"x\" />").is_err());
     }
 
-    /// `TypeDescriptorModel.getDescriptorAsNamespace`: the demangled class with its namespaces,
-    /// one namespace for the vftables of one descriptor, `_<address>` for a second descriptor
-    /// of the same name, and the name itself where it is no class or struct.
+    /// The records of the RTTI analyzer's data: the symbol in the namespace of the class, a type
+    /// record behind every reference to one, the text of a type descriptor's name and the labels of
+    /// data without a symbol.
     #[test]
-    fn vftable_namespaces_as_the_type_descriptor_model_makes_them() {
-        let td = |a: u64, n: &str| (a, n.to_string());
-        let types = BTreeMap::from([
-            (0x1000, td(0x9000, ".?AVhkpEntityListener@@")),
-            (0x1020, td(0x9000, ".?AVhkpEntityListener@@")),
-            (0x1040, td(0x9100, ".?AVhkpEntityListener@@")),
-            (0x1060, td(0x9200, ".?AUNode@?$list@H@std@@")),
+    fn records_of_the_rtti_structures() {
+        use crate::analysis::rtti::{Kind, Label};
+        let mut data = b"\x10\0\0\0\0\0\0\0.?AVBase@@\0\0".to_vec();
+        data.resize(0x40, 0);
+        let block = crate::analysis::Section {
+            name: ".data".into(),
+            exec: false,
+            readonly: false,
+            zero_tail: 0,
+            addr: 0x1000,
+            data,
+        };
+        let img = Image { sections: vec![block], ..Image::default() };
+        let mut an = crate::analysis::tests::bare(&[], &[]).0;
+        an.rtti.data = BTreeMap::from([
+            (0x1000, Kind::TypeDescriptor),
+            (0x1008, Kind::TypeName(12)),
+            (0x1020, Kind::BaseClassArray(2)),
+            (0x1030, Kind::VfTable(1)),
+            (0x1034, Kind::Pointer),
         ]);
-        let ns = vftable_namespaces(&types);
-        let path = |t: u64| ns[&t].clone().unwrap_or_default().join("::");
-        assert_eq!(path(0x1000), "hkpEntityListener");
-        assert_eq!(path(0x1020), "hkpEntityListener");
-        assert_eq!(path(0x1040), "hkpEntityListener_00009100");
-        assert_eq!(path(0x1060), "std::list<int>::Node");
+        an.rtti.namespaces = vec![vec!["outer".into(), "Base".into()]];
+        for (at, name) in [(0x1000, "RTTI_Type_Descriptor"), (0x1020, "RTTI_Base_Class_Array"), (0x1030, "vftable")] {
+            an.rtti.labels.insert(at, vec![Label { name: name.into(), ns: 0 }]);
+        }
+        let recs = rtti_data(&img, &an, "<ptr/>");
+        let rec = |a: u64| recs[&a].as_ref().unwrap();
+        assert_eq!((rec(0x1000).name.as_str(), rec(0x1000).size), ("RTTI_Type_Descriptor", 8));
+        assert_eq!(rec(0x1000).ns.join("::"), "outer::Base");
+        assert_eq!((rec(0x1008).name.as_str(), rec(0x1008).string), ("s_.?AVBase@@_00001008", Some(10)));
+        assert!(rec(0x1008)
+            .ty
+            .starts_with("<type name=\"\" metatype=\"array\" size=\"12\" arraysize=\"12\"><type name=\"char\""));
+        assert_eq!((rec(0x1020).size, rec(0x1030).size), (8, 4));
+        assert_eq!((rec(0x1034).name.as_str(), rec(0x1034).ns.len()), ("PTR_00001034", 0));
+        // a class whose name the demangler does not convert
+        an.rtti.underived.insert(0x1000);
+        assert!(rtti_data(&img, &an, "")[&0x1030].is_err());
+        // every type a record refers to has a record
+        for (_, _, rec) in RTTI_TYPES {
+            for id in rec.split("<typeref ").skip(1).filter_map(|t| t.split("id=\"0x").nth(1)?.split('"').next()) {
+                assert!(RTTI_TYPES.iter().any(|t| t.1 == id), "{id}");
+            }
+        }
     }
 
     #[test]

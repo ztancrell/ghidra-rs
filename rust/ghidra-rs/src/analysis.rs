@@ -29,6 +29,7 @@ mod pseudo;
 mod purge;
 pub mod raw;
 mod repair;
+pub mod rtti;
 mod shared_returns;
 mod start_search;
 mod switch;
@@ -234,9 +235,12 @@ pub struct Analysis {
     /// flow): the INDIRECTION references of `.eh_frame_hdr`'s table, a flow type, and the DATA
     /// references of the FDEs' PcBegin fields
     pub frame_refs: Vec<(u64, u64, bool)>,
-    pub vf_slots: BTreeMap<u64, u64>, // the RTTI analyzer's vftables (`vf_tables`): slot -> virtual function
-    fpu_ip: Option<(u32, u64)>,       // FPUInstructionPointer, which x87 constructors set to inst_start
-    purge: HashMap<u64, u32>,         // function -> bytes its RETs pop (RET n), where they agree
+    /// The pointers in the RTTI analyzer's data (`rtti`): slot -> what it points to
+    pub vf_slots: BTreeMap<u64, u64>,
+    /// What the RTTI analyzer made (`rtti_analyzer`)
+    pub rtti: rtti::Rtti,
+    fpu_ip: Option<(u32, u64)>, // FPUInstructionPointer, which x87 constructors set to inst_start
+    purge: HashMap<u64, u32>,   // function -> bytes its RETs pop (RET n), where they agree
     /// The purge X86 Function Callee Purge set, by function (`callee_purge`); none is unknown.
     pub callee_purges: HashMap<u64, u32>,
     /// The call fixups of the facts' walks (`call_fixups`; empty otherwise): a direct call to
@@ -358,7 +362,7 @@ impl Analysis {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{repair, Analysis, Flow, Image, Ins, RangeSet, Section};
     use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -378,7 +382,7 @@ mod tests {
 
     /// An analysis of `insns` alone (no image), with a function at each of `funcs` made in
     /// order as CreateFunctionCmd makes it.
-    pub(super) fn bare(insns: &[(u64, Flow, Option<u64>)], funcs: &[u64]) -> (Analysis, BTreeSet<u64>) {
+    pub(crate) fn bare(insns: &[(u64, Flow, Option<u64>)], funcs: &[u64]) -> (Analysis, BTreeSet<u64>) {
         let ins = |&(a, flow, target): &(u64, Flow, Option<u64>)| {
             let i = Ins {
                 len: 1,
@@ -427,6 +431,7 @@ mod tests {
             table_slots: BTreeMap::new(),
             frame_refs: Vec::new(),
             vf_slots: BTreeMap::new(),
+            rtti: Default::default(),
             fpu_ip: None,
             purge: HashMap::new(),
             callee_purges: HashMap::new(),

@@ -68,7 +68,10 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
     does. `plt_thunks.rs`: the AArch64 PLT thunks. `pseudo.rs`: PseudoDisassembler's checks of a
     valid subroutine.
   - `operands.rs`: the Reference analyzer (operands and the data words they point at).
-    `address_tables.rs`: Create Address Tables. `vftables.rs`: the RTTI analyzer's vftables.
+    `address_tables.rs`: Create Address Tables.
+  - `rtti.rs`: the RTTI analyzer, its models and what it lays down
+    ([docs/ports/rtti.md](../docs/ports/rtti.md)). `vftables.rs`: its turn in the queue and the
+    functions of a vftable.
   - `switch.rs`: the switch tables read from the bytes (x86, the PIC switch of x86-64, AArch64,
     MIPS).
   - `noreturn.rs`: non-returning functions. `shared_returns.rs`: Shared Return Calls.
@@ -5996,6 +5999,10 @@ known 1,723 -> 1,733. The function lists do not change (plain discovery against 
 same for both rows (346 / 499 and 189 / 499), no function newly misses. `analyze --facts`
 111 s with Java's function list, 57 s plain, one run each under varying load.
 
+Superseded (2026-12-28, branch `w5-rtti`): the slots came from `scripts::vftables` before the
+queue ran. The analyzer now runs in full at its turn (`Analysis::rtti_analyzer`,
+[docs/ports/rtti.md](../docs/ports/rtti.md)).
+
 Not modelled, ranked by what is left of the 1,743:
 
 Superseded (2026-11-19) for the first two items: see "Bodies from creation" below.
@@ -9610,6 +9617,10 @@ pointer at a table's terminator and the plate comments are not made. A descripto
 is a pointer, reference or array type is not converted (the vftable is `underived`; none on
 mercs2). The `_<address>` rule goes by the order of the vftables' addresses, not the
 analyzer's; mercs2 has no such namespace, so only the test covers it.
+Superseded (2026-12-28, branch `w5-rtti`): all of these limits but the array type are gone. The
+structures, their names, the terminators and the comments are made by `analysis/rtti.rs`, and
+`rtti_data` (`factsout.rs`) replaces `vftable_namespaces` and `vftable_data`; see
+[docs/ports/rtti.md](../docs/ports/rtti.md).
 
 **Test.** `type_descriptor_names` (`mdmang.rs`): a class, a struct in two namespaces, a
 template class, and nothing for an enum or `int`.

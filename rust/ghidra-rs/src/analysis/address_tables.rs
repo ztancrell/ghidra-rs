@@ -43,9 +43,10 @@ impl Analysis {
     }
 
     /// Bytes at `a` that hold no instruction and no data but pointers (which a table may take
-    /// over, as AddressTable.getEntry and makeTable allow).
+    /// over, as AddressTable.getEntry and makeTable allow), so none of the RTTI analyzer's.
     fn undefined(&self, img: &Image, owner: &[u8], a: u64) -> bool {
-        !self.is_code(img, a) || matches!(owner[(a - self.code_lo) as usize], 0 | 4)
+        (!self.is_code(img, a) || matches!(owner[(a - self.code_lo) as usize], 0 | 4))
+            && !self.rtti.holds(a, img.ptr_size().into())
     }
 
     /// AddressTable.getEntry(top, checkExisting, `min`, alignment 1, MINIMUM_SAFE_ADDRESS): the

@@ -55,6 +55,7 @@ impl Analysis {
             table_slots: BTreeMap::new(),
             frame_refs: Vec::new(),
             vf_slots: BTreeMap::new(),
+            rtti: Default::default(),
             fpu_ip: None,
             purge: HashMap::new(),
             callee_purges: HashMap::new(),
@@ -187,18 +188,8 @@ impl Analysis {
             .chain(extra.iter().copied())
             .collect();
         seeds.retain(|&a| an.is_code(img, a));
-        // RTTI vftable slots: the RTTI analyzer (599) makes a function of each
-        // (`EHDataTypeUtilities.createFunctionIfNeeded`); MSVC's, so not on ELF
+        // the functions of the RTTI analyzer (599), once it has run (`rtti_analyzer`)
         let mut rtti = Vec::new();
-        let tables = if img.format != Format::Pe { BTreeMap::new() } else { crate::scripts::vftables(img) };
-        for &v in tables.keys() {
-            for i in 0..4096 {
-                match img.read_u32(v + 4 * i).map(u64::from) {
-                    Some(t) if an.is_code(img, t) && (i == 0 || !tables.contains_key(&(v + 4 * i))) => rtti.push(t),
-                    _ => break,
-                }
-            }
-        }
         let mut p = sl.new_parse();
         // 1: instruction start, 2: inside an instruction, 3: switch table
         let mut owner = vec![0u8; (an.code_hi - an.code_lo) as usize];
@@ -467,10 +458,14 @@ impl Analysis {
                     an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
                 }
                 Task::Rtti => {
-                    for &s in &rtti {
-                        an.funcs.insert(s);
-                        queue.push(s);
-                    }
+                    // the checks go by every mark, the disassembly by the imports'
+                    std::mem::swap(&mut an.noreturn, &mut body_noreturn);
+                    rtti = an.rtti_analyzer(img, sl, &mut p, &owner);
+                    std::mem::swap(&mut an.noreturn, &mut body_noreturn);
+                    op_refs.dests.extend(an.vf_slots.values());
+                    an.funcs.extend(&rtti);
+                    // `descend` takes the last first
+                    queue.extend(rtti.iter().rev());
                     an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
                 }
                 // x86-32: AddressTableAnalyzer.added and processAddressTable
