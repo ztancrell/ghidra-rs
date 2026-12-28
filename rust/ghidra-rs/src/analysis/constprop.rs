@@ -1527,6 +1527,10 @@ impl Analysis {
             RefKind::ComputedCall | RefKind::ComputedJump => {
                 if code && i.slot.is_none() {
                     i.computed = i.computed.or(Some(r.to));
+                } else if code && r.kind == RefKind::ComputedJump && !self.tables.contains_key(&r.from) {
+                    // the COMPUTED_JUMP of a jump through a pointer, as the calls have theirs in `call_refs`:
+                    // `flows_of` reads it, and with it CreateThunkFunctionCmd.isThunk
+                    self.jump_refs.entry(r.from).or_insert(r.to);
                 }
             }
         }
