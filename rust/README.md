@@ -5539,8 +5539,9 @@ What still differs, by cause:
 - the stack analysis's "an operand names the address" (`getStackOpIndex`);
 - Create Address Tables' disassembly between one table and the next (here after a whole pass),
   and Ghidra's defined data other than pointers, strings and switch tables;
-- the pointers at references (`checkForPointer`: the string check at the word is in the
-  facts, not in `Analysis::pointer_targets`);
+- the pointers at references (`checkForPointer`: a pointer's own target is looked at in turn in the
+  facts, not in `Analysis::pointer_targets`; superseded, 2026-12-24: "the string check at the word is in
+  the facts" only, both have it);
 - the Strings analyzer's listing (the loader's and RTTI structures are not derived, so a
   string inside one is made here), and `log10` of Rust's `f64` against Java's at a score that
   equals its threshold to the last bit;
