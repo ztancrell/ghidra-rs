@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 const USAGE: &str = "usage: ghidra-rs disasm <binary|psp-prx|raw|hex> [--func <symbol>|--addr <hex>] [--count N] [--pcode] [--context <name>=<value>] [--sla <file>] [raw and hex options]
        ghidra-rs analyze <pe32|elf64|aarch64-elf|ppc32be-elf|ppc64-elf|arm-elf|riscv-elf|mach-o|psp-prx|raw|hex> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--references <txt>] [--blocks <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
-                         [--decomp-prelude <out>] [--facts <out> [--protos <file> | --gdt <archive>] [--exports <dir>]...] [--seeds <csv> | --functions-from <csv>]... [--store <file>] [--sla <file>] [raw and hex options]
+                         [--pdb <file>] [--decomp-prelude <out>] [--facts <out> [--protos <file> | --gdt <archive>] [--exports <dir>]...] [--seeds <csv> | --functions-from <csv>]... [--store <file>] [--sla <file>] [raw and hex options]
            raw and hex options (a raw binary, an Intel HEX or a Motorola S-record file; the names of Java's -processor, -loader and -loader-<option>):
                      --processor <language id> [--loader BinaryLoader|IntelHexLoader|MotorolaHexLoader] [--loader-baseAddr <hex>] [--loader-blockName <name>]
                      [--loader-fileOffset <hex>] [--loader-length <hex>]      (the last two: a raw binary)
@@ -702,6 +702,7 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
     let (mut facts, mut protos, mut gdt) = (None, None, None);
     let mut export_dirs: Vec<String> = Vec::new();
     let (mut flat, mut blocks) = (analysis::raw::Options::default(), None);
+    let mut pdb = None;
     let mut sla = std::env::var_os("GHIDRA_RS_SLA").map(PathBuf::from).unwrap_or_else(|| Sleigh::sla_path("x86"));
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -721,6 +722,7 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
             "--protos" => protos = Some(val),
             "--exports" => export_dirs.push(val),
             "--gdt" => gdt = Some(val),
+            "--pdb" => pdb = Some(PathBuf::from(val)),
             "--store" => store = Some(val),
             "--sla" => sla = PathBuf::from(val),
             "--abi-callers" => {
@@ -799,7 +801,7 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
     if is_macho && (abi.is_some() || store.is_some() || facts.is_some() || prelude.is_some()) {
         return Err(format!("{path}: --abi-callers, --store, --facts and --decomp-prelude do not take a Mach-O file"));
     }
-    let img = if let Some(img) = flat_img {
+    let mut img = if let Some(img) = flat_img {
         Ok(img)
     } else if is_prx {
         analysis::Image::from_prx(&data)
@@ -819,6 +821,28 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
             Some(p) => img.lang.sla_beside_x86(&p).unwrap_or(p),
             None => img.lang.sla_path(),
         };
+    }
+    // the PDB of a PE: the one named, else the one beside the program (Java's "PDB Universal" analyzer)
+    if img.format == analysis::Format::Pe {
+        let found = ghidra_rs::pdb::applied::find(std::path::Path::new(path), &data, pdb.as_deref())?;
+        if let Some(found) = found {
+            let file = found.path.display();
+            found.warning.iter().chain(&found.pdb.notes).for_each(|w| eprintln!("warning: {file}: {w}"));
+            let name = found.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            // the first block is the headers, at the image base
+            let base = img.sections.first().map_or(0, |s| s.addr);
+            let is_code = |a| img.block_of(a).is_some_and(|s| s.exec);
+            let program = ghidra_rs::pdb::program::apply(&found.pdb, &name, base, &is_code);
+            if let Ok(out) = std::env::var("GHIDRA_RS_PDB_DUMP") {
+                std::fs::write(&out, program.dump()).map_err(|e| format!("{out}: {e}"))?;
+            }
+            program.skipped.iter().for_each(|(what, n)| eprintln!("warning: {file}: {n} skipped: {what}"));
+            let applied = ghidra_rs::pdb::applied::Applied::new(&program).map_err(|e| format!("{file}: {e}"))?;
+            println!("PDB {file}: {} functions, {} data", applied.functions.len(), applied.data.len());
+            img.pdb = Some(Box::new(applied));
+        }
+    } else if pdb.is_some() {
+        return Err(format!("{path}: --pdb takes a Windows program"));
     }
     if !img.lang.store && (abi.is_some() || store.is_some()) {
         return Err(format!("{path}: --abi-callers and --store take a 32-bit PE only"));
@@ -936,7 +960,12 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
     let create = |p: &str| std::fs::File::create(p).map(std::io::BufWriter::new).map_err(|e| format!("{p}: {e}"));
     if functions.is_some() || prelude.is_some() || facts.is_some() {
         let t = std::time::Instant::now();
-        let (fid, dbs) = ghidra_rs::fid::apply_default(&img, &an, &sl)?;
+        let (mut fid, dbs) = ghidra_rs::fid::apply_default(&img, &an, &sl)?;
+        // Function ID leaves a function the PDB named
+        let debug = img.pdb.iter().flat_map(|p| &p.functions);
+        debug.filter(|f| f.1.signature.is_some()).for_each(|f| {
+            fid.remove(f.0);
+        });
         eprintln!(
             "function id: {} functions named from {dbs} databases in {:.1}s",
             fid.len(),
@@ -980,7 +1009,11 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
             let strings =
                 ghidra_rs::strings::Model::parse(&model).map_err(|e| format!("{}: {e}", model_path.display()))?;
             // the purges of auto-analysis: of the run without seeds, where seeds were given
-            let callee_purges = plain.as_ref().map_or_else(|| an.callee_purges.clone(), |p| p.callee_purges.clone());
+            let mut callee_purges =
+                plain.as_ref().map_or_else(|| an.callee_purges.clone(), |p| p.callee_purges.clone());
+            // a function with a signature of the PDB has its purge
+            let debug = img.pdb.iter().flat_map(|p| &p.functions);
+            callee_purges.extend(debug.filter_map(|(a, f)| Some((*a, f.purge?))));
             let mut w = create(&p)?;
             // ELF: the function names of the archive Java's Apply Data Archives analyzer applies
             // (DataTypeArchiveUtility.getArchiveList: `generic_clib_64`), from the Ghidra tree
@@ -1029,7 +1062,7 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
                 cspec: &cspec,
                 strings: Some(&strings),
                 dwarf: &dwarf,
-                dwarf_types: &dwarf_types,
+                dwarf_types: img.pdb.as_ref().map_or(&dwarf_types, |p| &p.types),
                 archive: archive.as_ref().map(|a| &a.0),
                 eh_sites: eh_sites.as_ref().ok().map(|v| &v[..]),
                 dwarf_pre: &dwarf_pre,

@@ -4,8 +4,11 @@
 //!
 //! A PDB is not trusted: each read is checked against the bytes there are, nothing is allocated by a
 //! size of the file alone, and a record that is damaged or not known is an error or a count.
+pub mod applied;
 pub mod dump;
+mod layout;
 pub mod msf;
+pub mod program;
 pub mod symbols;
 pub mod types;
 

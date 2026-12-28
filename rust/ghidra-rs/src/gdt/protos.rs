@@ -111,6 +111,10 @@ const FASTCALL_INPUT: [Entry; 3] = [
     STACK,
 ];
 
+/// `this`, ahead of a hidden return pointer (`thisbeforeretpointer`)
+const THISCALL_INPUT: [Entry; 2] =
+    [Entry { class: Class::General, minsize: 1, size: 4, alignment: 0, storage: ecx }, STACK];
+
 fn reg64<const OFFSET: u64>(_: u64, size: i32) -> Storage {
     Storage::Register { offset: OFFSET, size }
 }
@@ -151,14 +155,14 @@ impl Target {
     }
 
     /// A model of the cspec: name, its extrapop (`None`: unknown) and inputs. `default` is the
-    /// cspec's `<default_proto>`, `__stdcall` (`getCallingConvention("default")`); x86win's
-    /// `__thiscall` (ECX, `thisbeforeretpointer`) is not ported.
+    /// cspec's `<default_proto>`, `__stdcall` (`getCallingConvention("default")`).
     fn model(self, name: &str) -> Result<(Option<i32>, &'static [Entry])> {
         const STD: [Entry; 1] = [STACK];
         match (self, name) {
             (Target::Win32, "__stdcall" | "default") => Ok((None, &STD)),
             (Target::Win32, "__cdecl") => Ok((Some(4), &STD)),
             (Target::Win32, "__fastcall") => Ok((None, &FASTCALL_INPUT)),
+            (Target::Win32, "__thiscall") => Ok((None, &THISCALL_INPUT)),
             (Target::Elf64, "__stdcall" | "default") => Ok((Some(8), &SYSV_INPUT)),
             (_, n) => Err(format!("calling convention {n} not ported")),
         }
@@ -218,6 +222,20 @@ fn builtin(class: &str) -> Result<BuiltIn> {
         "DoubleDataType" => b("double", "float", 8, false, ""),
         "SignedByteDataType" => b("sbyte", "int", 1, true, ""),
         "ByteDataType" => b("byte", "uint", 1, true, ""),
+        // those only a PDB brings (`pdb::program`)
+        "BooleanDataType" => b("bool", "bool", 1, true, ""),
+        "SignedCharDataType" => b("schar", "int", 1, true, " char=\"true\""),
+        "WideChar16DataType" => b("wchar16", "int", 2, false, " utf=\"true\""),
+        "WideChar32DataType" => b("wchar32", "int", 4, false, " utf=\"true\""),
+        "Float10DataType" => b("float10", "float", 10, false, ""),
+        "Undefined1DataType" => b("undefined1", "unknown", 1, false, ""),
+        "Undefined2DataType" => b("undefined2", "unknown", 2, false, ""),
+        "Undefined3DataType" => b("undefined3", "unknown", 3, false, ""),
+        "Undefined4DataType" => b("undefined4", "unknown", 4, false, ""),
+        "Undefined5DataType" => b("undefined5", "unknown", 5, false, ""),
+        "Undefined6DataType" => b("undefined6", "unknown", 6, false, ""),
+        "Undefined7DataType" => b("undefined7", "unknown", 7, false, ""),
+        "Undefined8DataType" => b("undefined8", "unknown", 8, false, ""),
         c => Err(format!("built-in data type {c} not ported")),
     }
 }
@@ -255,6 +273,8 @@ struct Exporter<'a> {
     queue: BTreeMap<i64, i64>,
     resolving: bool,
     next_symbol: u64,
+    /// the functions are in memory, not external
+    in_memory: bool,
     target: Target,
 }
 
@@ -280,6 +300,7 @@ impl<'a> Exporter<'a> {
             queue: BTreeMap::new(),
             resolving: false,
             next_symbol: 2,
+            in_memory: target == Target::Elf64,
             target,
         })
     }
@@ -840,13 +861,20 @@ impl<'a> Exporter<'a> {
         }
         let mut status = vec![0; inputs.len()];
         let mut slots: Vec<Slot> = Vec::new();
+        // the automatic `this` of a `__thiscall` function of a PDB
+        let this = convention == "__thiscall" && args.first().is_some_and(|a| a.0.as_deref() == Some("this"));
+        if this {
+            let (_, t) = args.remove(0);
+            let s = self.assign_address(t, inputs, &mut status)?.flatten();
+            slots.push(("this".into(), t, s, ID_BASE));
+        }
         if let Some(r) = hidden {
             let s = self.assign_address(Ty::PtrTo(r), inputs, &mut status)?.flatten();
             slots.push(("__return_storage_ptr__".into(), Ty::PtrTo(r), s, ID_BASE));
         }
         let mut failed = false;
         for (n, t) in &args {
-            let ordinal = slots.len() - usize::from(hidden.is_some());
+            let ordinal = slots.len() - usize::from(hidden.is_some()) - usize::from(this);
             let s = if failed {
                 None
             } else {
@@ -909,7 +937,7 @@ impl<'a> Exporter<'a> {
                 }
                 // an x86-64 program's parameter is name-locked whatever its name: Java's facts have
                 // `param_1` of `isspace` so (the rule in Java was not traced)
-                let namelock = self.target == Target::Elf64 || !is_default_param_name(n);
+                let namelock = self.in_memory || !is_default_param_name(n);
                 write!(o, " name=\"{}\" typelock=\"{typelock}\" namelock=\"{namelock}\"", esc(n))
                     .map_err(|e| e.to_string())?;
                 // HighSymbol.isIsolated: a type-locked symbol is not merged
@@ -917,7 +945,7 @@ impl<'a> Exporter<'a> {
                     o.push_str(" merge=\"false\"");
                 }
                 if id >> 56 == ID_BASE >> 56 {
-                    o.push_str(" hiddenretparm=\"true\"");
+                    o.push_str(if this && n == "this" { " thisptr=\"true\"" } else { " hiddenretparm=\"true\"" });
                 }
                 write!(o, " cat=\"0\" index=\"{index:#x}\">").map_err(|e| e.to_string())?;
                 let sz = self.length(*t)?;
@@ -929,7 +957,7 @@ impl<'a> Exporter<'a> {
                 addr_xml(&mut o, s, logical);
                 // a register parameter of a function in memory holds from the address before
                 // its entry, `@PC@` (the x86 export's functions are external: no range)
-                if self.target == Target::Elf64 && matches!(s, Storage::Register { .. }) {
+                if self.in_memory && matches!(s, Storage::Register { .. }) {
                     o.push_str("<rangelist><range space=\"ram\" first=\"@PC@\" last=\"@PC@\"/></rangelist></mapsym>");
                 } else {
                     o.push_str("<rangelist/></mapsym>");
@@ -1159,5 +1187,64 @@ fn close(o: &mut String, start: usize) {
         o.push_str("/>");
     } else {
         o.push_str("</type>");
+    }
+}
+
+/// `DataType.getDisplayName` of a built-in class.
+pub fn display_name(class: &str) -> Option<&'static str> {
+    builtin(class).ok().map(|b| b.name)
+}
+
+/// The data types and the functions of a PDB (`pdb::program`), written as the facts have them for a
+/// x86:LE:32:default:windows program with the functions in memory.
+pub struct Program<'a>(Exporter<'a>);
+
+impl<'a> Program<'a> {
+    pub fn new(ar: &'a Archive) -> Result<Program<'a>> {
+        let mut ex = Exporter::new(ar, Target::Win32)?;
+        ex.in_memory = true;
+        // ids apart from those of the types of a `--protos` or `--gdt` archive
+        ex.next_key = [super::COMPOSITE, super::TYPEDEF, super::FUNCTION_DEF, super::ENUM].map(|k| (k, 1 << 40)).into();
+        // `wchar16` as Java has it; the id of `schar` is not Java's, which was not seen
+        ex.core.entry("wchar16".into()).or_insert(0xc000_0000_0000_00d5);
+        ex.core.entry("schar".into()).or_insert(0xdf00_0000_0000_0001);
+        Ok(Program(ex))
+    }
+
+    /// The `func` record's text of a definition, for `factsout` to put its place and name in.
+    pub fn function(&mut self, def: i64) -> Result<String> {
+        self.0.function(def)
+    }
+
+    /// The reference to a data type and its size.
+    pub fn data(&mut self, ty: i64) -> Result<(String, u64)> {
+        self.0.resolve(Ty::Arch(ty))?;
+        let n = self.0.length(Ty::Arch(ty))?;
+        let size = u64::try_from(n).ok().filter(|n| *n > 0).ok_or(format!("data of {n} bytes"))?;
+        let mut o = String::new();
+        self.0.type_ref(&mut o, Ty::Arch(ty), n)?;
+        Ok((o, size))
+    }
+
+    /// The records of the types these texts name, and of the types those name, by id.
+    pub fn records<'t>(&self, texts: impl Iterator<Item = &'t str>) -> HashMap<String, Result<String>> {
+        let ids = |x: &str, todo: &mut Vec<String>| {
+            for t in x.split("<typeref ").skip(1) {
+                todo.extend(t.split(" id=\"0x").nth(1).and_then(|r| r.split('"').next()).map(String::from));
+            }
+        };
+        let (mut out, mut todo) = (HashMap::new(), Vec::new());
+        texts.for_each(|t| ids(t, &mut todo));
+        while let Some(id) = todo.pop() {
+            // a core type of the decompiler needs no record of the PDB's
+            let known = u64::from_str_radix(&id, 16).ok().filter(|v| self.0.by_prog.contains_key(&(*v as i64)));
+            let (Some(v), false) = (known, out.contains_key(&id)) else { continue };
+            let xml = self.0.data_type(v).map(|x| line(&x));
+            if let Ok(x) = &xml {
+                ids(x, &mut todo);
+            }
+            out.insert(id, xml);
+        }
+        out
     }
 }

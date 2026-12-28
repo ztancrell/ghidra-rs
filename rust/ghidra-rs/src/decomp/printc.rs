@@ -1828,6 +1828,9 @@ impl PrintC<'_> {
                     None if i64::from(self.fd.types.size(ct)) <= suboff || suboff < 0 => {
                         return err("PTRSUB out of bounds into struct");
                     }
+                    None if self.fd.types.has_bitfields(ct) => {
+                        return err("print C: an access of a bitfield is not ported");
+                    }
                     None => (format!("field_0x{suboff:x}"), None),
                 };
                 let mut arrayvalue = false;

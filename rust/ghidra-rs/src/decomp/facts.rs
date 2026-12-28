@@ -179,10 +179,11 @@ impl TypeDecoder<'_> {
                 return t.clone();
             }
             let t = if el.name == "typeref" {
-                if el.attr("size").is_some() {
+                let rec = self.records.get(&id).copied().ok_or_else(|| format!("no data-type with id {id:#x}"))?;
+                // `size`: of a function definition, which has none of its own
+                if el.attr("size").is_some() && !rec.contains(" metatype=\"code\"") {
                     return Err("a variable-length data-type is not ported".into());
                 }
-                let rec = self.records.get(&id).copied().ok_or_else(|| format!("no data-type with id {id:#x}"))?;
                 xml::parse(rec).and_then(|r| self.decode_new(types, &r, Some(id)))
             } else {
                 self.decode_new(types, el, Some(id))
@@ -240,6 +241,13 @@ impl TypeDecoder<'_> {
                 }
                 let mut fields = Vec::new();
                 for f in &el.kids {
+                    // lean: bitfields are left out, and an access that prints as an unnamed field of
+                    // such a structure fails (`PrintC::op_ptrsub`). Upgrade: TypeStruct's bitfields and
+                    // the rules that make INSERT and ZPULL of them (docs/ports/pdb.md)
+                    if f.name == "bitfield" {
+                        types.mark_bitfields(t);
+                        continue;
+                    }
                     if f.name != "field" || f.attr_names().any(|a| !matches!(a, "name" | "offset" | "id")) {
                         return Err(format!("{m} {name}: a <{}> of this form is not ported", f.name));
                     }
@@ -249,10 +257,10 @@ impl TypeDecoder<'_> {
                 types.set_fields(t, fields);
                 Ok(t)
             }
-            ("type", Some("enum_uint")) => {
+            ("type", Some(m @ ("enum_uint" | "enum_int"))) => {
                 let vals = el.kids.iter().map(|v| Ok((v.req("name")?.to_string(), v.int("value")? as u64)));
                 let vals = vals.collect::<std::result::Result<Vec<_>, String>>()?;
-                Ok(types.enumeration_sized(name, size()?, vals))
+                Ok(types.enumeration_sized(name, size()?, m == "enum_int", vals))
             }
             ("type", Some("code")) => {
                 let t = types.named_base(name, 1, Meta::Code);
@@ -263,6 +271,9 @@ impl TypeDecoder<'_> {
             }
             ("type", Some(m)) => {
                 let meta = meta_of(m).ok_or_else(|| format!("a data-type of metatype {m} is not ported"))?;
+                if el.flag("char") && meta == Meta::Uint && size()? == 1 {
+                    return Ok(types.unsigned_char(name));
+                }
                 if el.flag("char") || el.flag("utf") {
                     return Err(format!("the character data-type {name} outside the core types is not ported"));
                 }

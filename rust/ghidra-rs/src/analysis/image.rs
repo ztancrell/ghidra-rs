@@ -128,6 +128,8 @@ pub struct Image {
     pub macho_rebase: u64,
     /// Mach-O: what the loader logs, as Java's does, and what it leaves out on this file
     pub macho_notes: Vec<String>,
+    /// what the PDB of the program says of it (`pdb::applied`)
+    pub pdb: Option<Box<crate::pdb::applied::Applied>>,
 }
 
 /// An entry of Java's EXTERNAL block (ElfProgramBuilder.allocateExternalSymbol).

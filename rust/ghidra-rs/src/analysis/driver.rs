@@ -178,6 +178,10 @@ impl Analysis {
                 frames.stopped.as_ref().map(|e| format!("; the reading stopped: {e}")).unwrap_or_default()
             ));
         }
+        // the functions of the PDB, and the ones it says do not return (PdbUniversalAnalyzer at
+        // FORMAT_ANALYSIS.after(); here they come in with the entry points)
+        let debug = img.pdb.iter().flat_map(|p| &p.functions);
+        an.noreturn.extend(debug.clone().filter(|f| f.1.noreturn).map(|f| *f.0));
         let mut seeds: Vec<u64> = img
             .elf_funcs
             .iter()
@@ -185,6 +189,7 @@ impl Analysis {
             .map(|e| e.0)
             .chain(img.entry)
             .chain(extra.iter().copied())
+            .chain(debug.map(|f| *f.0))
             .collect();
         seeds.retain(|&a| an.is_code(img, a));
         // RTTI vftable slots: the RTTI analyzer (599) makes a function of each

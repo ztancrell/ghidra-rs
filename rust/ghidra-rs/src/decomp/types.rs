@@ -42,6 +42,7 @@ mod sub {
     pub(super) const UNKNOWN: u8 = 21;
     pub(super) const PARTIALSTRUCT: u8 = 20;
     pub(super) const INT_CHAR: u8 = 19;
+    pub(super) const UINT_CHAR: u8 = 18;
     pub(super) const INT_PLAIN: u8 = 17;
     pub(super) const UINT_PLAIN: u8 = 16;
     pub(super) const INT_UNICODE: u8 = 12;
@@ -50,6 +51,7 @@ mod sub {
     pub(super) const FLOAT: u8 = 8;
     pub(super) const PTR: u8 = 6;
     pub(super) const PTR_STRUCT: u8 = 4;
+    pub(super) const INT_ENUM: u8 = 15;
     pub(super) const UINT_ENUM: u8 = 13;
     pub(super) const ARRAY: u8 = 3;
     pub(super) const STRUCT: u8 = 2;
@@ -126,6 +128,8 @@ pub(crate) struct TypeFactory {
     pub(crate) align_map: Vec<u32>,
     /// `Datatype::typedefImm`: the type each typedef names
     typedefs: HashMap<TypeId, TypeId>,
+    /// the structures with bitfields, which are not kept as fields
+    bitfields: std::collections::HashSet<TypeId>,
 }
 
 impl Default for TypeFactory {
@@ -145,6 +149,7 @@ impl TypeFactory {
             nochar: None,
             align_map: vec![1, 1, 2, 2, 4, 4, 4, 4, 8],
             typedefs: HashMap::new(),
+            bitfields: Default::default(),
         };
         let core: &[(&'static str, u32, Meta, u8)] = &[
             ("void", 0, Meta::Void, sub::VOID),
@@ -310,7 +315,7 @@ impl TypeFactory {
 
     /// `Datatype::isCharPrint`: a `char` or a wide character type.
     pub(crate) fn is_char_print(&self, id: TypeId) -> bool {
-        matches!(self.get(id).submeta, sub::INT_CHAR | sub::INT_UNICODE)
+        matches!(self.get(id).submeta, sub::INT_CHAR | sub::UINT_CHAR | sub::INT_UNICODE)
     }
 
     /// Port of `TypeFactory::getBase(int4,type_metatype)`.
@@ -706,6 +711,7 @@ impl TypeFactory {
             nochar: None,
             align_map,
             typedefs: HashMap::new(),
+            bitfields: Default::default(),
         };
         core.sort_by_key(|c| c.id);
         let mut ids = HashMap::new();
@@ -764,10 +770,35 @@ impl TypeFactory {
         self.dedup.insert(t.clone(), id);
     }
 
-    /// `TypeFactory::decodeEnum` for an unsigned enumeration of `size` bytes.
-    pub(crate) fn enumeration_sized(&mut self, name: &str, size: u32, values: Vec<(String, u64)>) -> TypeId {
+    /// `TypeChar` of an unsigned type outside the core types (Java's `uchar`).
+    pub(crate) fn unsigned_char(&mut self, name: &str) -> TypeId {
+        let kind = Kind::Base;
+        self.intern(Datatype { meta: Meta::Uint, submeta: sub::UINT_CHAR, size: 1, name: Some(name.to_string()), kind })
+    }
+
+    /// Notes that a structure has bitfields.
+    pub(crate) fn mark_bitfields(&mut self, id: TypeId) {
+        self.bitfields.insert(id);
+    }
+
+    /// Whether a structure has bitfields.
+    pub(crate) fn has_bitfields(&self, id: TypeId) -> bool {
+        self.bitfields.contains(&id)
+    }
+
+    /// `TypeFactory::decodeEnum` for an enumeration of `size` bytes: each value in its bytes.
+    pub(crate) fn enumeration_sized(
+        &mut self,
+        name: &str,
+        size: u32,
+        signed: bool,
+        mut values: Vec<(String, u64)>,
+    ) -> TypeId {
+        let mask = u64::MAX >> (64 - 8 * size.clamp(1, 8));
+        values.iter_mut().for_each(|v| v.1 &= mask);
+        let (meta, submeta) = if signed { (Meta::Int, sub::INT_ENUM) } else { (Meta::Uint, sub::UINT_ENUM) };
         let kind = Kind::Enum(values);
-        self.intern(Datatype { meta: Meta::Uint, submeta: sub::UINT_ENUM, size, name: Some(name.to_string()), kind })
+        self.intern(Datatype { meta, submeta, size, name: Some(name.to_string()), kind })
     }
 }
 
