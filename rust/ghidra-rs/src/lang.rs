@@ -19,7 +19,8 @@ pub mod ppc;
 pub mod riscv;
 pub mod x86;
 
-/// Every language ghidra-rs takes, one line each, by the alphabet. The order decides nothing;
+/// Every language ghidra-rs takes, one line each, by the alphabet. The order decides nothing but
+/// which entry `by_id` finds for x86:LE:32:default (the first: the PE's);
 /// it keeps two branches that each add a language off the same line.
 #[rustfmt::skip]
 pub static LANGUAGES: &[&Language] = &[
@@ -37,6 +38,7 @@ pub static LANGUAGES: &[&Language] = &[
     &riscv::RV64,
     &x86::X86,
     &x86::X86_64,
+    &x86::X86_ELF,
 ];
 
 /// The processor spec of a language, a file next to its `.sla`.
@@ -408,7 +410,8 @@ mod tests {
         for (i, l) in LANGUAGES.iter().enumerate() {
             assert!(!l.id.is_empty() && l.sla.ends_with(".sla") && !l.cspec.is_empty() && !l.sp.is_empty(), "{}", l.id);
             for m in &LANGUAGES[i + 1..] {
-                assert_ne!(l.id, m.id);
+                // one id with two compiler specs: x86:LE:32:default of a PE (windows) and of an ELF (gcc)
+                assert_ne!((l.id, l.compiler), (m.id, m.compiler));
                 assert!(l.elf.is_none() || (l.elf, l.big_endian) != (m.elf, m.big_endian), "{} {}", l.id, m.id);
                 assert!(l.arch.is_none() || (l.arch, l.big_endian, l.prx) != (m.arch, m.big_endian, m.prx), "{}", l.id);
                 assert!(l.pe_machine.is_none() || l.pe_machine != m.pe_machine, "{} {}", l.id, m.id);
@@ -426,6 +429,10 @@ mod tests {
         assert_eq!(for_elf(&h).map(|l| l.id), Ok("AARCH64:LE:64:v8A"));
         h[5] = 2;
         assert!(for_elf(&h).is_err());
+        // ELFCLASS32, little endian, EM_386: gcc's compiler spec; the id alone names the PE's entry
+        (h[4], h[5], h[18]) = (1, 1, 3);
+        assert_eq!(for_elf(&h).map(|l| (l.id, l.compiler)), Ok(("x86:LE:32:default", "gcc")));
+        assert_eq!(by_id("x86:LE:32:default").map(|l| l.compiler), Some("windows"));
         // `GHIDRA_RS_SLA` names x86's .sla: x86-64's is next to it, AArch64's is not
         let given = Path::new("/a/custom.sla");
         assert_eq!(x86::X86.sla_beside_x86(given), Some(given.to_path_buf()));
