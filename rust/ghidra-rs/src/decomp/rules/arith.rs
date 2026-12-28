@@ -304,6 +304,9 @@ pub(super) fn add_mult_collapse(fd: &mut Funcdata, op: OpId, _: &Arch) -> Result
 
 /// Port of `RuleCollapseConstants` (`PcodeOp::isCollapsible`, `PcodeOp::collapse`).
 pub(super) fn collapse_constants(fd: &mut Funcdata, op: OpId, _: &Arch) -> Result<i32> {
+    if fd.op(op).flags.has(OpFlags::NO_COLLAPSE) {
+        return Ok(0);
+    }
     let o = fd.op(op);
     let Some(outvn) = o.out else { return Ok(0) };
     if o.ins.is_empty() || o.ins.iter().any(|&v| !is_const(fd, v)) || fd.vn(outvn).size > 8 {

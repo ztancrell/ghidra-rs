@@ -16,6 +16,7 @@ use super::block::BlockId;
 use super::fspec::{Containment, EffectKind};
 use super::op::{OpFlags, OpId};
 use super::opcode::Opcode;
+use super::types::Meta;
 use super::varnode::{overlap, Space, VarnodeId, VnFlags};
 use super::{err, Arch, Funcdata, Result};
 use std::collections::BTreeMap;
@@ -357,11 +358,11 @@ pub(crate) fn heritage(fd: &mut Funcdata, arch: &Arch) -> Result<()> {
     Ok(())
 }
 
-/// Port of `Heritage::processJoins` (heritage.cc:2272-2305) for float extensions
+/// Port of `Heritage::processJoins` (heritage.cc:2272-2305): a varnode of a join of two pieces is
+/// put together by a PIECE and written by SUBPIECEs; for float extensions
 /// (`JoinRecord::isFloatExtension`): a varnode of the join space is tied to its piece by
 /// FLOAT2FLOAT ops. A free one with a reader gets its value from the piece at once; each is
-/// written to the piece at the pass that heritages the piece's space. `splitJoinRead` and
-/// `splitJoinWrite` are not ported: a varnode of a join of several pieces is left as it is.
+/// written to the pieces at the pass that heritages their space. A join of more pieces fails.
 fn process_joins(fd: &mut Funcdata, arch: &Arch) -> Result<()> {
     let pass = fd.heritage.pass;
     // the ops made here have no varnode in the join space, so the list read once is the whole
@@ -369,25 +370,100 @@ fn process_joins(fd: &mut Funcdata, arch: &Arch) -> Result<()> {
         let (offset, size) = (fd.vn(vn).offset, fd.vn(vn).size);
         let rec = usize::try_from(offset).ok().and_then(|i| fd.joins.get(i));
         let rec = rec.ok_or_else(|| super::LowlevelError("Join address not covered by a JoinRecord".into()))?;
-        if !rec.is_float_extension() {
-            continue;
-        }
-        let piece = rec.pieces[0];
         if rec.unified != size {
             return err("Joined varnode does not match size of record");
         }
+        let halves = match rec.pieces[..] {
+            _ if rec.is_float_extension() => None,
+            [hi, lo] => Some([hi, lo]),
+            _ => return err("a join of more than two pieces (splitJoinLevel): not implemented in ghidra-rs yet"),
+        };
+        let piece = rec.pieces[0];
         if fd.vn(vn).is_free() {
             if fd.vn(vn).descend.is_empty() {
                 continue; // it is possible the varnode is dead
             }
-            float_extension_read(fd, vn, piece)?;
+            match halves {
+                Some(halves) => split_join_read(fd, vn, halves)?,
+                None => float_extension_read(fd, vn, piece)?,
+            }
         }
         if space_delay(arch, Space::Sleigh(piece.0)) != Some(pass) {
             continue; // too soon, or done already, for the piece's space
         }
-        float_extension_write(fd, vn, piece)?;
+        match halves {
+            Some(halves) => split_join_write(fd, vn, halves)?,
+            None => float_extension_write(fd, vn, piece)?,
+        }
     }
     Ok(())
+}
+
+/// Port of `Heritage::splitJoinRead` for a join of two pieces: the free `vn` becomes a PIECE of
+/// them, placed before the op reading it.
+fn split_join_read(fd: &mut Funcdata, vn: VarnodeId, [hi, lo]: [(u32, u64, u32); 2]) -> Result<()> {
+    let op = super::condconst::lone_descend(fd, vn)
+        .ok_or_else(|| super::LowlevelError("splitJoinRead: a free varnode without a lone reader".into()))?;
+    let concat = fd.new_op(Opcode::Piece, fd.op(op).seq.addr);
+    let hi = fd.new_varnode(hi.2, Space::Sleigh(hi.0), hi.1);
+    let lo = fd.new_varnode(lo.2, Space::Sleigh(lo.0), lo.1);
+    fd.op_set_output(concat, vn)?;
+    fd.op_set_input(concat, hi, 0)?;
+    fd.op_set_input(concat, lo, 1)?;
+    fd.op_insert_before(concat, op)?;
+    if primitive_whole(fd, vn) {
+        fd.vn_set(hi, VnFlags::PRECIS_HI);
+        fd.vn_set(lo, VnFlags::PRECIS_LO);
+    } else {
+        fd.op_mut(concat).flags.set(OpFlags::NO_COLLAPSE);
+    }
+    Ok(())
+}
+
+/// Port of `Heritage::splitJoinWrite` for a join of two pieces: SUBPIECEs of the written (or
+/// input) `vn`, placed after the op writing it or at the start of the function, write them.
+fn split_join_write(fd: &mut Funcdata, vn: VarnodeId, [hi, lo]: [(u32, u64, u32); 2]) -> Result<()> {
+    let bb = *fd.blocks.list.first().ok_or_else(|| super::LowlevelError("no blocks".into()))?;
+    let primitive = primitive_whole(fd, vn);
+    let mut last = fd.vn(vn).def;
+    let addr = match last {
+        Some(op) if !fd.vn(vn).is_input() => fd.op(op).seq.addr,
+        _ => fd.blocks.block(bb).get_start(),
+    };
+    for (piece, skip, flag) in [(hi, lo.2, VnFlags::PRECIS_HI), (lo, 0, VnFlags::PRECIS_LO)] {
+        let split = fd.new_op(Opcode::Subpiece, addr);
+        let out = fd.new_varnode_out(piece.2, Space::Sleigh(piece.0), piece.1, split);
+        let skip = fd.new_constant(4, u64::from(skip));
+        fd.op_set_input(split, vn, 0)?;
+        fd.op_set_input(split, skip, 1)?;
+        match last {
+            Some(op) => fd.op_insert_after(split, op)?,
+            None => fd.op_insert_begin(split, bb),
+        }
+        if primitive {
+            fd.vn_set(out, flag);
+        }
+        last = Some(split);
+    }
+    Ok(())
+}
+
+/// `Datatype::isPrimitiveWhole` of the locked data-type of `vn`, true for one that is not locked.
+fn primitive_whole(fd: &mut Funcdata, vn: VarnodeId) -> bool {
+    if !fd.vn(vn).has(VnFlags::TYPELOCK) {
+        return true;
+    }
+    let mut ty = super::infertypes::vn_type(fd, vn);
+    while fd.types.is_piece_structured(ty) {
+        // an array or a structure as large as its first component is that component
+        match fd.types.first_field(ty) {
+            Some((_, first)) if fd.types.meta(ty) != Meta::Union && fd.types.size(first) == fd.types.size(ty) => {
+                ty = first
+            }
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// Port of `Heritage::floatExtensionRead`: the free `vn`, smaller than its `piece`, becomes

@@ -75,7 +75,7 @@ fn split(name: &str) -> Path {
         while i < b.len() {
             match b[i] {
                 // the operators with angles in their names
-                _ if templates && depth == 0 && name[from..i] == *"operator" && matches!(b[i], b'<' | b'>' | b'-') => {
+                _ if templates && depth == 0 && b[from..i] == *b"operator" && matches!(b[i], b'<' | b'>' | b'-') => {
                     while i < b.len() && matches!(b[i], b'<' | b'>' | b'-' | b'=') {
                         i += 1;
                     }
@@ -246,7 +246,7 @@ impl Types<'_> {
                 | "UnsignedLongDataType"
                 | "FloatDataType"
                 | "WideChar32DataType" => 4,
-                c => c.strip_prefix("Undefined").and_then(|c| c[..1].parse().ok()).unwrap_or(1),
+                c => c.strip_prefix("Undefined").and_then(|c| c.get(..1)?.parse().ok()).unwrap_or(1),
             },
             Some(Kind::Pointer { length, .. }) => match u64::try_from(*length) {
                 Ok(n) => n,
