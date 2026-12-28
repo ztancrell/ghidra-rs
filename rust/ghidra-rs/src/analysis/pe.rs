@@ -187,19 +187,35 @@ fn load<Pe: ImageNtHeaders>(file: &PeFile<Pe>, bytes: &[u8], lang: &'static Lang
     let va = move |rva: u32| add(base, rva.into());
     let hdr = opt.size_of_headers() as usize;
     let mut img = Image { lang, ..Image::default() };
-    // A block of a PE32+ ends below the last 0x1000 bytes of the address space, as an ELF's does
-    // (`place`, analysis/elf.rs): the analyzers add a length to an address of a block unchecked.
-    // A PE32's addresses are 32 bits
-    let placed = |name: &str, addr: u64, len: usize| -> Result<(), String> {
-        let fits = !wide || addr.checked_add(len as u64).is_some_and(|end| end <= u64::MAX - 0x1000);
-        fits.then_some(()).ok_or(format!("{name}: {len:#x} bytes at {addr:#x} leave the address space"))
+    // A block lies inside the address space, in both classes: an address of the image that wraps
+    // past the top is refused. Java's import fails there too (PeLoader.processMemoryBlocks:
+    // `imageBase.add` and the end of the block throw past the last address). A block of a PE32+
+    // also ends below the last 0x1000 bytes, as an ELF's does (`place`, analysis/elf.rs): the
+    // analyzers add a length to an address of a block unchecked
+    let top = if wide { u64::MAX - 0x1000 } else { 1 << 32 };
+    let placed = |name: &str, rva: u32, len: usize| -> Result<u64, String> {
+        let addr = base.checked_add(rva.into());
+        let fits = addr.and_then(|a| a.checked_add(len as u64)).is_some_and(|end| end <= top);
+        addr.filter(|_| fits).ok_or(format!("{name}: {len:#x} bytes at {base:#x} + {rva:#x} leave the address space"))
     };
-    placed("the headers", base, hdr.min(bytes.len()))?;
-    // lean: the sections of a file have less than 4 GiB together, and none is larger than both
-    // its bytes in the file and the image (SizeOfImage), so that a size in a damaged file
-    // allocates no more; Java makes the part without bytes an uninitialized block
-    // (PeLoader.processMemoryBlocks). Upgrade: a block without bytes
-    let mut room = u64::from(u32::MAX);
+    placed("the headers", 0, hdr.min(bytes.len()))?;
+    // PeLoader.processMemoryBlocks, the block of a section: the bytes of the file where the
+    // section has a raw pointer and a raw size, then zeros up to the virtual size. The raw size
+    // ends at the virtual size and at the end of the file; a virtual size of 0 stands for the raw
+    // size (SectionHeader.getAlignedVirtualSize, getAlignedSizeOfRawData). Java takes the sizes
+    // as signed: a virtual size of 2 GiB or more is negative, the import fails where the section
+    // has bytes in the file ("Failed to create memory block"), and it makes no block where it
+    // has none. SizeOfImage has no part.
+    // lean: Java rounds the virtual size up to the section alignment and the raw size up to the
+    // file alignment, and reads from the start of the file for a raw pointer past its end; here
+    // the sizes are the header's, as they were, and such a pointer gives no bytes.
+    // Upgrade: Java's sizes
+    // lean: the zeros are allocated, so a file may have MAX_PADDING of them in all, and its
+    // sections less than 4 GiB together: a few bytes of a damaged header ask for no more. Java
+    // makes a section without bytes an uninitialized block, which costs nothing.
+    // Upgrade: a block without bytes
+    const MAX_PADDING: u64 = 1 << 30;
+    let (mut room, mut padding) = (u64::from(u32::MAX), 0u64);
     img.sections.push(Section {
         name: "Headers".into(),
         exec: false,
@@ -212,24 +228,35 @@ fn load<Pe: ImageNtHeaders>(file: &PeFile<Pe>, bytes: &[u8], lang: &'static Lang
         // lean: the long names of a PE32+ only; a PE32 keeps `/4`, as before. Upgrade: both, with
         // the facts of a 32-bit MinGW file measured
         let name = if wide { long_section_name(file, bytes, section_name(s)) } else { section_name(s) };
-        let (size, image) = (s.virtual_size.get(LE), opt.size_of_image());
-        if size > s.size_of_raw_data.get(LE).max(image) {
-            return Err(format!("section {name}: its size {size:#x} is past the size of the image {image:#x}"));
+        let (raw, virt) = (s.size_of_raw_data.get(LE), s.virtual_size.get(LE));
+        let pointer = s.pointer_to_raw_data.get(LE) as usize;
+        let in_file = pointer != 0 && raw != 0;
+        if in_file && (virt as i32) < 0 {
+            return Err(format!("section {name}: a virtual size of 2 GiB or more ({virt:#x})"));
+        }
+        // the raw bytes the file has (a raw pointer past its end: none)
+        let avail = if in_file { bytes.len().saturating_sub(pointer).min(raw as usize) } else { 0 };
+        let size = if virt as i32 > 0 { virt } else { avail as u32 };
+        let from_file = avail.min(size as usize);
+        padding += u64::from(size) - from_file as u64;
+        if padding > MAX_PADDING {
+            return Err(format!(
+                "section {name}: the sections have more than {MAX_PADDING:#x} bytes that are not in the file"
+            ));
         }
         room = room.checked_sub(size.into()).ok_or(format!("section {name}: the sections have more than 4 GiB"))?;
-        placed(&format!("section {name}"), va(s.virtual_address.get(LE)), size as usize)?;
-        let mut data = s.pe_data(bytes).map_err(|e| e.to_string())?.to_vec();
+        let addr = placed(&format!("section {name}"), s.virtual_address.get(LE), size as usize)?;
+        let mut data = bytes[pointer.min(bytes.len())..][..from_file].to_vec();
         data.resize(size as usize, 0);
         let exec = s.characteristics.get(LE) & (pe::IMAGE_SCN_CNT_CODE | pe::IMAGE_SCN_MEM_EXECUTE) != 0;
         let flags = s.characteristics.get(LE);
         let readonly = flags & pe::IMAGE_SCN_MEM_WRITE == 0;
         // bfd (_bfd_XXi_swap_scnhdr_in) takes the virtual size when the raw size is larger, or
         // for uninitialized data without raw bytes; else the raw size
-        let (raw, virt) = (s.size_of_raw_data.get(LE), s.virtual_size.get(LE));
         let uninit = flags & pe::IMAGE_SCN_CNT_UNINITIALIZED_DATA != 0;
-        let bfd_size = if raw > virt || uninit && raw == 0 { virt } else { raw };
-        let zero_tail = virt.saturating_sub(bfd_size);
-        img.sections.push(Section { name, exec, readonly, zero_tail, addr: va(s.virtual_address.get(LE)), data });
+        let bfd_size = if raw > size || uninit && raw == 0 { size } else { raw };
+        let zero_tail = size.saturating_sub(bfd_size);
+        img.sections.push(Section { name, exec, readonly, zero_tail, addr, data });
     }
     let entry = opt.address_of_entry_point();
     img.entry = (entry != 0).then_some(va(entry));
@@ -285,15 +312,21 @@ fn load<Pe: ImageNtHeaders>(file: &PeFile<Pe>, bytes: &[u8], lang: &'static Lang
     // ImportDataDirectory.parse stops at more than NTHeader.MAX_SANE_COUNT (0x10000,
     // NTHeader.java:42) imports with "Too many imports", and the program has no import then
     const MAX_SANE_COUNT: usize = 0x10000;
-    let mut total = 0;
+    let (mut total, mut descriptors) = (0, 0);
     let mut d = va(dir);
-    let end = add(d, 20 * 0x10000);
-    'descriptors: while dir != 0 && d < end {
+    // (the count ends the loop in its body, at the descriptor after the last one Java takes)
+    'descriptors: while dir != 0 && descriptors <= MAX_SANE_COUNT + 1 {
         let f = |i: u64| img.read_u32(add(d, 4 * i)).unwrap_or(0);
         let (orig, name, first) = (f(0), f(3), f(4));
         if name == 0 || first == 0 {
             break;
         }
+        // and at more than MAX_SANE_COUNT descriptors, with "Too many import descriptors"
+        if descriptors > MAX_SANE_COUNT {
+            img.imports.clear();
+            break;
+        }
+        descriptors += 1;
         let lib = img.c_string(va(name)).to_uppercase();
         let names = if orig != 0 { orig } else { first };
         let mut i = 0u64;
@@ -672,16 +705,91 @@ mod tests {
         assert_eq!(with(0x10002), 0);
     }
 
-    /// A section larger than both its bytes in the file and the image is refused before it is
-    /// allocated, in a PE32 and in a PE32+.
+    /// ImportDataDirectory.parse: more than NTHeader.MAX_SANE_COUNT + 1 import descriptors, and
+    /// the program has no import.
     #[test]
-    fn a_section_past_the_size_of_the_image() {
+    fn too_many_import_descriptors_are_no_imports() {
+        // the directory moves to RVA 0x3000, in a `.rdata` that grows to hold `n` descriptors of
+        // k.dll: the first has the IAT of `pe64`, with one name, the others an empty one
+        let with = |n: usize| {
+            let mut b = pe64(0x80);
+            b.resize(0x800 + 0x15_0000, 0);
+            let mut put = |at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            put(0x98 + 56, 0x20_0000); // size of image
+            put(0x98 + 112 + 8, 0x3000); // the import directory
+            put(0x1b0 + 8, 0x15_0200); // `.rdata`: virtual size, raw size
+            put(0x1b0 + 16, 0x15_0200);
+            for i in 0..n {
+                put(0x1600 + 20 * i + 12, 0x2080);
+                put(0x1600 + 20 * i + 16, if i == 0 { 0x2060 } else { 0x2068 });
+            }
+            Image::from_pe(&b).unwrap().imports.len()
+        };
+        assert_eq!(with(0x10001), 1);
+        assert_eq!(with(0x10002), 0);
+    }
+
+    fn put32(b: &mut [u8], at: usize, v: u32) {
+        b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    /// PeLoader.processMemoryBlocks, the bytes of a section: the size of the image has no part;
+    /// a virtual size of 0, or one Java reads as negative, leaves the bytes of the file.
+    #[test]
+    fn the_bytes_of_a_section_are_java_s() {
+        let size = |b: &[u8], name: &str| {
+            let img = Image::from_pe(b).unwrap();
+            let s = img.sections.iter().find(|s| s.name == name).unwrap();
+            (s.data.len(), s.data.first().copied())
+        };
+        // a size of the image of 0, and `.rdata` with more virtual than raw bytes
+        let mut image = pe64(0x80);
+        put32(&mut image, 0x98 + 56, 0);
+        put32(&mut image, 0x1b0 + 8, 0x1000);
+        assert_eq!(size(&image, ".rdata").0, 0x1000);
+        // `.text` with a virtual size of 0: its 0x200 bytes of the file; of 2 GiB: refused
+        let mut b = pe64(0x80);
+        put32(&mut b, 0x188 + 8, 0);
+        assert_eq!(size(&b, ".text"), (0x200, Some(0xc3)));
+        put32(&mut b, 0x188 + 8, 0x8000_0000);
+        assert!(Image::from_pe(&b).is_err_and(|e| e.contains("section .text") && e.contains("2 GiB")));
+        // a file that ends inside `.text`: the bytes it has, then zeros; none of `.rdata`
+        let cut = &pe64(0x80)[..0x500];
+        assert_eq!(size(cut, ".text"), (0x200, Some(0xc3)));
+        assert_eq!(size(cut, ".rdata"), (0x200, Some(0)));
+        // without a raw pointer the bytes are zeros, and none for a virtual size of 0
+        let mut zeros = pe64(0x80);
+        put32(&mut zeros, 0x188 + 20, 0);
+        assert_eq!(size(&zeros, ".text"), (0x200, Some(0)));
+        put32(&mut zeros, 0x188 + 8, 0);
+        assert_eq!(size(&zeros, ".text"), (0, None));
+    }
+
+    /// The zeros of a file have a limit, whatever its size of the image says, in a PE32 and in a
+    /// PE32+: they are refused before they are allocated.
+    #[test]
+    fn the_zeros_of_a_file_have_a_limit() {
         let mut narrow = pe(&[]);
-        narrow[0x138 + 48..0x138 + 52].copy_from_slice(&0x7fff_ffffu32.to_le_bytes()); // `.data`
-        assert!(Image::from_pe(&narrow).is_err_and(|e| e.contains("section .data") && e.contains("size of the image")));
+        put32(&mut narrow, 0x58 + 56, 0xffff_f000); // size of image
+        put32(&mut narrow, 0x138 + 48, 0x7000_0000); // `.data`
+        assert!(Image::from_pe(&narrow).is_err_and(|e| e.contains("section .data") && e.contains("not in the file")));
         let mut wide = pe64(0x80);
-        wide[0x1b0 + 8..0x1b0 + 12].copy_from_slice(&0x7fff_ffffu32.to_le_bytes()); // `.rdata`
-        assert!(Image::from_pe(&wide).is_err_and(|e| e.contains("section .rdata") && e.contains("size of the image")));
+        put32(&mut wide, 0x98 + 56, 0xffff_f000);
+        put32(&mut wide, 0x1b0 + 8, 0x7000_0000); // `.rdata`
+        assert!(Image::from_pe(&wide).is_err_and(|e| e.contains("section .rdata") && e.contains("not in the file")));
+    }
+
+    /// A section whose address wraps past the top of the address space is refused, in a PE32 and
+    /// in a PE32+: it was loaded at the bottom.
+    #[test]
+    fn a_section_that_wraps_past_the_top_is_refused() {
+        let mut narrow = pe(&[]);
+        put32(&mut narrow, 0x58 + 28, 0xffff_e000); // image base: `.data` at 4 GiB
+        assert!(Image::from_pe(&narrow).is_err_and(|e| e.contains("section .data") && e.contains("address space")));
+        let mut wide = pe64(0x80);
+        wide[0x98 + 24..0x98 + 32].copy_from_slice(&0xffff_ffff_ffff_d000u64.to_le_bytes());
+        put32(&mut wide, 0x1b0 + 12, 0x4000); // `.rdata` at RVA 0x4000: 0x1000 after the wrap
+        assert!(Image::from_pe(&wide).is_err_and(|e| e.contains("section .rdata") && e.contains("address space")));
     }
 
     /// DataDirectory.processDataDirectory: an exception directory outside the image is skipped.
