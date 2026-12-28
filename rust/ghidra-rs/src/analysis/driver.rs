@@ -252,6 +252,7 @@ impl Analysis {
         enum Task {
             EhFrames,
             EntryPoints,
+            EntryPointsLater,
             CreateThunks,
             NoReturn,
             ExternalEntries,
@@ -276,9 +277,6 @@ impl Analysis {
         }
         let analyzer = |name, kind, priority, id| Analyzer { name, kind, priority, id };
         let mut analyzers = vec![
-            // Not Java's analyzers, the old discovery at their priorities (to port):
-            // - Disassemble Entry Points: EntryPointAnalyzer's do-later set (suspect entries,
-            //   REFERENCE_ANALYSIS.before()) is not modelled; all seeds go in at 200.
             // Function Start Search (402) and After Data (898) are Java's
             // (`Analysis::start_task`); After Data does nothing where no pattern must follow
             // data (Java has no such analyzer then).
@@ -465,6 +463,20 @@ impl Analysis {
             let mut data = BTreeSet::new();
             match task {
                 Task::EntryPoints => {
+                    // moveSuspectSymbolsToDoLaterSet: of more than one external entry point, those that are no
+                    // valid subroutine wait. checkDoLaterSet keeps the ones still undefined that are one by
+                    // the looser test, for a turn at REFERENCE_ANALYSIS.before() (processDoLaterSet).
+                    // lean: on a PE; the ELF and Mach-O loaders make functions at theirs, which go ahead
+                    // unchecked, and a raw file has one. An entry with a relocation (java:273) is not left
+                    // out. Upgrade: the other loaders' labels
+                    let entries: BTreeSet<u64> = img.exports.iter().map(|e| e.0).chain(img.entry).collect();
+                    let mut later = BTreeSet::new();
+                    if img.format == Format::Pe && entries.len() > 1 {
+                        later.extend(seeds.iter().copied().filter(|s| entries.contains(s) && !extra.contains(s)));
+                        later
+                            .retain(|&s| !an.valid_subroutine(img, sl, &mut p, &owner, &op_refs.dests, s, false, true));
+                        seeds.retain(|s| !later.contains(s));
+                    }
                     // where the context goes with the flow (ARM's TMode): in address order, as
                     // EntryPointAnalyzer's set is disassembled, since the first flow to reach an
                     // address decides its mode (`descend` takes the last pushed first)
@@ -476,6 +488,15 @@ impl Analysis {
                         an.funcs.insert(s);
                         queue.push(s);
                     }
+                    an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
+                    later.retain(|&s| {
+                        owner[(s - an.code_lo) as usize] == 0
+                            && an.valid_subroutine(img, sl, &mut p, &owner, &op_refs.dests, s, true, false)
+                    });
+                    mgr.schedule(priority::REFERENCE_ANALYSIS - 1, Task::EntryPointsLater, later);
+                }
+                Task::EntryPointsLater => {
+                    queue.extend(set.iter().rev().filter(|&&s| owner[(s - an.code_lo) as usize] == 0));
                     an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
                 }
                 // FrameDescriptionEntry.create (467-477): AutoAnalysisManager.disassemble at each
@@ -723,6 +744,11 @@ impl Analysis {
                     // their bodies in the order of a HashSet (fixDummyFunctionBodies), so which of two
                     // functions gets the code they share can differ. Upgrade: that order
                     Task::EntryPoints => make(&mut an, &seeds.iter().copied().collect(), &mut defined),
+                    // "listing.getFunctionContaining(addr) == null" (doDisassembly)
+                    Task::EntryPointsLater => {
+                        let free = set.iter().copied().filter(|f| !an.body_owner.contains_key(f)).collect();
+                        make(&mut an, &free, &mut defined);
+                    }
                     Task::Rtti => {
                         for &f in &rtti {
                             make(&mut an, &BTreeSet::from([f]), &mut defined);
@@ -739,7 +765,12 @@ impl Analysis {
                         mgr.schedule(at, Task::CreateFunctions, starts);
                     }
                     Task::SubroutineReferences => {
-                        mgr.schedule(at, Task::CreateFunctions, an.called(&set, lang.const_analyzer));
+                        let calls = an.called(&set, lang.const_analyzer);
+                        if exact {
+                            // functions to the tests of code, though the list has no body for them
+                            an.funcs.extend(&calls);
+                        }
+                        mgr.schedule(at, Task::CreateFunctions, calls);
                     }
                     Task::ExternalEntries => {
                         let entries = img.exports.iter().map(|e| e.0).chain(img.entry);
@@ -779,8 +810,11 @@ impl Analysis {
                 }
                 body_noreturn = std::mem::replace(&mut an.noreturn, known);
                 // the functions the task found are a CreateFunctionCmd's, behind the instruction analyzers
-                // that go before it. One of no instruction makes none
-                let found: BTreeSet<u64> = an.funcs.iter().copied().filter(|f| !an.bodies.contains_key(f)).collect();
+                // that go before it. One of no instruction makes none. Those a function list leaves out stay as
+                // they are, since they get no body
+                let wanted = |f: &u64| allowed.as_ref().is_none_or(|s| s.contains(f));
+                let found: BTreeSet<u64> =
+                    an.funcs.iter().copied().filter(|f| !an.bodies.contains_key(f) && wanted(f)).collect();
                 an.funcs.retain(|f| !found.contains(f));
                 mgr.schedule(at, Task::CreateFunctions, found);
             }
