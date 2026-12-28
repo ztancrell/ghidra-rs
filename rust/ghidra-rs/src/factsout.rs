@@ -904,6 +904,10 @@ impl Exporter<'_> {
                     continue;
                 }
             }
+            // isValidRelocationAddress (OperandReferenceAnalyzer.java:956)
+            if !img.may_point(t) {
+                continue;
+            }
             let Some(v) = img.read_ptr(t).filter(|&v| v >= 4096 && img.block_of(v).is_some()) else {
                 continue;
             };
@@ -2567,6 +2571,57 @@ mod tests {
         ));
     }
 
+    /// The facts of an analysis without any input of Ghidra's.
+    fn facts(img: &Image, an: &Analysis, sl: &Sleigh) -> String {
+        let inputs = Inputs {
+            exports: None,
+            fid: &BTreeMap::new(),
+            protos: None,
+            analyzed: None,
+            purges: &HashMap::new(),
+            cspec: crate::analysis::X86_WIN_CSPEC,
+            strings: None,
+            dwarf: &BTreeMap::new(),
+            dwarf_types: &HashMap::new(),
+            archive: None,
+            eh_sites: None,
+            dwarf_pre: &[],
+        };
+        let mut out = Vec::new();
+        export(img, an, sl, &inputs, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    /// A `.text` at 0x401000 and a writable `.data` at 0x402000.
+    fn text_and_data(text: Vec<u8>, data: Vec<u8>) -> Image {
+        let section = |name: &str, exec, addr, data| crate::analysis::Section {
+            name: name.into(),
+            exec,
+            readonly: exec,
+            zero_tail: 0,
+            addr,
+            data,
+        };
+        let sections = vec![section(".text", true, 0x401000, text), section(".data", false, 0x402000, data)];
+        Image { sections, ..Image::default() }
+    }
+
+    /// `isValidRelocationAddress` (OperandReferenceAnalyzer.java:956): a relocatable program has a
+    /// pointer only at a relocation, in the facts too.
+    #[test]
+    fn a_word_without_a_relocation_is_no_pointer_of_the_facts() {
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let text = vec![0xc7, 0x01, 0x20, 0x20, 0x40, 0x00, 0xc3]; // MOV dword ptr [ECX],0x402020; RET
+        let mut data = vec![0; 0x40];
+        data[0x20..0x24].copy_from_slice(&0x402030u32.to_le_bytes());
+        for (relocations, pointer) in [(vec![], true), (vec![0x401002], false), (vec![0x401002, 0x402020], true)] {
+            let mut img = text_and_data(text.clone(), data.clone());
+            img.relocations = relocations.iter().copied().collect();
+            let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+            assert_eq!(facts(&img, &an, &sl).contains("PTR_DAT_00402020"), pointer, "{relocations:x?}");
+        }
+    }
+
     /// The facts go by the flags as Java has them: a thunk's no-return flag is its end's, and a call
     /// that kept its fallthrough has no CALL_RETURN.
     #[test]
@@ -2591,23 +2646,7 @@ mod tests {
         assert_eq!(call_returns(&img, &an, &BTreeMap::new()), BTreeSet::from([0x401000]));
         an.fallthru.insert(0x401000);
         assert_eq!(call_returns(&img, &an, &BTreeMap::new()), BTreeSet::new());
-        let inputs = Inputs {
-            exports: None,
-            fid: &BTreeMap::new(),
-            protos: None,
-            analyzed: None,
-            purges: &HashMap::new(),
-            cspec: crate::analysis::X86_WIN_CSPEC,
-            strings: None,
-            dwarf: &BTreeMap::new(),
-            dwarf_types: &HashMap::new(),
-            archive: None,
-            eh_sites: None,
-            dwarf_pre: &[],
-        };
-        let mut out = Vec::new();
-        export(&img, &an, &sl, &inputs, &mut out).unwrap();
-        let out = String::from_utf8(out).unwrap();
+        let out = facts(&img, &an, &sl);
         let func = out.lines().find(|l| l.starts_with("func\t401010\t")).unwrap();
         assert!(!func.contains("noreturn=\"true\""), "{func}");
     }

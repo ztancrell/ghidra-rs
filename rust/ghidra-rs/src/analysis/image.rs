@@ -251,7 +251,7 @@ impl Image {
     /// isValidRelocationAddress (OperandReferenceAnalyzer.java:1045-1056, AddressTable.java:1434-1445):
     /// whether the word at `slot` may be a pointer. In a relocatable program every pointer has a
     /// relocation.
-    pub(super) fn may_point(&self, slot: u64) -> bool {
+    pub(crate) fn may_point(&self, slot: u64) -> bool {
         self.relocations.is_empty() || self.relocations.contains(&slot)
     }
 
