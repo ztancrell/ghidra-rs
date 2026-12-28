@@ -6,7 +6,7 @@ Built on `w2-thunks`, not merged. The reference is Java Ghidra 12.3. Paths are u
 
 | Java | here | what it does |
 |---|---|---|
-| `CreateThunkFunctionCmd.getThunkedAddr` (java:634-760), `getSimpleFlow`, `getFlowingAddress` (java:940-981) | `Analysis::thunked_addr`, `flows_of`, `flowing_address` (`analysis/thunks.rs`) | Where a thunk goes: one instruction that flows to one address, or a walk of up to eight instructions that fall through, which ends at a jump (through a register or a pointer too) or at a call that does not return. With `checkForSideEffects` no instruction on the way may store, read a register none of them set, or set one that is not used. |
+| `CreateThunkFunctionCmd.getThunkedAddr` (java:548-649; Superseded: "java:634-760", wrong lines), `getSimpleFlow`, `getFlowingAddress` (java:940-981) | `Analysis::thunked_addr`, `flows_of`, `flowing_address` (`analysis/thunks.rs`) | Where a thunk goes: one instruction that flows to one address, or a walk of up to eight instructions that fall through, which ends at a jump (through a register or a pointer too) or at a call that does not return. With `checkForSideEffects` no instruction on the way may store, read a register none of them set, or set one that is not used. |
 | `CreateThunkFunctionCmd.isThunk` | `is_thunk` | The function would be a thunk. |
 | `CreateThunkFunctionCmd.getReferencedFunction` (java:293-383) | `known_target`, `referenced_function` | The function at the target, made where there is none; none where the target is the thunk itself, lies in a function's body, has no instruction, or is a thunk on the way. |
 | `CreateThunkFunctionCmd.applyTo` on a function there is (java:193-213) | `rethunk` | The thunked function is set, then the body where one is given; a loop is refused. |
@@ -17,24 +17,62 @@ Built on `w2-thunks`, not merged. The reference is Java Ghidra 12.3. Paths are u
 | `EntryPointAnalyzer.moveSuspectSymbolsToDoLaterSet`, `checkDoLaterSet`, `processDoLaterSet` (java:262-340) | `Task::EntryPoints`, `Task::EntryPointsLater` | Of more than one external entry point, those that are no valid subroutine wait. The ones still undefined that pass the looser test (existing code allowed, no need to end) are disassembled at `REFERENCE_ANALYSIS.before()`, and get a function where none holds them. |
 | `OperandReferenceAnalyzer.added` at a computed jump (java:291-314) | `Task::SlotJumps`, `reference_thunks` | A function that holds a computed jump with a reference, and that `isThunk` takes, is made again as a thunk. |
 | `FunctionStartAnalyzer`'s `thunk="true"` (java:331-335), in the search (402) and in the function variant (498) | `StartHits::thunks`, `pattern_thunk` | `CreateThunkFunctionCmd(addr, false)` on the function at the match: a thunk whatever its instructions do besides. |
-| `ElfDefaultGotPltMarkup.processGOTSections`, `processGOT`, `createPointer` | `analysis/elf.rs`, `got_pointers` | Every entry of an initialized `.got*` block that is an address of the image is a pointer with a reference, on every ELF machine. Superseded: AArch64 only (`lang/aarch64.rs`). |
+| `ElfDefaultGotPltMarkup.processGOTSections`, `processGOT`, `createPointer` | `analysis/elf.rs`, `got_pointers` | Every entry of an initialized `.got*` block that is an address of the image is a pointer with a reference, on every ELF machine that has no `process_got_plt` of its own, whatever the load adjustment; ARM, MIPS and PowerPC keep theirs, which were not compared with Java here. Superseded: AArch64 only (`lang/aarch64.rs`); and "on every ELF machine", which was false for a RISC-V file loaded where it was linked until `84ce39f4a8`. |
 | `FunctionManagerDB.doRemoveFunction` (java:396) | `first_thunk`, `Project::remove_function` (`store.rs`), `remove_function` (`analysis/repair.rs`) | Removing a function removes the first of its thunks; the others become plain functions. |
 
 ## Edits of thunks and marks in a store
 
-The six findings of [start-search.md](start-search.md), "Open: edits of thunks and marks", are closed. What a live
-edit does and what a replay of the store gives are equal, and `Project::finish` now compares the marks of start
-patterns, the labels and the thunks too.
+The six findings of [start-search.md](start-search.md), "Open: edits of thunks and marks", are closed, and
+`Project::finish` now compares the marks of start patterns, the labels and the thunks too. Superseded: "what a
+live edit does and what a replay of the store gives are equal". A review found sessions that master saved and
+this branch refused; `ac77c88bdb` fixes them ("After the first review", below). A difference still makes
+`finish` refuse; none is saved.
 
-- A thunk made onto a function a pattern marked writes `noreturn <addr> end`, a new record: the records before it
-  say nothing of the flag, which is the end's. A store without the record reads as before.
+- A thunk made onto a function a pattern marked writes `noreturn <addr> end <end>`, a new record: while the
+  function is a thunk of that end, the records before it say nothing of the flag, which is the end's. A store
+  without the record reads as before. Superseded: `noreturn <addr> end`, which a later thunk onto another
+  function made wrong.
 - A function made live gets its pattern's label, mark and thunk at once (`start_at_made`), as on replay.
 - `set_thunk` refuses a loop also where the function is a thunk already; the thunk it was stays.
 - Removing a function removes its first thunk, with a `function <addr> remove` record of its own. A store
   written before, which names the function alone, still removes that one alone.
 - A thunk of more than one instruction that is removed and made again is a thunk again (`thunk_target`).
-- A function made again writes a `reflow` record for itself and for the functions it cuts, so the replay has the
-  body the live edit made.
+- A function made again writes a `body` record for itself and for the functions it cuts, and removing a function
+  writes one for each function that flows into it: the bodies stay as the edit left them, as Java's do, whatever
+  functions an edit removes later. Superseded: a `reflow` record, which the replay ran on the functions of the
+  end.
+- An `off` takes the mark of a start pattern on replay as it does live, whatever records come after it.
+- A function an edit made at a start pattern and removed leaves no label and no mark of the pattern
+  (`Analysis::start_made`); the function a `thunk="true"` pattern makes at its target has a record of its own,
+  and an edit that takes the thunk off is not undone on replay.
+
+## After the first review (2026-12-28)
+
+An independent review of `9a643d19df` gave 13 findings; `84ce39f4a8` and `ac77c88bdb` answer them. The first
+four are sessions that master saved and the branch refused (`Project::finish`: "the store does not reproduce the
+edits"); none saved a wrong edit.
+
+| # | finding | answer | test |
+|---|---|---|---|
+| 1 | The marks and labels of start patterns make `finish` refuse: `off` then `on`; a function made at a pattern and removed; a thunk onto a marked end, then a mark | fixed | `pattern_marks_and_labels_replay` |
+| 2 | A function made again, then another removed: the replay's flow runs on the functions of the end | fixed: a `body` record | `a_function_made_again_keeps_its_body_when_another_goes`, `what_flows_into_a_removed_function_keeps_its_body` |
+| 3 | A `thunk="true"` thunk an edit takes off comes back on replay | fixed | `a_pattern_thunk_an_edit_takes_off_stays_off_mips` |
+| 4 | `noreturn <addr> end` is read at the function's last end | fixed: the record names the end | `no_return_facts_of_a_thunk_marked_before_it_was_one` (the record), `pattern_marks_and_labels_replay` |
+| 5 | The function a pattern's thunk makes at its target has no record, and `Project::owners` misses its body | fixed | `a_pattern_thunk_an_edit_takes_off_stays_off_mips` |
+| 6 | `first_thunk` misses a function of one jump that an edit made | left, as on master ("Left out") | none |
+| 7 | RISC-V: no `.got` pointers in a file loaded where it was linked | fixed (`84ce39f4a8`) | none: one needs a relocation context |
+| 8 | `rethunk` makes the target before it checks that the body overlaps another function | fixed | `a_body_over_another_function_makes_no_thunk` |
+| 9 | The thunks of start patterns: the functions made and cut reach no function analyzer, and they ran before the no-return marks of the bodies | fixed: the driver makes them | none |
+| 10 | A jump through a pointer with two targets is a thunk | fixed (`jump_more`) | `a_jump_with_two_targets_is_no_thunk`; not the second target as the constant walk records it |
+| 11 | An import thunk of more than one instruction shows as a plain function | left, as on master ("Left out") | none |
+| 12 | A cleared jump through a pointer keeps its reference | fixed | none |
+| 13 | A walk that went backwards could panic `pattern_thunk` | a guard | none: no input is known that gets there |
+
+The reviewer's programs, on `ac77c88bdb` and on master's library: every sequence of 1, 2 and 3 edits (1,331,000
+of length 3) and 250,000 random ones of 6 and 10, in one session and in one per edit. None is refused on the
+branch that master saves (before: 32 of length 3), none differs silently, and 150,000 stores in master's format
+read the same on both. A store written by `814cd864db` or `9a643d19df` with the three-field `noreturn <addr> end`
+is an "unknown record" now; neither commit was merged.
 
 ## Left out
 
@@ -55,13 +93,21 @@ Each has a `lean:` comment at the code.
   last import slot an instruction up to the jump reads), where Java runs its `SymbolicPropogator`.
 - `got_pointers` keeps no reference to an address outside the image that has a symbol, and does not make
   `processGOT`'s `_DYNAMIC` fix of a first entry without a relocation.
-- `first_thunk` is the first by address; Java's thunk table is in the order the functions were made.
+- `first_thunk` is the first by address; Java's thunk table is in the order the functions were made. A function
+  of one jump that an edit made has no `thunk_of` entry, so it is never the first thunk and stays when its
+  function goes.
+- An import thunk of more than one instruction (`CMP; JMP [slot]`) is kept for the no-return flag only: the facts
+  and `Project::thunked` show it as a plain function.
+- A body an edit fixed in a `body` record stays until a `reflow`: a function made inside it later does not cut it.
 - `thunk_target` wants the target to be a function already; Java makes it.
 
-## Results (2026-12-27, `814cd864db` against master `0f7747edaf`)
+## Results (2026-12-28, `ac77c88bdb` against master `0f7747edaf`)
 
 Measured once on the final code, on the desktop. `cargo fmt --check` and clippy `-D warnings` pass;
-`cargo test --release`: 390 -> 401 passed, 0 failed, 1 ignored.
+`cargo test --release`: 390 -> 407 passed, 0 failed, 1 ignored. Superseded: the heading "2026-12-27,
+`814cd864db`" and "390 -> 401 passed". Every number of mercs2 and of the samples below is the same on
+`814cd864db` and on `ac77c88bdb`, and no function of mercs2 came or went between the two; the time is the one
+that moved.
 
 | mercs2 against Java 12.3 | master | `w2-thunks` |
 |---|---|---|
@@ -71,23 +117,40 @@ Measured once on the final code, on the desktop. `cargo fmt --check` and clippy 
 | thunks that agree / only Java / only ghidra-rs / other target | 2,013 / 36 / 26 / 194 | 2,040 / 10 / 25 / 194 |
 | C identical: fair / project 12.3 / project 12.2 | 386 of 408 / 266 / 262 of 499 | 387 of 408 / 266 / 262 of 499 |
 | fair facts: functions in both / Java only / ghidra-rs only | 30,547 / 84 / 137 | 30,561 / 70 / 154 |
-| `analyze`, in the sample check | 140.7 s | 129.3 s (one run each, the desktop shared with other runs) |
+| `analyze`, in the sample check | 140.7 s | 119.1 s (one run each, the desktop shared with other runs; Superseded: 129.3 s, on `814cd864db`) |
 
 - **Functions gained that Java has (16):** 0x482b00, 0x6859d0, 0x72dd10, 0x766e80, 0x772d90, 0x7ad7f0, 0x7adab0,
   0x7faff0, 0x842250, 0x890650, 0x8cdb00, 0x8ea110, 0x96dd30, 0x1b644f9, 0x1b6458e, 0x256af90.
 - **Gained that Java has not (20):** 0x407480, 0x4e8870, 0x5f21c0, 0x60cf50, 0x60d580, 0x621800, 0x626bc0, 0x632070,
   0x672ca0, 0x693f80, 0x6b4b00, 0x74d4b1, 0x8ea710, 0x1b68331, 0x250d1b5, 0x250d4f9, 0x255ddda, 0x25600d0,
   0x256089a, 0x2568160. The cause of each is not traced.
-- **Lost that Java has (2):** 0x1fa79c8 and 0x255f930. Java makes 0x1fa79c8 with a `CreateFunctionCmd` of the queue
-  after a turn of Subroutine References (`missing-funcs/jt1/trace.log`, line 35252); why no call here asks for it
-  is not traced. 0x255f930 is a SecuROM stub: the function at 0x4e2620 is one `JMP [0x24d7f7c]`, the slot lies in
-  the writable block `.securom`, and Java's constants give the jump a COMPUTED_JUMP reference, so the Reference
-  analyzer makes the function a thunk and its target a function. Three stubs of the same kind came back with
-  `10fadfbdb5` (the jump keeps the reference of the constant walk); for this one the walk makes no reference, the
-  cause not traced.
+- **Lost that Java has (2):** 0x1fa79c8 and 0x255f930.
+  - 0x255f930 is a SecuROM stub: the function at 0x4e2620 is one `JMP [0x24d7f7c]`, the slot lies in the
+    writable block `.securom`, and Java's constants give the jump a COMPUTED_JUMP reference, so the Reference
+    analyzer makes the function a thunk and its target a function. Here the jump has the reference too when
+    `reference_thunks` comes to it, and `is_thunk` holds, but there is no instruction at 0x255f930 yet: the
+    constant walk records the reference and does not disassemble its target, so `referenced_function` makes no
+    function, as Java's `getReferencedFunction` makes none where the target has no instruction
+    (`CreateThunkFunctionCmd.java:361`). The code comes later and nothing asks again. Seen with prints in a
+    throwaway build (`rust/target/w2-thunks/dbg.sh`). Not fixed: the code at the target of such a reference
+    would have to be disassembled where the walk makes it, as Java's is by then. Master made the thunk from the
+    slot's word, without the reference. Superseded: "for this one the walk makes no reference".
+  - 0x1fa79c8: the code is gone, not the function alone. The 22 instructions at 0x1fa79a6-0x1fa79fb are referred
+    to from 0x256d0c2 and 0x256d0c8 only, in master's references and in Java's, and those two lie in the
+    `.securom` run at 0x256d0a0, one of the runs lost below. Java makes the function with a `CreateFunctionCmd`
+    of the queue after a turn of Subroutine References (`missing-funcs/jt1/trace.log`, line 35252).
 - **Lost that Java has not (3):** 0x76f40d, 0x256af3a, 0x256bbc8.
-- **Instructions:** 1,457 fewer (463 of them Java's) and 594 more (130 of them Java's). Java's are down by 333 net;
-  the instructions are not traced to functions.
+- **Instructions:** 1,457 fewer (463 of them Java's) and 594 more (130 of them Java's), in 88 runs; Java's are
+  down by 333 net. Of the 463, 423 lie at 0x2530000-0x256ffff, the stubs of SecuROM; 22 are the code of
+  0x1fa79c8 above. 100 of the 463 are in the 30 runs that begin right after a `CALL` that stayed; the three
+  looked at (0x2567ea5, 0x256d065, 0x255f935) are `PUSH <the address after the call>; CALL 0x1b950a0`, a thunk
+  that Java, master and the branch all find not to return. The fall-through after such a call stays only where
+  it was disassembled before the mark and Repair Flow Damage did not clear it: of the calls at
+  0x2530000-0x256ffff, 106 of 277 have their fall-through on master, 61 of 264 on the branch and 65 of 257 in
+  Java, so the count is nearer Java's and the set is another. Repair Flow Damage clears 54,351 instructions
+  where master's cleared 53,863 (24 functions removed for 23, 413 instructions disassembled again for 41). Which
+  of the new orders (the analyzers at Java's priorities and on Java's sets) moves the 463 is not traced; the
+  other 363 are not traced to what led to them. Superseded: "the instructions are not traced to functions".
 - **One thread against many** on mercs2: the references (227,561 lines) and the purges (30,715 lines) are equal.
 - **The 57 m8 bars:** the same as master's.
 

@@ -284,7 +284,8 @@ worktree needs them built (`rust/build-sla.sh`) or linked from a checkout that h
 
 ## Open: edits of thunks and marks
 
-Superseded (2026-12-27): the six findings are closed on `w2-thunks`, not merged. [thunks.md](thunks.md), "Edits of
+Superseded (2026-12-27): the six findings are closed on `w2-thunks`, not merged, with the fixes of a review
+(`ac77c88bdb`, 2026-12-28). [thunks.md](thunks.md), "Edits of
 thunks and marks in a store", says what each fix does. The findings as they were:
 
 For wave 2, item 3 (thunks). They come from the reviews of `w2-plain-parity` and of the seven fixes above; each
