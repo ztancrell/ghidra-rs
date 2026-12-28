@@ -9967,6 +9967,9 @@ warnings` are clean). No test of the rule itself was added.
   become offcut and get no record. A port needs the order Java made the data in: a later
   `createData` at 0xed9f81 would find no data starting there (`getDataAt` is null) and do
   nothing, an earlier one would be cleared.
+  Superseded (2026-12-27, `m3-silent17`): ported without the order. Either way the lower address keeps
+  the data, so `factsout.rs` (`room`, in the data loop of `write`) keeps the size over plain references
+  inside; see `docs/ports/c-silent.md`.
 - 0x407aa0 (`DAT_0256f9a0`, `DAT_0256f9a4`): the only instruction naming 0x256f9a4 is the direct
   write `MOV dword ptr [0x256f9a4],0x1ca` at 0x636c93 (a far chunk of 0x407aa0), which sizes
   nothing in either. Java's 4 bytes come from a LOAD or STORE through a computed address the
