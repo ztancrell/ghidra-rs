@@ -2733,6 +2733,20 @@ mod tests {
         assert!(facts.contains("data\t402022\t1\t"), "a reference between");
     }
 
+    /// A zero read back from the stack is no value (`VarnodeContext.getValue`: a constant 0 or -1
+    /// loaded from a symbolic space returns null), so the address it would index is not folded and
+    /// sizes no data.
+    #[test]
+    fn a_zero_from_a_stack_slot_sizes_no_data() {
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        // XOR EBP,EBP; MOV [ESP+4],EBP; MOV EAX,[ESP+4]; SHL EAX,4; MOV ECX,[EAX+0x402010]; RET
+        let mut text = vec![0x31, 0xed, 0x89, 0x6c, 0x24, 0x04, 0x8b, 0x44, 0x24, 0x04, 0xc1, 0xe0, 0x04];
+        text.extend([0x8b, 0x88, 0x10, 0x20, 0x40, 0, 0xc3]);
+        let img = text_and_data(text, vec![0; 0x40]);
+        let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+        assert!(facts(&img, &an, &sl).contains("data\t402010\t1\t"));
+    }
+
     /// The label of a UTF-16 string has its characters, in the byte order of the program.
     #[test]
     fn a_utf16_string_of_the_facts_in_both_byte_orders() {
