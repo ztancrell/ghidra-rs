@@ -151,8 +151,7 @@ impl ElfMachine for RiscvElf {
     /// word changed, as an artificial relocation.
     // lean: the table is the section named `.dynamic` (Java: the dynamic table of the header),
     // and the entry is read after the relocations (Java reads the file's bytes, getOriginalValue).
-    // Not ported: the pointers the same method makes of the entries (`Image::elf_pointers`, as
-    // `Aarch64Elf` has them). Upgrade: both in the loader, for every machine
+    // Upgrade: the header's table
     fn process_got_plt(&self, cx: &mut RelocCx) -> Result<(), String> {
         let dynamic = cx.img.sections.iter().find(|s| s.name == ".dynamic").map(|s| s.addr);
         let Some(dynamic) = dynamic.filter(|_| cx.adjust != 0) else { return Ok(()) };
@@ -162,6 +161,7 @@ impl ElfMachine for RiscvElf {
                 cx.put(at, dynamic);
             }
         }
+        crate::analysis::elf::got_pointers(cx.img);
         Ok(())
     }
 }

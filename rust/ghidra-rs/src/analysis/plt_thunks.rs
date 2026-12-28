@@ -1,6 +1,6 @@
-//! AArch64 PLT thunks: AARCH64PltThunkAnalyzer, and the `thunk` action of a start pattern.
+//! AArch64 PLT thunks: AARCH64PltThunkAnalyzer.
 
-use super::patterns::{self, StartSet};
+use super::patterns;
 use super::{Analysis, Image};
 use std::collections::BTreeSet;
 
@@ -57,26 +57,6 @@ impl Analysis {
             ));
         }
         Ok(made)
-    }
-
-    /// FunctionStartAction's `thunk="true"` on the function at `f` (FunctionStartAnalyzer.java:
-    /// 331-335, CreateThunkFunctionCmd(addr, false)): where a thunk pattern of
-    /// AARCH64_LE_patterns.xml matches at its entry and the PLT slot it jumps through is an
-    /// import, the function is a thunk of that external function; its body stays.
-    // lean: applied when CreateFunctionCmd makes the function; Java applies it in the search at
-    // 402 to a function there already, and in FunctionStartFuncAnalyzer (498) to one made
-    // later. The slot is `plt_slot`'s, as in `plt_thunks`
-    pub(super) fn pattern_thunk(&mut self, img: &Image, sets: &[StartSet], f: u64) {
-        let Some(s) = img.block_of(f) else { return };
-        let thunk =
-            |x: &StartSet| x.func().is_some_and(|t| t.thunk) && x.matches_at(&s.data, (f - s.addr) as usize, s.addr);
-        if !sets.iter().any(thunk) {
-            return;
-        }
-        let Some(plt_slot) = img.lang.plt_slot else { return };
-        if let Some(slot) = plt_slot(img, f).filter(|s| img.imports.contains_key(s)) {
-            self.ext_thunks.insert(f, slot);
-        }
     }
 }
 

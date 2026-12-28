@@ -261,6 +261,40 @@ impl Analysis {
         made.then_some(t)
     }
 
+    /// FunctionStartAction's `thunk="true"` on the function at `f` (FunctionStartAnalyzer.java:331-335,
+    /// CreateThunkFunctionCmd(addr, false)): a thunk whatever its instructions do besides; its body stays.
+    /// Where the jump has no reference yet (the search at 402 and the function variant at 498 come ahead
+    /// of the constants, 596) the import slot the stub loads says where it goes.
+    // lean: the slot is the language's `plt_slot`, or the last import slot an instruction from the entry to
+    // the jump reads, where Java runs its SymbolicPropogator over the block. Upgrade: the fold's value at
+    // the jump, as an external address
+    pub(super) fn pattern_thunk(&mut self, img: &Image, f: u64, changed: &mut BTreeSet<u64>) {
+        if !self.bodies.contains_key(&f) || self.thunk_of.contains_key(&f) || self.ext_thunks.contains_key(&f) {
+            return;
+        }
+        let to = self.thunked_addr(f, false);
+        let slot = || {
+            let named = img.lang.plt_slot.and_then(|slot| slot(img, f)).filter(|s| self.import_slots.contains(s));
+            let Some(Thunked::Unknown(jump)) = to else { return named };
+            let reads = self.insns.range(f..=jump).flat_map(|(_, i)| &i.rw).copied();
+            named.or_else(|| reads.rev().find(|s| self.import_slots.contains(s)))
+        };
+        match (to, slot()) {
+            (Some(Thunked::Import(s)), _) | (Some(Thunked::Unknown(_)) | None, Some(s)) => {
+                self.ext_thunks.insert(f, s);
+            }
+            (Some(to), None) | (Some(to @ Thunked::At(_)), _) => {
+                let Some(Thunked::At(t)) = self.known_target(to) else { return };
+                let allowed = self.allowed.clone();
+                let made = self.referenced_function(f, t, allowed.as_deref(), &mut Vec::new(), changed);
+                if made.is_some() && self.thunked_end(t) != f {
+                    self.thunk_of.insert(f, t);
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
     /// `f`, with this body, is a thunk of the import of `slot`. The body of a lone `JMP [slot]` says so
     /// itself (`slot_thunk`); a longer one is kept in `ext_thunks`.
     fn import_thunk(&mut self, f: u64, body: &[u64], slot: u64) {
@@ -356,9 +390,18 @@ impl Analysis {
     /// CreateThunkFunctionCmd.isThunk, is made again by CreateFunctionCmd, a thunk now
     /// (handleExistingFunction), and the function analyzers are told of it. So a jump past the
     /// entry makes one too.
-    pub(super) fn reference_thunks(&mut self, set: &BTreeSet<u64>, changed: &mut BTreeSet<u64>) {
+    pub(super) fn reference_thunks(&mut self, img: &Image, set: &BTreeSet<u64>, changed: &mut BTreeSet<u64>) {
         for &a in set {
             let Some(i) = self.insns.get(&a) else { continue };
+            // the jump of a PLT stub: the constants gave it the reference to the import (596)
+            // lean: the slot is read from the words of the stub (`plt_slot`, AArch64 and ARM). Upgrade: the
+            // fold's value, as in `pattern_thunk`
+            let stub = self.body_owner.get(&a).copied().filter(|_| i.flow == Flow::JumpInd);
+            let slot = stub.and_then(|g| img.lang.plt_slot?(img, g)).filter(|s| self.import_slots.contains(s));
+            if let (Some(g), Some(s)) = (stub, slot) {
+                self.ext_thunks.insert(g, s);
+                continue;
+            }
             let jumps = i.flow == Flow::JumpInd || i.flow == Flow::CallInd && self.ends_in_call(a, i);
             // memRefs.length <= 2: the read of the slot and the COMPUTED_JUMP
             if !jumps || i.refs.len() > 1 || self.flows_of(a, i).len() != 1 {
@@ -516,7 +559,7 @@ mod tests {
         an.insns.values_mut().for_each(|i| i.regs = RegUse::default());
         an.jump_refs.insert(0x11, 0x40);
         let mut changed = Default::default();
-        an.reference_thunks(&[0x11].into(), &mut changed);
+        an.reference_thunks(&crate::analysis::Image::default(), &[0x11].into(), &mut changed);
         assert_eq!(an.thunk_of.get(&0x10), Some(&0x40));
         assert!(an.bodies.contains_key(&0x40) && changed.contains(&0x10));
         assert_eq!(an.bodies[&0x10], [0x10, 0x11]);
@@ -573,5 +616,33 @@ mod tests {
         assert!(an.refs_from(0x31).iter().any(|r| r.0 == 0x40));
         // 0x31 is fallen into, 0x40 is a function, 0x99 has no instruction
         assert_eq!(an.entry_starts([0x20, 0x31, 0x40, 0x99]), [0x20].into());
+    }
+
+    /// `thunk="true"`: a thunk whatever the stub does besides; of an import where the stub reads its slot.
+    #[test]
+    fn a_pattern_makes_a_thunk_of_a_stub() {
+        let (mut an, _) = bare(
+            &[
+                (0x10, Flow::Fall, None),
+                (0x11, Flow::JumpInd, None),
+                (0x20, Flow::Fall, None),
+                (0x21, Flow::Jump, Some(0x40)),
+                (0x30, Flow::Return, None),
+                (0x40, Flow::Return, None),
+            ],
+            &[0x10, 0x20, 0x30, 0x40],
+        );
+        an.thunk_of.clear(); // what CreateFunctionCmd made of them
+        let (img, mut changed) = (crate::analysis::Image::default(), [].into());
+        an.pattern_thunk(&img, 0x10, &mut changed);
+        assert!(an.ext_thunks.is_empty()); // no slot says where it goes
+        an.insns.get_mut(&0x10).unwrap().rw.push(0x1000);
+        an.import_slots.insert(0x1000);
+        for f in [0x10, 0x20, 0x30] {
+            an.pattern_thunk(&img, f, &mut changed);
+        }
+        assert_eq!(an.ext_thunks.get(&0x10), Some(&0x1000));
+        assert_eq!((an.ext_thunks.len(), an.thunk_of.get(&0x20)), (1, Some(&0x40)));
+        assert!(!an.thunk_of.contains_key(&0x30));
     }
 }

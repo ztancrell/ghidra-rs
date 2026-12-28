@@ -125,9 +125,32 @@ pub trait ElfMachine: Sync {
 
     /// ElfExtension.processGotPlt, after the relocations: the machine's fixes of the GOT and of
     /// the PLT, and the pointers it makes of their entries (`Image::elf_pointers`).
-    fn process_got_plt(&self, _cx: &mut RelocCx) -> Result<(), String> {
+    /// By default ElfDefaultGotPltMarkup's pointers alone (`got_pointers`).
+    fn process_got_plt(&self, cx: &mut RelocCx) -> Result<(), String> {
+        got_pointers(cx.img);
         Ok(())
     }
+}
+
+/// ElfDefaultGotPltMarkup.processGOTSections, processGOT and createPointer: every entry of an initialized
+/// block named `.got*` becomes a pointer, and keeps its reference where the value is an address of the
+/// image (isValidPointer): `Image::elf_pointers`, which Repair Flow Damage and Function Start Search
+/// read as references from pointer data.
+// lean: Java keeps the reference to an address outside the image that has a non-default symbol too; no
+// such symbol is held here. Upgrade: with a sample that has one
+pub(crate) fn got_pointers(img: &mut Image) {
+    let in_image =
+        |v: u64| img.block_of(v).is_some() || img.external_block.is_some_and(|(lo, hi)| (lo..=hi).contains(&v));
+    let w = img.ptr_size() as usize;
+    let mut pointers = Vec::new();
+    for s in img.sections.iter().filter(|s| s.name.starts_with(".got") && s.zero_tail == 0) {
+        for (i, b) in s.data.chunks_exact(w).enumerate() {
+            if let Some(v) = super::ptr_value(b, img.lang.big_endian).filter(|&v| in_image(v)) {
+                pointers.push((s.addr + (w * i) as u64, v));
+            }
+        }
+    }
+    img.elf_pointers = pointers;
 }
 
 /// What `ElfMachine::relocate` works with: the image, and the symbols and the dynamic table of
@@ -910,5 +933,28 @@ mod tests {
         let mut img = Image { sections, ..Image::default() };
         protect_relro(&mut img, 0x108, 0x138);
         assert_eq!(img.sections.iter().map(|s| s.readonly).collect::<Vec<_>>(), [true, true, false, false]);
+    }
+}
+
+#[cfg(test)]
+mod got_tests {
+    use crate::analysis::{Image, Section};
+
+    /// ElfDefaultGotPltMarkup: the entries of a `.got*` block that are addresses of the image.
+    #[test]
+    fn got_entries_are_pointers() {
+        let data = [0x1004u32, 0x9999, 0x1000].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        let section = |name: &str, addr| Section {
+            name: name.into(),
+            exec: false,
+            readonly: false,
+            zero_tail: 0,
+            addr,
+            data: data.clone(),
+        };
+        let sections = vec![section(".got.plt", 0x1000), section(".data", 0x2000)];
+        let mut img = Image { sections, ..Image::default() };
+        super::got_pointers(&mut img);
+        assert_eq!(img.elf_pointers, [(0x1000, 0x1004), (0x1008, 0x1000)]);
     }
 }

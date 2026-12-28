@@ -80,6 +80,8 @@ pub(super) struct StartHits {
     pub(super) protected: BTreeSet<u64>,
     /// the functions a `noreturn` pattern matched in (func.setNoReturn, :327-329)
     pub(super) noreturn: BTreeSet<u64>,
+    /// the functions a `thunk="true"` pattern matched at (CreateThunkFunctionCmd, :331-335)
+    pub(super) thunks: BTreeSet<u64>,
     /// the labels of the patterns that matched, by address (setFunctionLabel, :350-373)
     pub(super) labels: Vec<(u64, String)>,
     /// `validcode="function"` matches where no function is: the breadcrumbs the function
@@ -245,8 +247,8 @@ impl Analysis {
     // followed here either). Upgrade: with the MIPS modes.
     // lean: a match inside an instruction of no function takes nothing; Java asks
     // CreateFunctionCmd, which makes no function where no instruction starts.
-    // lean: `thunk="true"` is not applied here: `pattern_thunk` applies it when the function
-    // is made (item 3 of wave 2, thunks). `noreturn` is the function's flag in the output;
+    ///   `thunk="true"` makes the function a thunk (`pattern_thunk`, in `start_apply`).
+    // lean: `noreturn` is the function's flag in the output;
     // the flow of its callers does not see it.
     fn start_at(&self, pr: &Program, sl: &Sleigh, p: &mut Parse, s: &Section, o: usize, hits: &mut StartHits) {
         let a = s.addr + o as u64;
@@ -311,6 +313,9 @@ impl Analysis {
                                 }
                                 if let (Some(func), true) = (func, f.noreturn) {
                                     hits.noreturn.insert(func);
+                                }
+                                if func == Some(a) && f.thunk {
+                                    hits.thunks.insert(a);
                                 }
                                 if let Some(label) = &f.label {
                                     hits.labels.push((a, label.clone()));
@@ -426,6 +431,10 @@ impl Analysis {
         self.start_potential.extend(&hits.potential);
         self.start_noreturn.extend(&hits.noreturn);
         self.start_labels.extend(hits.labels);
+        // the functions it makes at their targets are in `bodies`; the caller has no set for them here
+        for &f in &hits.thunks {
+            self.pattern_thunk(img, f, &mut BTreeSet::new());
+        }
         self.funcs.extend(&hits.funcs);
         for definite in [pass == StartPass::Pre, pass != StartPass::Pre] {
             // `descend` takes the last first

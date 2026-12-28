@@ -4,7 +4,6 @@
 use super::{CallRules, Language, Pspec};
 use crate::analysis::elf::{ElfMachine, Reloc, RelocCx, Table, Tables};
 use crate::analysis::hooks;
-use crate::analysis::Image;
 use object::elf;
 
 /// The columns of AARCH64:LE:64:v8A, which AARCH64:LE:64:AppleSilicon takes over
@@ -83,30 +82,5 @@ impl ElfMachine for Aarch64Elf {
             elf::R_AARCH64_RELATIVE => cx.put(r.at, (cx.adjust as i64).wrapping_add(addend) as u64),
             _ => false,
         })
-    }
-
-    /// ElfDefaultGotPltMarkup.processGOTSections, processGOT and createPointer: every 8-byte
-    /// entry of an initialized block named `.got*` becomes a pointer, and keeps its reference
-    /// where the value is an address of the image (isValidPointer): `Image::elf_pointers`, which
-    /// Repair Flow Damage and Function Start Search read as references from pointer data.
-    // lean: Java keeps the reference to an address outside the image that has a non-default
-    // symbol too; no such symbol is held here. Not ported: processGOT's `_DYNAMIC` fix of a
-    // first entry without relocation. Upgrade: both, with a sample that has them
-    fn process_got_plt(&self, cx: &mut RelocCx) -> Result<(), String> {
-        let img = &mut *cx.img;
-        let in_image = |img: &Image, v: u64| {
-            img.block_of(v).is_some() || img.external_block.is_some_and(|(lo, hi)| (lo..=hi).contains(&v))
-        };
-        let mut pointers = Vec::new();
-        for s in img.sections.iter().filter(|s| s.name.starts_with(".got") && s.zero_tail == 0) {
-            for (i, w) in s.data.as_chunks::<8>().0.iter().enumerate() {
-                let v = u64::from_le_bytes(*w);
-                if in_image(img, v) {
-                    pointers.push((s.addr + 8 * i as u64, v));
-                }
-            }
-        }
-        img.elf_pointers = pointers;
-        Ok(())
     }
 }

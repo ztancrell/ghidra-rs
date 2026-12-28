@@ -168,8 +168,9 @@ impl Analysis {
         // lean: not on the other languages, where Java has the same markup and analyzer
         // (`Language::eh_frame_refs`). Upgrade: there too; x86-64 was measured, and some samples lose
         let frames = if lang.eh_frame_refs { crate::gccexcept::frames(img) } else { Default::default() };
+        // the pointers ElfDefaultGotPltMarkup made of the `.got*` entries, on every ELF
+        an.table_slots.extend(img.elf_pointers.iter().copied());
         if lang.eh_frame_refs {
-            an.table_slots.extend(img.elf_pointers.iter().copied());
             let narrow = |&(from, to): &(u64, u64)| -> Option<(u64, u64)> {
                 (img.in_reach(from) && img.in_reach(to)).then_some((from, to))
             };
@@ -731,10 +732,7 @@ impl Analysis {
                 let known = std::mem::replace(&mut an.noreturn, std::mem::take(&mut body_noreturn));
                 let make = |an: &mut Analysis, set: &BTreeSet<u64>, defined: &mut BTreeSet<u64>| {
                     for &f in set {
-                        if an.create_function(f, allowed.as_deref(), &mut Vec::new(), defined) && !pats.main.is_empty()
-                        {
-                            an.pattern_thunk(img, &pats.main, f);
-                        }
+                        an.create_function(f, allowed.as_deref(), &mut Vec::new(), defined);
                     }
                 };
                 match task {
@@ -776,7 +774,7 @@ impl Analysis {
                         let entries = img.exports.iter().map(|e| e.0).chain(img.entry);
                         mgr.schedule(at, Task::CreateFunctions, an.entry_starts(entries));
                     }
-                    Task::SlotJumps => an.reference_thunks(&set, &mut defined),
+                    Task::SlotJumps => an.reference_thunks(img, &set, &mut defined),
                     Task::NoReturn => {
                         let mut found = an.find_noreturn(&mut defined, &mut noreturn_seen, &int3);
                         // Repair Flow Damage, and the no-return analyzer again on the instructions
