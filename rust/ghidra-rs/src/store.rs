@@ -909,3 +909,37 @@ impl<'a> Project<'a> {
         Ok(self.store)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analysis::Section;
+
+    /// A cleared jump through a pointer loses the COMPUTED_JUMP references of its instruction: the code
+    /// decoded there again would be a thunk of the old target.
+    #[test]
+    fn a_cleared_jump_loses_its_references() {
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        // 401000 JMP EAX; 401002 RET; 401003 RET
+        let data = vec![0xff, 0xe0, 0xc3, 0xc3];
+        let text = Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data };
+        let img = Image { sections: vec![text], exports: vec![(0x401000, "main".into())], ..Image::default() };
+        let base = Analysis::run(&img, &sl, &[], false).unwrap();
+        let mut p = Project::new(&img, &sl, base, Store::default());
+        p.an.jump_refs.insert(0x401000, 0x401002);
+        p.an.jump_more.insert(0x401000, 0x401003);
+        p.clear(0x401000, 0x401001);
+        assert!(!p.an.insns.contains_key(&0x401000));
+        assert!(p.an.jump_refs.is_empty() && p.an.jump_more.is_empty());
+    }
+
+    /// `noreturn <addr> end` without the end, which two commits before the merge wrote, is no record: an
+    /// error, not an edit dropped.
+    #[test]
+    fn an_end_record_without_its_end_is_an_error() {
+        let header = Store::default().to_string();
+        let old = Store::parse(&format!("{header}noreturn 0x00401020 end\n"));
+        assert!(old.as_ref().is_err_and(|e| e.contains("unknown record")), "{old:?}");
+        assert!(Store::parse(&format!("{header}noreturn 0x00401020 end 0x00401010\n")).is_ok());
+    }
+}

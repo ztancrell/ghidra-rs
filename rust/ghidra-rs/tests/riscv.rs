@@ -262,3 +262,55 @@ fn discover_functions_riscv64() {
     assert_eq!(an.insns.len(), 8);
     assert!(!an.insns.contains_key(&0x10_1020));
 }
+
+/// A static file, loaded where it was linked: an ELF64 header, one PT_LOAD of the file at 0x10000, `.text`
+/// (one `ret`) at 0x10080 and `.got` at 0x10088, whose two entries are the address of `.text` and 0. It has
+/// no `.dynamic`.
+fn static_got_elf() -> Vec<u8> {
+    use object::elf::*;
+    let mut f = vec![0u8; 0x80];
+    f.extend(0x0000_8067u32.to_le_bytes()); // 10080 ret
+    f.extend([0; 4]);
+    f.extend(0x10080u64.to_le_bytes()); // 10088 .got
+    f.extend(0u64.to_le_bytes());
+    let load_end = f.len() as u64;
+    let shstrtab = b"\0.text\0.got\0.shstrtab\0";
+    let shstrtab_at = f.len() as u64;
+    f.extend(shstrtab);
+    f.resize(f.len().next_multiple_of(8), 0);
+    // the section headers, as in `reloc_elf`
+    let shoff = f.len() as u64;
+    let heads: [[u64; 10]; 4] = [
+        [0; 10],
+        [1, SHT_PROGBITS.into(), (SHF_ALLOC | SHF_EXECINSTR).into(), 0x10080, 0x80, 4, 0, 0, 4, 0],
+        [7, SHT_PROGBITS.into(), (SHF_ALLOC | SHF_WRITE).into(), 0x10088, 0x88, 0x10, 0, 0, 8, 8],
+        [12, SHT_STRTAB.into(), 0, 0, shstrtab_at, shstrtab.len() as u64, 0, 0, 1, 0],
+    ];
+    for h in heads {
+        f.extend((h[0] as u32).to_le_bytes());
+        f.extend((h[1] as u32).to_le_bytes());
+        f.extend(h[2..6].iter().flat_map(|v| v.to_le_bytes()));
+        f.extend((h[6] as u32).to_le_bytes());
+        f.extend((h[7] as u32).to_le_bytes());
+        f.extend(h[8..].iter().flat_map(|v| v.to_le_bytes()));
+    }
+    let mut h = vec![0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    h.extend([2, 0, 243, 0]); // ET_EXEC, EM_RISCV
+    h.extend(1u32.to_le_bytes()); // e_version
+    h.extend([0x10080, 0x40, shoff].iter().flat_map(|v| v.to_le_bytes())); // e_entry, e_phoff, e_shoff
+    h.extend(5u32.to_le_bytes()); // e_flags: RVC, the double-float ABI
+    h.extend([64u16, 56, 1, 64, 4, 3].iter().flat_map(|v| v.to_le_bytes())); // sizes, counts, e_shstrndx
+    h.extend([1u32, 7].iter().flat_map(|v| v.to_le_bytes())); // PT_LOAD, rwx
+    h.extend([0, 0x10000, 0x10000, load_end, load_end, 0x1000].iter().flat_map(|v| v.to_le_bytes()));
+    f[..h.len()].copy_from_slice(&h);
+    f
+}
+
+/// ElfDefaultGotPltMarkup.processGOT makes the pointers of `.got` whatever the load adjustment: only the
+/// `_DYNAMIC` fix of the first entry wants one, and a `.dynamic`.
+#[test]
+fn got_entries_are_pointers_in_a_static_file_riscv64() {
+    let img = Image::from_elf(&static_got_elf()).unwrap();
+    assert_eq!((img.lang.id, img.elf_adjust), ("RISCV:LE:64:default", 0));
+    assert_eq!(img.elf_pointers, [(0x10088, 0x10080)]);
+}

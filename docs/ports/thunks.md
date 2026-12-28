@@ -60,19 +60,20 @@ edits"); none saved a wrong edit.
 | 4 | `noreturn <addr> end` is read at the function's last end | fixed: the record names the end | `no_return_facts_of_a_thunk_marked_before_it_was_one` (the record), `pattern_marks_and_labels_replay` |
 | 5 | The function a pattern's thunk makes at its target has no record, and `Project::owners` misses its body | fixed | `a_pattern_thunk_an_edit_takes_off_stays_off_mips` |
 | 6 | `first_thunk` misses a function of one jump that an edit made | left, as on master ("Left out") | none |
-| 7 | RISC-V: no `.got` pointers in a file loaded where it was linked | fixed (`84ce39f4a8`) | none: one needs a relocation context |
+| 7 | RISC-V: no `.got` pointers in a file loaded where it was linked | fixed (`84ce39f4a8`) | `got_entries_are_pointers_in_a_static_file_riscv64` (`tests/riscv.rs`: a hand-made ELF through the loader) |
 | 8 | `rethunk` makes the target before it checks that the body overlaps another function | fixed | `a_body_over_another_function_makes_no_thunk` |
-| 9 | The thunks of start patterns: the functions made and cut reach no function analyzer, and they ran before the no-return marks of the bodies | fixed: the driver makes them | none |
+| 9 | The thunks of start patterns: the functions made and cut reach no function analyzer, and they ran before the no-return marks of the bodies | fixed: the driver makes them | none: it needs an image where a `thunk="true"` pattern alone makes the function at its target, and where a function analyzer or a no-return mark changes that function in a way the result shows; not built |
 | 10 | A jump through a pointer with two targets is a thunk | fixed (`jump_more`) | `a_jump_with_two_targets_is_no_thunk`; not the second target as the constant walk records it |
 | 11 | An import thunk of more than one instruction shows as a plain function | left, as on master ("Left out") | none |
-| 12 | A cleared jump through a pointer keeps its reference | fixed | none |
+| 12 | A cleared jump through a pointer keeps its reference | fixed | `a_cleared_jump_loses_its_references` (`store.rs`) |
 | 13 | A walk that went backwards could panic `pattern_thunk` | a guard | none: no input is known that gets there |
 
 The reviewer's programs, on `ac77c88bdb` and on master's library: every sequence of 1, 2 and 3 edits (1,331,000
 of length 3) and 250,000 random ones of 6 and 10, in one session and in one per edit. None is refused on the
 branch that master saves (before: 32 of length 3), none differs silently, and 150,000 stores in master's format
 read the same on both. A store written by `814cd864db` or `9a643d19df` with the three-field `noreturn <addr> end`
-is an "unknown record" now; neither commit was merged.
+is an "unknown record" now, an error and no edit dropped (`an_end_record_without_its_end_is_an_error`); neither
+commit was merged, so it has no reader.
 
 ## Left out
 
@@ -104,7 +105,7 @@ Each has a `lean:` comment at the code.
 ## Results (2026-12-28, `ac77c88bdb` against master `0f7747edaf`)
 
 Measured once on the final code, on the desktop. `cargo fmt --check` and clippy `-D warnings` pass;
-`cargo test --release`: 390 -> 407 passed, 0 failed, 1 ignored. Superseded: the heading "2026-12-27,
+`cargo test --release`: 390 -> 410 passed, 0 failed, 1 ignored (407 on `ac77c88bdb`; three tests of the review fixes came after). Superseded: the heading "2026-12-27,
 `814cd864db`" and "390 -> 401 passed". Every number of mercs2 and of the samples below is the same on
 `814cd864db` and on `ac77c88bdb`, and no function of mercs2 came or went between the two; the time is the one
 that moved.
@@ -128,13 +129,22 @@ that moved.
   - 0x255f930 is a SecuROM stub: the function at 0x4e2620 is one `JMP [0x24d7f7c]`, the slot lies in the
     writable block `.securom`, and Java's constants give the jump a COMPUTED_JUMP reference, so the Reference
     analyzer makes the function a thunk and its target a function. Here the jump has the reference too when
-    `reference_thunks` comes to it, and `is_thunk` holds, but there is no instruction at 0x255f930 yet: the
-    constant walk records the reference and does not disassemble its target, so `referenced_function` makes no
-    function, as Java's `getReferencedFunction` makes none where the target has no instruction
-    (`CreateThunkFunctionCmd.java:361`). The code comes later and nothing asks again. Seen with prints in a
-    throwaway build (`rust/target/w2-thunks/dbg.sh`). Not fixed: the code at the target of such a reference
-    would have to be disassembled where the walk makes it, as Java's is by then. Master made the thunk from the
-    slot's word, without the reference. Superseded: "for this one the walk makes no reference".
+    `reference_thunks` comes to it, and `is_thunk` holds, but there is no instruction at 0x255f930, so
+    `referenced_function` makes no function, as Java's `getReferencedFunction` makes none where the target has
+    no instruction (`CreateThunkFunctionCmd.java:361`). The constant walk does disassemble the target of a
+    reference it makes, where nothing stands there (`take_references`), as Java does
+    (`ConstantPropagationContextEvaluator.evaluateReference`, java:225-233, which asks `getUndefinedDataAt`).
+    At that moment an instruction of three bytes at 0x255f92f covers the address: code that fell through
+    from the bytes after `CALL 0x1b950a0` at 0x255f915, the dispatcher that does not return. Java has no
+    instruction at 0x255f91a-0x255f92f, and the final listing here has none; the code at 0x255f930 comes once
+    they are cleared, and nothing asks for the thunk again. So the cause is that of the instructions below:
+    the fall-through after a call to the dispatcher, which stands here at a moment when Java's does not, and
+    that order is not traced. No rule was changed: to disassemble over the instruction would be against
+    Java's. Seen with prints in throwaway builds (`rust/target/w2-thunks/dbg.sh`, `dbg2.sh`). Master made the
+    thunk from the slot's word, without the reference. Superseded: "for this one the walk makes no
+    reference"; and, of `17c57f0271`, "the constant walk records the reference and does not disassemble its
+    target" with "Not fixed: the code at the target of such a reference would have to be disassembled where
+    the walk makes it".
   - 0x1fa79c8: the code is gone, not the function alone. The 22 instructions at 0x1fa79a6-0x1fa79fb are referred
     to from 0x256d0c2 and 0x256d0c8 only, in master's references and in Java's, and those two lie in the
     `.securom` run at 0x256d0a0, one of the runs lost below. Java makes the function with a `CreateFunctionCmd`
