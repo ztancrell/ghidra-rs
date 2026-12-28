@@ -110,6 +110,12 @@ The reviewers' programs on the fixed library (`rust/target/w2-thunks/review2/`),
   ones): 0 refused, the outputs those of `ac77c88bdb`.
 - 187,652 stores that master's library wrote read the same on master and now: functions, thunks, flags, bodies.
 
+Measured on `78737cdb32`, the commit of these fixes: `cargo test --release` 415 passed, 0 failed, 1 ignored (410
+before, and the five tests of the table); fmt and clippy pass. The analysis without edits gives what
+`4c1d066ab0` gave: the functions, instructions, references and purges of mercs2, `ls` and `ls-arm64` are the
+same lists, and so are the start search samples and their thunks, the C rows (387 of 408 fair, 266 and 262 of
+499), one thread against many and the 57 m8 bars. So the numbers under "Results" below stand.
+
 Not fixed, and the same on master: `finish` refuses many sessions with an edit after a `clear` of code that a
 function holds ("bodies differ"), and a function made whose entry is cleared afterwards ("no instruction
 there"). These are most of the 151,690.
@@ -148,7 +154,7 @@ Each has a `lean:` comment at the code.
 ## Results (2026-12-28, `ac77c88bdb` against master `0f7747edaf`)
 
 Measured once on the final code, on the desktop. `cargo fmt --check` and clippy `-D warnings` pass;
-`cargo test --release`: 390 -> 410 passed, 0 failed, 1 ignored (407 on `ac77c88bdb`; three tests of the review fixes came after). Superseded: the heading "2026-12-27,
+`cargo test --release`: 390 -> 410 passed, 0 failed, 1 ignored (407 on `ac77c88bdb`; three tests of the review fixes came after; 415 on `78737cdb32`, with the five tests of the second review). Superseded: the heading "2026-12-27,
 `814cd864db`" and "390 -> 401 passed". Every number of mercs2 and of the samples below is the same on
 `814cd864db` and on `ac77c88bdb`, and no function of mercs2 came or went between the two; the time is the one
 that moved.
