@@ -417,12 +417,35 @@ fn vftable_data(img: &Image, an: &Analysis) -> BTreeMap<u64, Result<VfData, ()>>
 struct Target {
     /// bytes of the last read or write with a size (constant propagation's `createData`)
     size: u64,
+    /// every size seen, four bits each, the last one seen lowest
+    sizes: u32,
     /// a write among the first 100 references (`MappedEntry.getMutabilityOfAddress`)
     write: bool,
     refs: u64,
     /// of `refs`, the memory operands of a computed jump or call through them (`JMP [slot]`:
     /// Ghidra's INDIRECTION reference, neither a read nor a write)
     indirect: u64,
+}
+
+impl Target {
+    /// A read or write of `size` bytes (1 to 8) at the address.
+    fn sized(&mut self, size: u64) {
+        let (mut rest, mut shift, mut seen) = (0, 0, self.sizes);
+        while seen != 0 {
+            if u64::from(seen & 0xf) != size {
+                rest |= (seen & 0xf) << shift;
+                shift += 4;
+            }
+            seen >>= 4;
+        }
+        self.sizes = rest << 4 | size as u32;
+        self.size = size;
+    }
+
+    /// The sizes seen, the last one first.
+    fn seen(self) -> impl Iterator<Item = u64> {
+        (0..8).map(move |i| u64::from(self.sizes >> (4 * i) & 0xf)).take_while(|&s| s != 0)
+    }
 }
 
 /// Data the Reference analyzer defines at a reference target.
@@ -1763,7 +1786,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
             t.indirect += u64::from(i.slot == Some(r) && matches!(i.flow, Flow::JumpInd | Flow::CallInd));
             for &(_, size, write) in sized.iter().filter(|x| x.0 == r) {
                 if (1..=8).contains(&size) {
-                    t.size = size;
+                    t.sized(size);
                 }
                 t.write |= write && t.refs <= 100;
             }
@@ -1794,7 +1817,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
                 let t = targets.entry(x).or_default();
                 t.refs += 1;
                 if (1..=8).contains(&size) {
-                    t.size = size.into();
+                    t.sized(size.into());
                 }
                 t.write |= write && t.refs <= 100;
             }
@@ -2270,10 +2293,13 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         // room for the data constant propagation sizes: `createData`
         // (ConstantPropagationContextEvaluator.java:292-362) asks only for undefined data starting
         // at the address and clears the undefined data in its way (CLEAR_ALL_UNDEFINED_CONFLICT_DATA),
-        // so a plain reference inside becomes offcut and has no data of its own; an instruction, a
-        // data-type or the block's end there keeps the data from being made
+        // so a plain reference inside becomes offcut and has no data of its own. An instruction or the
+        // block's end there keeps the data from being made (the exception of DataUtilities.createData).
+        // A pointer or a string inside is made later, by the Reference analyzer, which clears the sized
+        // data again (OperandReferenceAnalyzer.clearAllUndefined, java:890-921): the same single byte.
+        // A vftable inside is taken the same way (its order in Java was not read)
         // lean: the lower address wins whatever the order; Java goes by the order the accesses were
-        // walked in where three sized accesses overlap in a chain, or one address has two sizes
+        // walked in where three sized accesses overlap in a chain
         let room = |size: u64| {
             let end = a.saturating_add(size);
             let inside = |x: &u64| !outside.contains(x) && !defs.contains_key(x) && !rtti.contains_key(x);
@@ -2281,7 +2307,21 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
                 && (a + 1..end).all(|x| ex.range_at(x).is_none() && ex.insn_at(x).is_none())
                 && img.block_of(a).is_some_and(|s| end <= s.addr + s.data.len() as u64)
         };
-        let sized = targets.get(&a).map_or(0, |t| t.size);
+        // an import's slot inside is a pointer the loader made: `createData` fails on it
+        // (DataUtilities.checkEnoughSpace), also where no reference lies between
+        let free = |size: u64| !(a + 1..a.saturating_add(size)).any(|x| img.imports.contains_key(&x));
+        // lean: one size seen: that size. Several: the last one seen that ends before the next
+        // reference, as the order here (instruction addresses, then the walks) is not the order of
+        // Java's walks, whose last access wins (java:292-297, 356); a wide access seen last here
+        // would take a neighbor Java keeps (mercs2's 0xb93b78: 4 and 8 bytes, 0xb93b7c behind it).
+        // The upgrade is the sized accesses in the order of `constprop.rs`'s walks
+        let mut seen = targets.get(&a).map_or(Target::default(), |t| *t).seen();
+        let sized = match (seen.next(), seen.next()) {
+            (Some(s), None) => Some(s).filter(|&s| free(s) && (a + s <= next || room(s))),
+            (Some(s), Some(t)) => [s, t].into_iter().chain(seen).find(|&s| a + s <= next && free(s)),
+            _ => None,
+        }
+        .unwrap_or(0);
         let def = defs.get(&a).filter(|d| rtti.range(a + 1..a.saturating_add(d.len(ex.ptr))).next().is_none());
         let (name, size, ty) = match def {
             Some(Def::Ptr(to)) if img.is_elf() => {
@@ -2318,9 +2358,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
                 writeln!(out, "string\t{a:x}\t{len}\t{plain}")?;
                 (format!("{label}_{a:08x}"), *len, ty)
             }
-            None if sized >= 1 && (a + sized <= next || room(sized)) => {
-                (format!("DAT_{a:08x}"), sized, ex.typeref(&format!("undefined{sized}")))
-            }
+            None if sized >= 1 => (format!("DAT_{a:08x}"), sized, ex.typeref(&format!("undefined{sized}"))),
             None => (format!("DAT_{a:08x}"), 1, undefined.clone()),
         };
         writeln!(out, "data\t{a:x}\t{size}\t{}", ex.symbol_xml(&name, a, size, &ty))?;
@@ -2653,7 +2691,46 @@ mod tests {
         let facts = facts(&img, &an, &sl);
         assert!(facts.contains("data\t402010\t4\t"), "the read of four bytes");
         assert!(!facts.contains("DAT_00402011"), "the byte inside is offcut");
-        assert!(facts.contains("data\t402022\t1\t"), "a pointer inside keeps the data from being made");
+        assert!(facts.contains("data\t402022\t1\t"), "a pointer inside is made later and leaves one byte");
+    }
+
+    /// Two sizes at one address: Java keeps the one its walk saw last (`createData`, java:292-297,
+    /// 356). The order here is not Java's, so the last one that ends before the next reference
+    /// stays, and that reference keeps its own data.
+    #[test]
+    fn two_sizes_at_one_address_leave_the_reference_behind_them() {
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        // MOVZX EAX,byte ptr [0x402010]; MOV EAX,[0x402010]; MOV CL,[0x402011]
+        let mut text = vec![0x0f, 0xb6, 0x05, 0x10, 0x20, 0x40, 0, 0xa1, 0x10, 0x20, 0x40, 0];
+        text.extend([0x8a, 0x0d, 0x11, 0x20, 0x40, 0]);
+        // MOV AX,[0x402020]; MOV EAX,[0x402020]; MOV CL,[0x402022]; RET
+        text.extend([0x66, 0xa1, 0x20, 0x20, 0x40, 0, 0xa1, 0x20, 0x20, 0x40, 0]);
+        text.extend([0x8a, 0x0d, 0x22, 0x20, 0x40, 0, 0xc3]);
+        let img = text_and_data(text, vec![0; 0x40]);
+        let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+        let facts = facts(&img, &an, &sl);
+        assert!(facts.contains("data\t402010\t1\t"), "one byte, then four: the byte fits");
+        assert!(facts.contains("DAT_00402011"), "the byte behind it");
+        assert!(facts.contains("data\t402020\t2\t"), "two bytes, then four: the two fit");
+        assert!(facts.contains("DAT_00402022"), "the byte behind them");
+    }
+
+    /// An import's slot is a pointer before constant propagation runs: sized data does not reach
+    /// over it, with or without a reference between (`DataUtilities.checkEnoughSpace`).
+    #[test]
+    fn a_sized_read_does_not_reach_over_an_import_slot() {
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        // MOV EAX,[0x402012]; MOV EAX,[0x402022]; MOV CL,[0x402023]; RET
+        let mut text = vec![0xa1, 0x12, 0x20, 0x40, 0, 0xa1, 0x22, 0x20, 0x40, 0];
+        text.extend([0x8a, 0x0d, 0x23, 0x20, 0x40, 0, 0xc3]);
+        let mut img = text_and_data(text, vec![0; 0x40]);
+        for slot in [0x402014, 0x402024] {
+            img.imports.insert(slot, ("KERNEL32.DLL".into(), "ExitProcess".into()));
+        }
+        let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+        let facts = facts(&img, &an, &sl);
+        assert!(facts.contains("data\t402012\t1\t"), "no reference between");
+        assert!(facts.contains("data\t402022\t1\t"), "a reference between");
     }
 
     /// The label of a UTF-16 string has its characters, in the byte order of the program.
