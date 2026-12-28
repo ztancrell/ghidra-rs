@@ -295,6 +295,24 @@ impl Analysis {
         }
     }
 
+    /// The thunk that goes with the function `f`: FunctionManagerDB.doRemoveFunction (FunctionManagerDB.java:396,
+    /// `if (thunks.hasNext())`) removes one of its thunks, the first of the thunk table; the others are
+    /// plain functions from then on, also when `f` is made again.
+    // lean: the first by address; Java's table is in the order of the symbol ids, so of the time the functions
+    // were made. Upgrade: that order kept in the analysis
+    pub(crate) fn first_thunk(&self, f: u64) -> Option<u64> {
+        self.thunk_of.iter().find(|&(_, &t)| t == f).map(|(&g, _)| g)
+    }
+
+    /// CreateFunctionCmd.resolveThunk for a function an edit makes: the function it is a thunk of.
+    // lean: the target must be a function already; Java makes it. Upgrade: `Project::create_function` there first
+    pub(crate) fn thunk_target(&self, f: u64) -> Option<u64> {
+        match self.thunked_addr(f, true)? {
+            Thunked::At(t) if self.funcs.contains(&t) && self.thunked_end(t) != f => Some(t),
+            _ => None,
+        }
+    }
+
     /// `f`, with this body, is a thunk of the import of `slot`. The body of a lone `JMP [slot]` says so
     /// itself (`slot_thunk`); a longer one is kept in `ext_thunks`.
     fn import_thunk(&mut self, f: u64, body: &[u64], slot: u64) {

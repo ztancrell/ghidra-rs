@@ -16,6 +16,8 @@
 //! ghidra-rs-store 2 binary 0x<16 hex> seeds 0x<16 hex>
 //! clear <first>-<last>               instructions overlapping the range are removed
 //! noreturn <addr> on|off             the no-return flag of a function (or import slot)
+//! noreturn <addr> end                the flag is that of the function it was made a thunk of: the records
+//!                                    before this one say nothing of it
 //! switch <jump> <target>...          the targets of a computed jump
 //! code <addr>                        disassemble from here (flow is followed)
 //! override <addr> call_return|none   the flow override of an instruction
@@ -68,6 +70,8 @@ impl Basis {
 pub enum Step {
     Clear(u64, u64),
     NoReturn(u64, bool),
+    /// a function made a thunk of one that a start pattern marked (`noreturn <addr> end`)
+    NoReturnEnd(u64),
     Code(u64),
     Switch(u64, Vec<u64>),
     /// true: CALL_RETURN, false: none
@@ -108,6 +112,7 @@ impl std::fmt::Display for Store {
             match step {
                 Step::Clear(lo, hi) => writeln!(f, "clear{}", ranges(&[(*lo, *hi)]))?,
                 Step::NoReturn(a, on) => writeln!(f, "noreturn 0x{a:08x} {}", if *on { "on" } else { "off" })?,
+                Step::NoReturnEnd(a) => writeln!(f, "noreturn 0x{a:08x} end")?,
                 Step::Code(a) => writeln!(f, "code 0x{a:08x}")?,
                 Step::Switch(a, targets) => {
                     let t = targets.iter().fold(String::new(), |s, t| s + &format!(" 0x{t:08x}"));
@@ -191,6 +196,7 @@ impl Store {
             let step = match fields.as_slice() {
                 ["clear", r] => Some(range(r).map(|(lo, hi)| Step::Clear(lo, hi))?),
                 ["noreturn", a, v @ ("on" | "off")] => Some(Step::NoReturn(addr(a)?, *v == "on")),
+                ["noreturn", a, "end"] => Some(Step::NoReturnEnd(addr(a)?)),
                 ["switch", a, t @ ..] if !t.is_empty() => {
                     Some(Step::Switch(addr(a)?, t.iter().map(|t| addr(t)).collect::<Result<_, _>>()?))
                 }
@@ -284,6 +290,7 @@ impl Store {
             match *step {
                 Step::Clear(lo, hi) => touched.extend(clear_insns(an, lo, hi)),
                 Step::NoReturn(a, on) => drop(if on { an.noreturn.insert(a) } else { an.noreturn.remove(&a) }),
+                Step::NoReturnEnd(_) => {}
                 Step::Code(a) => {
                     an.disassemble(img, sl, &[a], false);
                     need_insn(an, "code", a)?;
@@ -334,11 +341,16 @@ impl Store {
         let mut marked: BTreeSet<u64> = BTreeSet::new();
         let mut done: BTreeSet<u64> = BTreeSet::new();
         for step in self.steps.iter().rev() {
-            if let Step::NoReturn(f, on) = *step {
-                marked.insert(f);
-                if done.insert(an.thunked_end(f)) {
-                    marked.extend(an.set_noreturn(f, on));
+            match *step {
+                Step::NoReturn(f, on) => {
+                    marked.insert(f);
+                    if done.insert(an.thunked_end(f)) {
+                        marked.extend(an.set_noreturn(f, on));
+                    }
                 }
+                // while it is one: a later record may say it is none
+                Step::NoReturnEnd(f) if an.thunk_of.contains_key(&f) => drop(done.insert(an.thunked_end(f))),
+                _ => {}
             }
         }
         for &f in self.thunks.keys() {
@@ -648,13 +660,23 @@ impl<'a> Project<'a> {
             if !again {
                 self.store.functions.insert(a, true);
             }
-            let split = self.owners_of([a]);
-            self.rebody(split.into_iter().chain([a]));
-            // and with it the thunk it was there: a record says what it is here, by its code. An
-            // import's needs none, the analysis keeps no link for it
-            let t = self.thunked(a);
-            if again && t.is_none_or(|t| self.an.funcs.contains(&t)) {
-                let t = t.filter(|&t| self.an.thunked_end(t) != a);
+            let split: BTreeSet<u64> = self.owners_of([a]).into_iter().chain([a]).collect();
+            if again {
+                // no record says it was gone, so one says its body is made anew, and those it cuts
+                self.store.steps.extend(split.iter().map(|&f| Step::Reflow(f)));
+            }
+            self.rebody(split);
+            if !again {
+                // the label, the mark and the thunk of a start pattern, as `Store::apply` gives them
+                let made = BTreeSet::from([a]);
+                self.an.start_at_made(self.img, self.sl, &made).expect("the pattern files `Analysis::run` read");
+            }
+            // the thunk its code makes it (CreateFunctionCmd.resolveThunk). Where analysis has the
+            // function a record says what it is here; where not, one of a single jump needs none.
+            // An import's needs none, the analysis keeps no link for it
+            let (lone, t) = (self.thunked(a), self.an.thunk_target(a));
+            if again && lone.is_none_or(|t| self.an.funcs.contains(&t)) || lone.is_none() && t.is_some() {
+                let t = t.or(lone).filter(|&t| self.an.thunked_end(t) != a);
                 self.set_thunk(a, t).expect("a function that makes no loop");
             }
         }
@@ -673,7 +695,12 @@ impl<'a> Project<'a> {
         self.store.thunks.remove(&f);
         self.an.fixed_bodies.remove(&f);
         self.an.thunks.remove(&f);
-        // its thunks are plain functions from here on, with a record that says so
+        // FunctionManagerDB.java:396: the first of its thunks goes with it. The others are plain functions
+        // from here on, with a record that says so
+        if let Some(first) = self.an.first_thunk(f) {
+            self.an.thunk_of.remove(&first);
+            self.remove_function(first);
+        }
         let thunks: Vec<u64> = self.an.thunk_of.iter().filter(|(_, &t)| t == f).map(|(&g, _)| g).collect();
         for g in thunks.into_iter().filter(|g| self.an.funcs.contains(g)).collect::<Vec<u64>>() {
             self.set_thunk(g, None).expect("no thunk, no loop");
@@ -712,6 +739,12 @@ impl<'a> Project<'a> {
             let differs = |g: &u64| an.noreturn.contains(g) != on || !on && an.start_noreturn.contains(g);
             if an.flag_group(f).iter().any(differs) {
                 self.set_noreturn(f, on);
+            }
+        } else {
+            // a start pattern marked the end, and the flag stays: no older record of these may change it
+            let group = an.flag_group(f);
+            if self.store.steps.iter().any(|s| matches!(s, Step::NoReturn(g, _) if group.contains(g))) {
+                self.store.steps.push(Step::NoReturnEnd(f));
             }
         }
         Ok(())
@@ -770,6 +803,17 @@ impl<'a> Project<'a> {
             let (a, b): (BTreeSet<u64>, BTreeSet<u64>) = (a.into_iter().collect(), b.into_iter().collect());
             a.symmetric_difference(&b).next().copied()
         };
+        let start_marks = |an: &Analysis| an.start_noreturn.iter().copied().collect::<Vec<u64>>();
+        let labels = live
+            .start_labels
+            .iter()
+            .find(|(a, l)| base.start_labels.get(a) != Some(l))
+            .or_else(|| base.start_labels.iter().find(|(a, _)| !live.start_labels.contains_key(a)));
+        let thunks = live
+            .thunk_of
+            .iter()
+            .find(|(f, t)| base.thunk_of.get(f) != Some(t))
+            .or_else(|| base.thunk_of.iter().find(|(f, _)| !live.thunk_of.contains_key(f)));
         let keys = |an: &Analysis| an.insns.keys().copied().collect::<Vec<u64>>();
         let differs = [
             ("instructions", first(keys(live), keys(&base))),
@@ -778,6 +822,9 @@ impl<'a> Project<'a> {
                 "no-return flags",
                 first(live.noreturn.iter().copied().collect(), base.noreturn.iter().copied().collect()),
             ),
+            ("marks of start patterns", first(start_marks(live), start_marks(&base))),
+            ("labels", labels.map(|(&a, _)| a)),
+            ("thunks", thunks.map(|(&f, _)| f)),
             ("switch targets", first(live.tables.keys().copied().collect(), base.tables.keys().copied().collect())),
             ("switch targets", live.tables.iter().find(|(a, t)| base.tables.get(a) != Some(t)).map(|(&a, _)| a)),
             ("bodies", first(live.bodies.keys().copied().collect(), base.bodies.keys().copied().collect())),

@@ -57,7 +57,10 @@ impl Analysis {
             if !self.funcs.contains(&t) && !img.imports.contains_key(&t) {
                 return Err(format!("thunk 0x{f:08x} 0x{t:08x}: no function at 0x{t:08x}"));
             }
+            // the thunk it is so far does not count: the new one takes its place
+            let old = self.thunk_of.remove(&f);
             if self.thunked_end(t) == f {
+                self.thunk_of.extend(old.map(|old| (f, old)));
                 return Err(format!("thunk 0x{f:08x} 0x{t:08x}: a loop of thunks"));
             }
             self.thunk_of.insert(f, t);
@@ -69,8 +72,8 @@ impl Analysis {
     }
 
     /// The function at `f` is gone after an edit: it is no thunk, and nothing is a thunk of it.
-    // lean: its thunks stay plain functions, where FunctionManagerDB.removeFunction removes them too.
-    // Upgrade: remove them, with a record each
+    // FunctionManagerDB.doRemoveFunction removes the first of its thunks too (java:396): `first_thunk`,
+    // which the callers remove, with a record in a store
     pub(crate) fn unthunk(&mut self, f: u64) {
         self.thunk_of.retain(|&k, t| k != f && *t != f);
     }

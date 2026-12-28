@@ -818,11 +818,13 @@ impl Analysis {
         }
     }
 
-    /// FunctionManagerDB.removeFunction, with the thunks of the function (doRemoveFunction).
+    /// FunctionManagerDB.removeFunction, with the first thunk of the function (doRemoveFunction: `first_thunk`).
     fn remove_function(&mut self, f: u64, cx: &mut Repair) {
-        let thunks: Vec<u64> = self.thunk_of.iter().filter(|&(_, &t)| t == f).map(|(&th, _)| th).collect();
-        for th in thunks {
-            self.remove_function(th, cx);
+        let first = self.first_thunk(f);
+        self.unthunk(f);
+        self.ext_thunks.remove(&f);
+        if let Some(first) = first {
+            self.remove_function(first, cx);
         }
         if let Some(body) = self.bodies.remove(&f) {
             for a in body {

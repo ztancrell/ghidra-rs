@@ -448,3 +448,73 @@ fn a_function_made_again_keeps_its_thunk_on_replay() {
         }
     }
 }
+
+// Function.setThunkedFunction refuses a loop also where the function is a thunk already: G of N, then N
+// of G; the thunk it was stays.
+#[test]
+fn a_thunk_made_another_ones_makes_no_loop() {
+    let (img, sl) = (thunks(), Sleigh::load(&Sleigh::sla_path("x86")).unwrap());
+    let base = marked(&img, &sl, &[], &[]);
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    p.set_thunk(G, Some(N)).unwrap();
+    assert!(p.set_thunk(N, Some(G)).is_err_and(|e| e.contains("loop")));
+    assert!(p.set_thunk(N, Some(N)).is_err());
+    assert_eq!(p.an.thunk_of, [(G, N), (N, E), (HI, E)].into());
+    p.finish(base).unwrap();
+}
+
+// FunctionManagerDB.doRemoveFunction: the first thunk goes with the function, the others are plain, and
+// stay so when it is made again.
+#[test]
+fn a_function_takes_its_first_thunk_with_it() {
+    let (img, sl) = (thunks(), Sleigh::load(&Sleigh::sla_path("x86")).unwrap());
+    let base = marked(&img, &sl, &[], &[]);
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    p.remove_function(E);
+    assert!([E, G].iter().all(|f| !p.an.funcs.contains(f)));
+    assert!([N, HI].iter().all(|f| p.an.funcs.contains(f) && p.thunked(*f).is_none()));
+    assert!(p.create_function(E));
+    assert_eq!([N, HI].map(|f| p.thunked(f)), [None; 2]);
+    let store = p.finish(base.clone()).unwrap().to_string();
+    assert!(store.contains("function 0x00401010 remove"), "{store}");
+    // a store of before says of the function alone that it is gone
+    let an = replay("function 0x00401020 remove\nthunk 0x00401010 off\n", &base, &img, &sl).unwrap();
+    assert!(an.funcs.contains(&G) && !an.funcs.contains(&E));
+}
+
+// CreateFunctionCmd.resolveThunk: a thunk of more than one instruction (N: NOP; JMP E) is one again, and
+// one a store makes is one at once.
+#[test]
+fn a_longer_thunk_made_again_is_a_thunk() {
+    let (img, sl) = (thunks(), Sleigh::load(&Sleigh::sla_path("x86")).unwrap());
+    let base = marked(&img, &sl, &[], &[]);
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    p.remove_function(N);
+    assert!(p.create_function(N));
+    assert_eq!(p.thunked(N), Some(E));
+    let store = p.finish(base.clone()).unwrap();
+    assert_eq!(
+        replay(store.to_string().split_once('\n').unwrap().1, &base, &img, &sl).unwrap().thunk_of,
+        base.thunk_of
+    );
+    let base = Analysis::run(&img, &sl, &[E, M], true).unwrap();
+    assert!(!base.funcs.contains(&N) && base.insns.contains_key(&N));
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    assert!(p.create_function(N));
+    assert_eq!(p.thunked(N), Some(E));
+    p.finish(base).unwrap();
+}
+
+// A body analysis cut and the flow from the entry differ: a function made again has the flow's, live and
+// on replay (`reflow`).
+#[test]
+fn a_function_made_again_has_the_same_body_on_replay() {
+    let (img, sl) = (thunks(), Sleigh::load(&Sleigh::sla_path("x86")).unwrap());
+    let mut base = marked(&img, &sl, &[], &[]);
+    base.bodies.insert(C, vec![C]); // less its RET
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    p.remove_function(C);
+    assert!(p.create_function(C));
+    assert_eq!(p.an.bodies[&C].len(), 2);
+    p.finish(base).unwrap();
+}
