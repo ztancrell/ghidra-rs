@@ -4,7 +4,8 @@ Branch `m3-silent17`, on master `0f7747edaf`. Desktop, 2026-12-27. The row is th
 [plain-parity.md](plain-parity.md): ghidra-rs prints C from its own analysis of mercs2, Java 12.3 from its
 own auto-analysis (`rust/target/ghidra-ref-plain`), 408 of the 500 functions of M500 exist in Java.
 
-Before: 386 of 408 identical (5 loud, 17 silent). Now: 390 of 408 (5 loud, 13 silent).
+Before: 386 of 408 identical (5 loud, 17 silent). Now: 388 of 408 (5 loud, 15 silent); 390 after the first
+fix, see "After the review" for what the review changed.
 
 ## The cause of each
 
@@ -14,7 +15,7 @@ differs with Java's own facts too (the ceiling row, 405 of 408).
 | address | kind | first line that differs (Java, then ghidra-rs) | cause | Java or C++ class | group | state |
 |---|---|---|---|---|---|---|
 | 0x40ff50 | silent | `DAT_0040fb97`, `_DAT_0040fb97` | facts, data: a 4-byte read with another reference (0x40fb98) inside got one byte | `ConstantPropagationContextEvaluator.createData` (java:292-362) | data size | **fixed** |
-| 0x5c0a40 | silent | `DAT_00ed9f80 = local_10`, `_DAT_00ed9f80 = local_10` | the same: 0xed9f81 and 0xed9f82 are referenced inside `DAT_00ed9f80` | the same | data size | **fixed** |
+| 0x5c0a40 | silent | `DAT_00ed9f80 = local_10`, `_DAT_00ed9f80 = local_10` | the same: 0xed9f81 and 0xed9f82 are referenced inside `DAT_00ed9f80` | the same | data size | fixed, then open again: `DAT_00ed9f84` is read with 2 and 4 bytes and 0xed9f87 lies inside; see "After the review" |
 | 0x5cdfe0 | silent | `DAT_00df8c00`, `_DAT_00df8c00` | the same: 0xdf8c01 inside `DAT_00df8c00` | the same | data size | **fixed** |
 | 0x5dce80 | silent | `DAT_00df8c00`, `_DAT_00df8c00` | the same | the same | data size | **fixed** |
 | 0x4ceea0 | silent | `DAT_012466ac = DAT_012466ac & uVar5`, `DAT_012466ac._0_2_ = ...` | facts, data, two causes. `DAT_012466ac` is 2 bytes in Java and 4 here: seven instructions name it, six with 2 bytes and `MOV EDX,[0x12466ac]` at 0x5eb01a with 4; Java's last `createData` was a 2-byte one, here the 4-byte one comes last (which walk brings it last was not found). And `PUSH 0x24d45f9` at 0x4d618e has a reference and `DAT_024d45f9` in Java, none here | `createData` (the last access wins at one address); the reference of the pushed constant was not traced to a class | data size | open |
@@ -48,8 +49,11 @@ with two overlapping accesses the lower address has the data whatever the order.
 
 The facts gave a sized `DAT_` one byte as soon as any reference target lay inside it. Now the size holds
 when everything inside is a plain reference; an instruction, a data type (a pointer, a string, a vftable)
-or the end of the block inside still leaves one undefined byte, as the exception of
-`DataUtilities.createData` does in Java. The targets inside get no `data` record (they are offcut).
+or the end of the block inside still leaves one undefined byte. For an instruction and the end of the block that is the exception of
+`DataUtilities.createData`. A pointer or a string is made later by the Reference analyzer, which clears the sized
+data again (`OperandReferenceAnalyzer.clearAllUndefined`, java:890-921): the same single byte, for another reason.
+Superseded: "as the exception of `DataUtilities.createData` does in Java" for all of them. The targets inside get
+no `data` record (they are offcut).
 
 - `rust/ghidra-rs/src/factsout.rs`, the closure `room` in the data loop of `write`.
 - Test: `a_sized_read_keeps_its_size_over_a_reference_inside` (failed before).
@@ -93,3 +97,66 @@ Not run: mercs2's function counts (30,353 / 58 / 331) and the references, as the
   instructions lie outside bodies and index memory with a register, so the data symbols at those bases
   could be marked not derived. Not done: it would turn many equal functions loud.
 - The stack-variable group has no general sign: the facts cannot tell that Java's walk saw another depth.
+
+## After the review (2026-12-28)
+
+An independent review of `0f7747edaf..5011629bf3` found that the first fix trusted the size kept at an
+address, and that size is the last one in the order of the facts, not of Java's walks. Five `data` records
+Java has went missing, and nine functions outside M500 moved away from the C printed with Java's facts
+(0x5317b0: `DAT_00ed8718` got 8 bytes, Java has 1). Three commits answer it.
+
+- **Several sizes at one address** (`93539fc391`, `factsout.rs`, `Target::sized` and the `lean:` note in the
+  data loop). One size seen: as before. Several: the last one seen that ends before the next reference.
+  0xb93b78 and 0xdfbc00 (4 and 8 bytes) are `undefined4` with their neighbors, as in Java. Not Java's rule:
+  Java keeps the size of the last access its walk reaches.
+- **An import's slot inside the size** (the same commit): no sized data over it, with or without a
+  reference between.
+- **A zero read back from the stack** (`cb132458d1`, `analysis/disasm.rs`, the `load` closure of the fold).
+  The 8 bytes at 0xed8718 came from `XOR EBP,EBP`, `MOV [ESP + 0x18],EBP` at 0x5317c2 and a read of that
+  slot at 0x53188c: the fold took the 0 as the index of `[EDX + 0xed8718]`. Java's
+  `VarnodeContext.getValue` returns null for a constant 0 or -1 loaded from a symbolic space.
+- The 4 bytes at 0xb6695c came from `REP MOVSD` at 0x9c318f after 1-byte reads at 0x9c314e and 0x9c3170 in
+  the same function (0x9c3090); with the rule for several sizes it is 1 byte, as in Java. Why Java's walk
+  sizes none of them was not traced.
+
+Tests: `two_sizes_at_one_address_leave_the_reference_behind_them`,
+`a_sized_read_does_not_reach_over_an_import_slot`, `a_zero_from_a_stack_slot_sizes_no_data`.
+
+| check, on `cb132458d1` | master `0f7747edaf` | first fix `5011629bf3` | now |
+|---|---|---|---|
+| `cargo test --release` | 390 passed | 391 | 394 passed, 0 failed, 1 ignored |
+| fair, M500 | 386 / 408 (5, 17) | 390 / 408 (5, 13) | 388 / 408 (5, 15) |
+| project 12.3 / 12.2, M500 | 266, 262 / 499 | 269, 265 | 268, 264 |
+| with Java's facts | 405 / 408, 7 / 7 | the same | the same |
+| M8, fair and project | 6 / 7, 2 / 7 | the same | the same |
+| fair `data` equal / different / missing / extra | 262,797 / 8,013 / 24,053 / 4,530 | 262,824 / 7,981 / 24,058 / 4,484 | 262,806 / 7,992 / 24,065 / 4,476 |
+| fair `func` equal (stack variables) | 29,186 | 29,186 | 29,203 |
+| fair `undef` equal / different | 55,813 / 510 | 55,821 / 505 | 55,825 / 501 |
+| mercs2 references and purges (`analyze`), one thread against many | | | byte-identical to master's (227,699 and 30,684 lines); one thread the same |
+| the 57 m8 bars, fmt, clippy | | | the same as master's; clean |
+
+Of the five records the review named, four are back (0xb93b7c, 0xdfbc04, 0xed871c, 0xb6695d). 0x2175642 is
+still missing: 0x2175641 is 4 bytes here and 1 in Java. The instructions that name it (0x1b1d8f4, 0x1b1eb99,
+0x1b219bd, 0x1b3cb6b) are in no function body on either side, and only 4-byte accesses are seen here; the
+1-byte `MOVZX` at 0x1b1eb99 that Java walks last was not traced.
+
+C outside M500, printed by ghidra-rs on the facts of master, of this build and of Java (`rust/target/m3-silent/cmp`):
+129 `data` sizes differ from master's; 90 are Java's now, 32 were Java's before and are not now, 7 are Java's
+in neither. Of the 162 functions that use one of those addresses, the reviewer's 19 and a sample of 60 more
+were decompiled: 19: 8 better, 0 worse, 11 the same (none that was equal differs); 60: 52 better, 0 worse,
+8 the same.
+
+**Lost against the first fix, and open:**
+
+- **0x5c0a40** differs again (`_DAT_00ed9f84`): `DAT_00ed9f84` is read with 2 and 4 bytes, 0xed9f87 lies
+  inside, and the rule for several sizes takes the 2 that fits; Java has 4. The rule that gives 4 here gives
+  4 at 0xb6695c too, where Java has 1: the order of Java's walks decides, and it is not known here.
+- **0x72fcc0 was equal on master and differs now** (`&DAT_00000004` in Java, `0x4` here): the reference to
+  address 4 came from a zero read back from the stack. Java makes that reference, so it has the zero by
+  another way there (not traced).
+- **The 32 sizes**: 24 are tables at 0x14153c0 to 0x1427..., 4 bytes in Java and on master, 1 byte now;
+  7 records are gone (0x10014944, 0x10014948, 0x1001494c, 0x22d9cd0, 0x427d70, address 4 and 0x2175642).
+  Except 0x2175642 they are taken to be the same cause as 0x72fcc0, by the kind of change; not traced.
+
+Both follow from `cb132458d1`. Without it, 0x5317b0 and the eight functions beside it differ from the C with
+Java's facts again; with it, 0x72fcc0 differs and the `func` records gain 17. Which to keep is open.
