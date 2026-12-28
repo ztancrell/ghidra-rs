@@ -1033,7 +1033,7 @@ pub(crate) fn symbol_types(fd: &mut Funcdata, arch: &Arch) -> Result<()> {
         // ScopeGhidra::findContainer: the cache (the global scope) first, which keeps what
         // ActionNameVars gave a size-locked symbol over a restart; then Ghidra
         let cached = fd.symtab.find_container(GLOBAL, Space::Sleigh(ram), off, size, None)?;
-        let (name, ty, type_locked, addr, sz) = match cached {
+        let (ty, type_locked, addr) = match cached {
             Some((sym, ei)) => {
                 let s = fd.symtab.symbol(sym);
                 // a C++ symbol always has a data-type
@@ -1041,20 +1041,20 @@ pub(crate) fn symbol_types(fd: &mut Funcdata, arch: &Arch) -> Result<()> {
                     return err(format!("facts: the cached global symbol {} has no data-type", s.name));
                 };
                 let e = &s.entries[ei];
-                (s.name.clone(), ty, s.flags.type_locked, e.offset, e.size)
+                (ty, s.flags.type_locked, e.offset)
             }
             None => {
                 let Some(d) = facts.data_symbol(&mut fd.types, off)? else { continue };
-                (d.name, d.ty, d.type_locked, d.addr, d.size)
+                (d.ty, d.type_locked, d.addr)
             }
         };
-        let base = fd.types.strip_typedefs(ty);
-        if matches!(fd.types.meta(base), Meta::Struct | Meta::Union | Meta::Array) || fd.types.is_enum(base) {
-            return err(format!("facts: a variable in {name}, a symbol of a composite data-type, is not ported"));
-        }
-        // Symbol::getSizedType: the symbol's type for the whole symbol; a primitive has no pieces
-        if type_locked && off == addr && size == sz && fd.types.meta(ty) != Meta::Unknown {
-            update_type(fd, vn, ty, true, true);
+        // Symbol::getSizedType: the symbol's type for the whole symbol, else its component of
+        // that size, or a piece of the structure
+        if type_locked {
+            let piece = fd.types.exact_piece(ty, (off - addr) as i64, size)?;
+            if let Some(piece) = piece.filter(|&t| fd.types.meta(t) != Meta::Unknown) {
+                update_type(fd, vn, piece, true, true);
+            }
         }
     }
     Ok(())

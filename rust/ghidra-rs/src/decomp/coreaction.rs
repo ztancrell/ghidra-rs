@@ -2708,9 +2708,6 @@ pub(crate) fn input_prototype(fd: &mut Funcdata, arch: &Arch) -> Result<i32> {
     use super::scope::{SymbolEntry, UseLimit, LOCAL};
     fd.clear_local_syms(true); // clearCategory(Symbol::fake_input)
     let refs = if fd.localmap.open_param_refs { gather_param_spacebase_refs(fd, arch)? } else { Vec::new() };
-    if fd.proto.locked.is_some() && !refs.is_empty() {
-        return err("ActionInputPrototype: a reference into the stack parameters of a locked prototype is not ported");
-    }
     if fd.proto.locked.is_none() {
         fd.symtab.clear_category(LOCAL, 0); // clearUnlockedInput
         let models = &arch.spec.models;

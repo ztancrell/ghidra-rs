@@ -304,7 +304,8 @@ pub(crate) fn h_type(fd: &mut Funcdata, h: HighId) -> (TypeId, bool) {
                 Some(stripped) => {
                     let strip = match fd.highs.get(h).stripped {
                         Some(s) => s,
-                        None => !super::namevars::piece_of_structured_symbol(fd, h),
+                        // only a piece of a structure can keep its type
+                        None => fd.types.meta(ty) == Meta::Ptr || !super::namevars::piece_of_structured_symbol(fd, h),
                     };
                     fd.highs.get_mut(h).stripped = Some(strip);
                     if strip {

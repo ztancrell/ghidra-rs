@@ -88,6 +88,7 @@ token!(NOT_EQUAL, "!=", "", 2, 38, false, Binary, 1, 0);
 token!(BITWISE_AND, "&", "", 2, 34, true, Binary, 1, 0);
 token!(BITWISE_XOR, "^", "", 2, 30, true, Binary, 1, 0);
 token!(BITWISE_OR, "|", "", 2, 26, true, Binary, 1, 0);
+token!(ENUM_CAT, "|", "", 2, 26, true, Binary, 0, 0);
 token!(BOOLEAN_AND, "&&", "", 2, 22, false, Binary, 1, 0);
 token!(BOOLEAN_XOR, "^^", "", 2, 20, false, Binary, 1, 0);
 token!(BOOLEAN_OR, "||", "", 2, 18, false, Binary, 1, 0);
@@ -239,6 +240,41 @@ fn format_g(v: f64, prec: usize) -> String {
     } else {
         strip(&format!("{:.*}", (p as i32 - 1 - exp) as usize, v))
     }
+}
+
+/// Port of `TypeEnum::getMatches`: the names whose values make up `val`, or its complement
+/// (then `true`); none where the values do not cover it.
+fn enum_names(values: &[(String, u64)], val: u64, size: u32) -> Option<(Vec<String>, bool)> {
+    // of two names of one value the last counts, as in the map of `TypeFactory::decodeEnum`
+    let map: std::collections::BTreeMap<u64, &str> = values.iter().map(|(n, v)| (*v, n.as_str())).collect();
+    for complement in [false, true] {
+        let val = if complement { val ^ calc_mask(size) } else { val };
+        if val == 0 {
+            match map.get(&0) {
+                Some(n) => return Some((vec![n.to_string()], complement)),
+                None => continue,
+            }
+        }
+        let (mut names, mut left, mut target) = (Vec::new(), val, val);
+        while target != 0 {
+            let Some((&cur, name)) = map.range(..=target).next_back() else { break };
+            let diff = u64::MAX.checked_shr((left ^ cur).leading_zeros()).unwrap_or(0);
+            if diff >= left {
+                break;
+            }
+            if cur & diff == 0 {
+                names.push(name.to_string());
+                left ^= cur;
+                target = left;
+            } else {
+                target = cur & !diff;
+            }
+        }
+        if left == 0 {
+            return Some((names, complement));
+        }
+    }
+    None
 }
 
 impl PrintC<'_> {
@@ -1664,8 +1700,17 @@ impl PrintC<'_> {
                 if self.fd.types.is_char_print(ty) {
                     return self.push_char_constant(val, ty, meta == Meta::Int, vn);
                 }
-                if matches!(self.fd.types.get(ty).kind, TKind::Enum(_)) {
-                    return err("print C: enum constants are not ported");
+                if let TKind::Enum(values) = &self.fd.types.get(ty).kind {
+                    let Some((names, complement)) = enum_names(values, val, size) else {
+                        return self.push_integer(val, size, false, vn);
+                    };
+                    if complement {
+                        self.push_op(&BITWISE_NOT)?;
+                    }
+                    for _ in 1..names.len() {
+                        self.push_op(&ENUM_CAT)?;
+                    }
+                    return names.into_iter().try_for_each(|n| self.push_atom(Atom::Text(n)));
                 }
                 return self.push_integer(val, size, meta == Meta::Int, vn);
             }

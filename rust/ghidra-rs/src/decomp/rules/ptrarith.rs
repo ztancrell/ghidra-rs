@@ -4,14 +4,13 @@
 //! `isOffsetValid`, `nearestArrayedComponent`, type.cc) and `Funcdata::opUndoPtradd`,
 //! `collapseIntMultMult`, `newOpBefore`.
 //!
-//! Not ported, failing loudly: `TypePointerRel` (the type store never makes one, so
-//! `isFormalPointerRel` is false and `initAlternateForm` has nothing to try), sub-types of
-//! structs and the arrays inside them (`TypeStruct::getSubType`, `nearestArrayedComponent`),
+//! Not ported, failing loudly: a formal `TypePointerRel` (the type store never makes one, so
+//! `isFormalPointerRel` is false and `initAlternateForm` has nothing to try),
 //! unions (`needsResolution`), and the propagated types `RulePtrArith` assigns once type
 //! recovery has given up (`isTypeRecoveryExceeded`).
 
 use super::*;
-use crate::decomp::infertypes::{sub_type, vn_type};
+use crate::decomp::infertypes::{array_nearest, sub_type, vn_type};
 use crate::decomp::types::{Kind, Meta, TypeId};
 
 /// `RulePtrsubUndo::MAX_TERMS`.
@@ -63,33 +62,36 @@ fn def_op(fd: &Funcdata, vn: VarnodeId) -> Result<OpId> {
     def(fd, vn).ok_or_else(|| LowlevelError("pointer rule: varnode has no defining op".into()))
 }
 
-/// Port of `Datatype::nearestArrayedComponent` for the element types `testForArraySlack` reaches
-/// (the sub-types of a space-base type: `xunknown1`, `code`, a pointer to `code`): none has an
-/// arrayed component. A struct is not ported. The space-base type itself is never asked: see
-/// `AddTree::calc_subtype`.
-fn nearest_arrayed_component(fd: &Funcdata, t: TypeId) -> Result<bool> {
-    match fd.types.meta(t) {
-        Meta::Struct | Meta::Union | Meta::Spacebase => {
-            err("nearestArrayedComponent of a struct or space-base type: not implemented in ghidra-rs yet")
-        }
-        _ => Ok(false),
-    }
-}
-
-/// Port of `Datatype::testForArraySlack`.
-fn test_for_array_slack(fd: &Funcdata, t: TypeId) -> Result<bool> {
+/// Port of `Datatype::testForArraySlack` of the sub-type of a structure or a space-base type.
+fn test_for_array_slack(fd: &Funcdata, t: TypeId, extra: i64) -> Result<bool> {
     if fd.types.meta(t) == Meta::Array {
         return Ok(true);
     }
-    nearest_arrayed_component(fd, t)
+    Ok(array_nearest(fd, t, extra, extra < 0)?.is_some())
 }
 
-/// Port of `isOffsetValid` (`Datatype`, `TypeArray`, `TypeCode`, `TypeSpacebase`).
+/// Port of `isOffsetValid` (`Datatype`, `TypeArray`, `TypeStruct`, `TypeCode`, `TypeSpacebase`).
 fn is_offset_valid(fd: &mut Funcdata, arch: &Arch, t: TypeId, off: i64, extra: i64, mult: i64) -> Result<bool> {
     match fd.types.meta(t) {
         Meta::Array => Ok(off == 0 && mult < i64::from(fd.types.align_size(t))),
         Meta::Code => Ok(extra >= 0),
-        Meta::Struct => err("TypeStruct::isOffsetValid: not implemented in ghidra-rs yet"),
+        Meta::Struct => {
+            if mult >= i64::from(fd.types.align_size(t)) {
+                return Ok(false);
+            }
+            match sub_type(fd, arch, t, off)? {
+                Some((_, newoff)) if newoff != 0 => Ok(false),
+                Some((sub, _)) if extra < 0 || extra >= i64::from(fd.types.size(sub)) => {
+                    test_for_array_slack(fd, sub, extra)
+                }
+                Some(_) => Ok(true),
+                // no field there: `getSubType` leaves the offset as what is past it
+                None => {
+                    let (at, size) = (extra + off, i64::from(fd.types.size(t)));
+                    Ok(size == 0 || (0..size).contains(&at))
+                }
+            }
+        }
         Meta::Spacebase => {
             let Some((sub, newoff)) = sub_type(fd, arch, t, off)? else { return Ok(false) };
             if newoff != 0 {
@@ -99,7 +101,7 @@ fn is_offset_valid(fd: &mut Funcdata, arch: &Arch, t: TypeId, off: i64, extra: i
                 return Ok(extra >= 0);
             }
             if extra < 0 || extra >= i64::from(fd.types.size(sub)) {
-                return test_for_array_slack(fd, sub);
+                return test_for_array_slack(fd, sub, extra);
             }
             Ok(true)
         }
@@ -401,7 +403,26 @@ impl AddTree {
                 self.correct = self.correct.wrapping_sub(extra as u64) & self.ptrmask;
                 self.is_subtype = true;
             }
-            Meta::Struct => return err("RulePtrArith into a struct (calcSubtype): not implemented in ghidra-rs yet"),
+            Meta::Struct => {
+                use crate::decomp::infertypes::nearest_arrayed_component as nearest;
+                let bytes = sext(self.offset, self.ptrsize);
+                let mut extra = None;
+                if self.biggest_non_mult_coeff != 0 {
+                    extra = nearest(fd, arch, self.base_type, bytes, self.biggest_non_mult_coeff)?;
+                }
+                if extra.is_none() {
+                    extra = sub_type(fd, arch, self.base_type, bytes)?.map(|(_, e)| e);
+                }
+                // no field there: pretend there is something, within the structure
+                if extra.is_none() && (bytes < 0 || bytes >= i64::from(fd.types.size(self.base_type))) {
+                    self.valid = false;
+                    return Ok(());
+                }
+                let extra = extra.unwrap_or(0) as u64;
+                self.offset = self.offset.wrapping_sub(extra) & self.ptrmask;
+                self.correct = self.correct.wrapping_sub(extra) & self.ptrmask;
+                self.is_subtype = true;
+            }
             Meta::Array => {
                 self.is_subtype = true;
                 self.correct = self.correct.wrapping_sub(self.offset) & self.ptrmask;
@@ -744,7 +765,10 @@ pub(super) fn struct_offset0(fd: &mut Funcdata, op: OpId, _: &Arch) -> Result<i3
             if base_size < movesize {
                 return Ok(0);
             }
-            return err("RuleStructOffset0 on a struct (TypeStruct::getSubType): not implemented in ghidra-rs yet");
+            match fd.types.sub_type(base, 0) {
+                Some((field, _)) if fd.types.size(field) >= movesize => (),
+                _ => return Ok(0),
+            }
         }
         Meta::Array => {
             if base_size < movesize {

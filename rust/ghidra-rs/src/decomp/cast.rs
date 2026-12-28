@@ -663,7 +663,7 @@ fn output_token(fd: &mut Funcdata, arch: &Arch, op: OpId) -> Result<TypeId> {
                 return output_local(fd, op);
             }
             let offset = fd.vn(input(fd, op, 1)?).offset as i64 * i64::from(WS);
-            if let Some((ret, 0)) = down_chain(fd, arch, ptype, offset, false)? {
+            if let Some((ret, 0)) = down_chain(fd, arch, ptype, offset, false, &mut None)? {
                 return Ok(ret);
             }
             let u1 = fd.types.base(1, Meta::Unknown);

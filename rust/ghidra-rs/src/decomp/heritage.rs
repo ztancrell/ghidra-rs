@@ -527,23 +527,26 @@ fn bump_deadcode_delay(arch: &Arch, space: Space) -> Result<()> {
     ))
 }
 
-/// A stack varnode covering part of a locked parameter or a locked local of the function would
-/// take a piece of its type (`SymbolEntry::getSizedType`, `getExactPiece`), which
-/// `Funcdata::scoped` does not give: fail instead.
-fn check_locked_param_pieces(fd: &Funcdata) -> Result<()> {
+/// A stack varnode covering part of a locked parameter or a locked local of the function takes
+/// a piece of its type (`SymbolEntry::getSizedType`, `Funcdata::locked_piece`) where that is a
+/// structure or an array; a piece of any other type, of a union or over the end fails.
+fn check_locked_param_pieces(fd: &mut Funcdata) -> Result<()> {
     let params = fd.proto.locked.iter().flat_map(|l| &l.inputs).filter_map(|p| match p.storage {
-        Some(super::fspec::Storage::Stack { offset, size }) => Some((offset, size)),
+        Some(super::fspec::Storage::Stack { offset, size }) => Some((offset, size, p.ty)),
         _ => None,
     });
-    let locals = fd.locked_locals.iter().map(|l| (l.offset, fd.types.size(l.ty)));
-    for (offset, size) in params.chain(locals) {
-        for vn in fd.loc_range(Space::Stack, 0, None) {
-            let v = fd.vn(vn);
-            if v.offset >= offset + u64::from(size) {
-                break;
+    let locals = fd.locked_locals.iter().map(|l| (l.offset, fd.types.size(l.ty), l.ty));
+    for (offset, size, ty) in params.chain(locals).collect::<Vec<_>>() {
+        let end = offset + u64::from(size);
+        let parts: Vec<(u64, u32)> =
+            fd.loc_range(Space::Stack, 0, None).into_iter().map(|vn| fd.vn(vn)).map(|v| (v.offset, v.size)).collect();
+        for (off, len) in parts {
+            let exact = off == offset && len == size;
+            if exact || off >= end || off + u64::from(len) <= offset {
+                continue;
             }
-            let exact = v.offset == offset && v.size == size;
-            if !exact && v.offset + u64::from(v.size) > offset {
+            let within = offset <= off && off + u64::from(len) <= end && fd.types.is_piece_structured(ty);
+            if !within || fd.types.exact_piece(ty, (off - offset) as i64, len)?.is_none() {
                 return err("a piece of a locked stack parameter or local: not implemented in ghidra-rs yet");
             }
         }

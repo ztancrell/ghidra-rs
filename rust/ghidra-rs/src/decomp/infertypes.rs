@@ -229,10 +229,15 @@ fn to_pointer(fd: &mut Funcdata, dt: TypeId, size: u32) -> TypeId {
 }
 
 /// Port of `TypeOp::propagateFromPointer`.
-fn from_pointer(fd: &Funcdata, dt: TypeId, size: u32) -> Result<Option<TypeId>> {
+fn from_pointer(fd: &mut Funcdata, dt: TypeId, size: u32) -> Result<Option<TypeId>> {
     let Some(to) = fd.types.ptr_to(dt) else { return Ok(None) };
     if fd.types.size(to) == size {
         return Ok(Some(to));
+    }
+    // with another size only (partial) enumerations are propagated
+    if let Some(rel) = fd.types.pointer_rel(dt) {
+        let piece = fd.types.exact_piece(rel.parent, i64::from(rel.offset), size)?;
+        return Ok(piece.filter(|&t| fd.types.is_enum(t)));
     }
     if matches!(fd.types.get(to).kind, Kind::Enum(_)) {
         return err("type propagation to a partial enum: not implemented in ghidra-rs yet");
@@ -278,7 +283,7 @@ pub(crate) fn sub_type(fd: &mut Funcdata, arch: &Arch, t: TypeId, off: i64) -> R
 
 /// `Datatype::Nearest`: an arrayed component near an offset.
 #[derive(Debug, Clone, Copy)]
-struct Nearest {
+pub(crate) struct Nearest {
     offset: i64,
     el_size: i64,
     distance: i64,
@@ -288,8 +293,8 @@ struct Nearest {
 const MAX_ARRAY_SLACK: (i64, i64) = (128, 8);
 
 /// `TypeArray::nearestArrayedComponentForward` or `Backward`; no other ported type has an
-/// arrayed component, and a struct or union is not ported.
-fn array_nearest(fd: &Funcdata, t: TypeId, off: i64, forward: bool) -> Result<Option<Nearest>> {
+/// arrayed component but a structure or union with one (`TypeStruct`, `TypeUnion`).
+pub(crate) fn array_nearest(fd: &Funcdata, t: TypeId, off: i64, forward: bool) -> Result<Option<Nearest>> {
     match fd.types.get(t).kind {
         Kind::Array { elem, .. } => {
             let (size, el_size) = (i64::from(fd.types.size(t)), i64::from(fd.types.align_size(elem)));
@@ -299,7 +304,38 @@ fn array_nearest(fd: &Funcdata, t: TypeId, off: i64, forward: bool) -> Result<Op
                 (off >= 0).then_some(Nearest { offset: off, el_size, distance: (off - size).max(0) })
             })
         }
-        Kind::Fields(_) => err("nearestArrayedComponent of a struct or union: not implemented in ghidra-rs yet"),
+        // the field holding the offset, or the last one before it, then its neighbors
+        Kind::Fields(ref fields) if fd.types.meta(t) == Meta::Struct => {
+            let first = fields.iter().rposition(|f| i64::from(f.1) <= off);
+            let order: Vec<usize> = if forward {
+                (first.unwrap_or(0)..fields.len()).collect()
+            } else {
+                first.map_or(Vec::new(), |f| (0..=f).rev().collect())
+            };
+            for i in order {
+                let (_, foff, fty) = &fields[i];
+                let diff = off - i64::from(*foff);
+                let remain = match (Some(i) == first, forward) {
+                    (true, _) => diff,
+                    (false, true) => 0,
+                    (false, false) => i64::from(fd.types.size(*fty)),
+                };
+                if let Some(near) = array_nearest(fd, *fty, remain, forward)? {
+                    let gap = if forward { remain - diff } else { diff - remain };
+                    return Ok(Some(Nearest { offset: diff, distance: gap + near.distance, ..near }));
+                }
+            }
+            Ok(None)
+        }
+        Kind::Fields(ref fields) => {
+            for (_, _, ty) in fields {
+                let near = array_nearest(fd, *ty, off, forward)?;
+                if near.is_some() {
+                    return Ok(near);
+                }
+            }
+            Ok(None)
+        }
         _ => Ok(None),
     }
 }
@@ -400,41 +436,58 @@ fn sign_extend(v: u64, bit: u32) -> i64 {
     ((v << sh) as i64) >> sh
 }
 
-/// Port of `TypePointer::downChain`. Returns the new pointer and the remaining offset.
+/// Port of `TypePointer::downChain` and `TypePointerRel::downChain`. Returns the new pointer and
+/// the remaining offset; `parent` gets the last array or structure gone through and the offset
+/// into it.
 pub(crate) fn down_chain(
     fd: &mut Funcdata,
     arch: &Arch,
     ptr: TypeId,
     mut off: i64,
     allow_wrap: bool,
+    parent: &mut Option<(TypeId, i64)>,
 ) -> Result<Option<(TypeId, i64)>> {
     let Some(to) = fd.types.ptr_to(ptr) else { return Ok(None) };
     let size = fd.types.size(ptr);
+    let meta = fd.types.meta(to);
+    if let Some(rel) = fd.types.pointer_rel(ptr) {
+        let within = off >= 0 && off < i64::from(fd.types.size(to));
+        if !(within && matches!(meta, Meta::Struct | Meta::Array)) {
+            let rel_off = (off.wrapping_add(i64::from(rel.offset)) as u64 & calc_mask(size)) as i64;
+            if rel_off < 0 || rel_off >= i64::from(fd.types.size(rel.parent)) {
+                return Ok(None); // don't let the pointer shift beyond the container
+            }
+            let whole = fd.types.pointer(size, rel.parent, WS);
+            if rel_off == 0 && rel.offset != 0 {
+                return Ok(Some((whole, 0)));
+            }
+            return down_chain(fd, arch, whole, rel_off, allow_wrap, parent);
+        }
+    }
     let to_size = i64::from(fd.types.align_size(to));
     if (off < 0 || off >= to_size) && to_size != 0 {
         if !allow_wrap {
             return Ok(None);
         }
-        let mut s = sign_extend(off as u64, size * 8 - 1) % to_size;
-        if s < 0 {
-            s += to_size;
-        }
-        off = s;
+        off = sign_extend(off as u64, size * 8 - 1).rem_euclid(to_size);
         if off == 0 {
             return Ok(Some((ptr, 0)));
         }
     }
-    // downChain: an array or struct parent makes a TypePointerRel, an enum a pointer to uint1,
-    // a union needs resolution: none of them is ported yet
-    if matches!(fd.types.meta(to), Meta::Array | Meta::Struct | Meta::Union)
-        || matches!(fd.types.get(to).kind, Kind::Enum(_))
-    {
-        return err(
-            "type propagation into an array, struct, union or enum (downChain): not implemented in ghidra-rs yet",
-        );
+    if fd.types.is_enum(to) {
+        let byte = fd.types.base(1, Meta::Uint);
+        return Ok(Some((fd.types.pointer(size, byte, WS), 0)));
+    }
+    match meta {
+        // a union needs resolution (`resolveInFlow`)
+        Meta::Union => return err("type propagation into a union (downChain): not implemented in ghidra-rs yet"),
+        Meta::Array | Meta::Struct => *parent = Some((ptr, off)),
+        _ => (),
     }
     let Some((pt, newoff)) = sub_type(fd, arch, to, off)? else { return Ok(None) };
-    Ok(Some((fd.types.pointer_strip_array(size, pt, WS), newoff)))
+    let next =
+        if meta == Meta::Array { fd.types.pointer(size, pt, WS) } else { fd.types.pointer_strip_array(size, pt, WS) };
+    Ok(Some((next, newoff)))
 }
 
 /// Port of `TypeOpIntAdd::propagateAddPointer`: 0 a zero offset, 1 a constant offset, 2 not a
@@ -509,11 +562,12 @@ fn add_in2out(
         return Ok(None);
     }
     let mut pointer = Some(alt);
+    let mut parent = None;
     if command != 3 {
         let mut type_off = (offset.wrapping_mul(u64::from(WS))) as i64;
         let allow_wrap = fd.op(op).opc != Opcode::Ptrsub;
         loop {
-            match down_chain(fd, arch, pointer.unwrap_or(alt), type_off, allow_wrap)? {
+            match down_chain(fd, arch, pointer.unwrap_or(alt), type_off, allow_wrap, &mut parent)? {
                 None => {
                     pointer = None;
                     break;
@@ -527,6 +581,14 @@ fn add_in2out(
                 break;
             }
         }
+    }
+    // what is known of the innermost structure or array gone through is kept
+    if let Some((whole, off)) = parent {
+        let to = match pointer.and_then(|p| fd.types.ptr_to(p)) {
+            Some(to) => to,
+            None => fd.types.base(1, Meta::Unknown),
+        };
+        pointer = Some(fd.types.pointer_into(whole, to, off as i32));
     }
     let Some(mut p) = pointer else { return Ok((command == 0).then_some(alt)) };
     if fd.vn(fd.op(op).ins[inslot]).has(VnFlags::SPACEBASE) {
@@ -589,6 +651,13 @@ fn propagate_type(
         Opcode::IntEqual | Opcode::IntNotequal | Opcode::IntLess | Opcode::IntLessequal => {
             if inslot == -1 || outslot == -1 {
                 return Ok(None);
+            }
+            // the other side of a comparison with a pointer into the middle of a structure is
+            // likely of another type (`TypeOpEqual::propagateAcrossCompare`)
+            if let Some(rel) = fd.types.pointer_rel(alt).filter(|_| !in_sb && !fd.vn(outvn).is_constant()) {
+                if fd.types.meta(rel.parent) == Meta::Struct && rel.offset >= 0 {
+                    return Ok(Some(unknown_ptr(fd, alt_size)));
+                }
             }
             Some(pass(fd))
         }
@@ -1072,10 +1141,8 @@ fn global_target(fd: &mut Funcdata, arch: &Arch, addr: u64) -> Result<Option<Tar
     // (an array of characters) anywhere inside (`ActionConstantPtr::isPointer`)
     let array = fd.types.meta(base) == Meta::Array;
     let chars = array && fd.types.first_field(base).is_some_and(|(_, elem)| fd.types.is_char_print(elem));
-    if !(array && (chars || d.addr == addr))
-        && (matches!(fd.types.meta(base), Meta::Struct | Meta::Union | Meta::Array) || fd.types.is_enum(base))
-    {
-        return err(format!("facts: a pointer into {}, a symbol of a composite data-type, is not ported", d.name));
+    if fd.types.meta(base) == Meta::Union {
+        return err(format!("facts: a pointer into {}, a symbol of a union data-type, is not ported", d.name));
     }
     let locked = d.type_locked && fd.types.meta(d.ty) != Meta::Unknown;
     Ok(Some(Target { addr: d.addr, ty: d.ty, locked, chars }))

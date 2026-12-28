@@ -650,7 +650,7 @@ impl Split {
     /// Port of `SplitDatatype::buildPointers`: a chain of PTRSUB and PTRADD from the root
     /// pointer to each piece, before `follow`.
     fn pointers(&self, fd: &mut Funcdata, root: &RootPointer, follow: OpId, is_input: bool) -> Result<Vec<VarnodeId>> {
-        let Kind::Pointer { to: base_type, wordsize } = fd.types.get(root.ptr_type).kind else {
+        let Kind::Pointer { to: base_type, wordsize, .. } = fd.types.get(root.ptr_type).kind else {
             return err("SplitDatatype::buildPointers: the root is not a pointer");
         };
         let ptr_size = fd.types.size(root.ptr_type);

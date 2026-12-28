@@ -1020,6 +1020,7 @@ impl Funcdata {
             conflict: false,
             piece: None,
         };
+        let ty = self.types.stripped(ty).unwrap_or(ty);
         let id = self.symtab.add_symbol(LOCAL, "", Some(ty), None, Some(entry))?;
         if fake_input {
             self.symtab.set_category(id, super::scope::FAKE_INPUT, 0);

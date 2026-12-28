@@ -2,8 +2,8 @@
 //! rules off — base types, pointers, `code`, the space-base type of a stack or global space,
 //! arrays — plus structs, unions, enums and typedefs as `parse line` defines them (layout by
 //! `TypeStruct::assignFieldOffsets` and the `.cspec`'s alignment map), and `TypePartialStruct`,
-//! the piece of an array or structure `getExactPiece` makes. Partial unions and enums,
-//! `TypePointerRel` and descending into structs, unions and enums during inference are not
+//! the piece of an array or structure `getExactPiece` makes, and `TypePointerRel` as type
+//! propagation makes it. Partial unions and enums and descending into a union are not
 //! ported yet (inference fails loudly there). (Superseded: "Partial types ... are not ported".)
 //!
 //! Types live in an arena in [`TypeFactory`], addressed by [`TypeId`], and are hash-consed the
@@ -49,7 +49,9 @@ mod sub {
     pub(super) const BOOL: u8 = 10;
     pub(super) const CODE: u8 = 9;
     pub(super) const FLOAT: u8 = 8;
+    pub(super) const PTRREL_UNK: u8 = 7;
     pub(super) const PTR: u8 = 6;
+    pub(super) const PTRREL: u8 = 5;
     pub(super) const PTR_STRUCT: u8 = 4;
     pub(super) const INT_ENUM: u8 = 15;
     pub(super) const UINT_ENUM: u8 = 13;
@@ -81,8 +83,9 @@ fn base2sub(m: Meta) -> u8 {
 pub(crate) enum Kind {
     /// `TypeBase`, `TypeVoid`, `TypeChar`, `TypeUnicode`, `TypeCode` without a prototype
     Base,
-    /// `TypePointer` (no address space: x86 has one data space)
-    Pointer { to: TypeId, wordsize: u32 },
+    /// `TypePointer` (no address space: x86 has one data space); `rel` makes it a
+    /// `TypePointerRel`, which only type propagation makes (`markEphemeral`)
+    Pointer { to: TypeId, wordsize: u32, rel: Option<RelPointer> },
     /// `TypeSpacebase`: the space and the id of the scope mapping it ([`LOCAL_SCOPE`] or
     /// [`GLOBAL_SCOPE`])
     Spacebase { space: Space, scope: u32 },
@@ -95,6 +98,14 @@ pub(crate) enum Kind {
     /// `TypePartialStruct`: `size` bytes at `offset` of the array or structure `container`;
     /// `stripped` is the undefined type of that size, for formal use
     PartialStruct { container: TypeId, offset: i32, stripped: TypeId },
+}
+
+/// The container a `TypePointerRel` points into, and where; `stripped` is the plain pointer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct RelPointer {
+    pub(crate) parent: TypeId,
+    pub(crate) offset: i32,
+    stripped: TypeId,
 }
 
 /// The scope id of the global scope (`Database::getGlobalScope`, id 0 in the console).
@@ -373,6 +384,7 @@ impl TypeFactory {
     pub(crate) fn stripped(&self, id: TypeId) -> Option<TypeId> {
         match self.get(id).kind {
             Kind::PartialStruct { stripped, .. } => Some(stripped),
+            Kind::Pointer { rel, .. } => rel.map(|r| r.stripped),
             _ => None,
         }
     }
@@ -405,7 +417,58 @@ impl TypeFactory {
             Meta::Union => sub::PTR_STRUCT,
             _ => sub::PTR,
         };
-        self.intern(Datatype { meta: Meta::Ptr, submeta, size, name: None, kind: Kind::Pointer { to, wordsize } })
+        self.intern(Datatype {
+            meta: Meta::Ptr,
+            submeta,
+            size,
+            name: None,
+            kind: Kind::Pointer { to, wordsize, rel: None },
+        })
+    }
+
+    /// Port of `TypeFactory::getTypePointerRel` of a container: the pointer `ptr` moved by `offset`
+    /// bytes into what it points at, where a `to` is. It stands for the plain pointer in formal use
+    /// (`TypePointerRel::markEphemeral`).
+    pub(crate) fn pointer_into(&mut self, ptr: TypeId, to: TypeId, offset: i32) -> TypeId {
+        let Kind::Pointer { to: parent, wordsize, .. } = self.get(ptr).kind else { return ptr };
+        let size = self.size(ptr);
+        let stripped = self.pointer(size, to, wordsize);
+        let submeta = if self.meta(to) == Meta::Unknown { sub::PTRREL_UNK } else { sub::PTRREL };
+        let kind = Kind::Pointer { to, wordsize, rel: Some(RelPointer { parent, offset, stripped }) };
+        self.intern(Datatype { meta: Meta::Ptr, submeta, size, name: None, kind })
+    }
+
+    /// The container a relative pointer points into.
+    pub(crate) fn pointer_rel(&self, id: TypeId) -> Option<RelPointer> {
+        match self.get(id).kind {
+            Kind::Pointer { rel, .. } => rel,
+            _ => None,
+        }
+    }
+
+    /// Port of `TypeFactory::getExactPiece`: the data-type of `size` bytes at `offset` of `ct`, a
+    /// partial structure where no component is that size.
+    pub(crate) fn exact_piece(&mut self, mut ct: TypeId, offset: i64, size: u32) -> super::Result<Option<TypeId>> {
+        let (mut last, mut off) = (None, offset);
+        while i64::from(self.size(ct)) >= i64::from(size) + off {
+            if self.size(ct) == size {
+                return Ok(Some(ct));
+            }
+            last = Some((ct, off));
+            match self.sub_type(ct, off) {
+                Some(next) => (ct, off) = next,
+                None => break,
+            }
+        }
+        let Some((ct, off)) = last else { return Ok(None) };
+        match self.meta(ct) {
+            Meta::Struct | Meta::Array | Meta::PartialStruct => Ok(Some(self.partial_struct(ct, off as i32, size))),
+            Meta::Union => super::err("a piece of a union (getTypePartialUnion): not implemented in ghidra-rs yet"),
+            _ if self.is_enum(ct) => {
+                super::err("a piece of an enum (getTypePartialEnum): not implemented in ghidra-rs yet")
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Port of `TypeFactory::getTypePointerStripArray`.
@@ -497,7 +560,7 @@ impl TypeFactory {
         // ponytail: past the level limit the C++ orders by hashed type id; ours is creation order
         let deeper = |x: TypeId, y: TypeId| self.compare(x, y, level - 1);
         match (&ta.kind, &tb.kind) {
-            (Kind::Pointer { to: pa, wordsize: wa }, Kind::Pointer { to: pb, wordsize: wb }) => {
+            (Kind::Pointer { to: pa, wordsize: wa, .. }, Kind::Pointer { to: pb, wordsize: wb, .. }) => {
                 if wa != wb {
                     return if wa < wb { -1 } else { 1 };
                 }
