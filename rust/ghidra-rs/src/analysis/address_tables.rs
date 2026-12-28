@@ -50,6 +50,7 @@ impl Analysis {
 
     /// AddressTable.getEntry(top, checkExisting, `min`, alignment 1, MINIMUM_SAFE_ADDRESS): the
     /// run of words from `top` that are addresses of the image (not below 1024), cut by a
+    /// word without a relocation in a relocatable program (`Image::may_point`), by a
     /// reference to a word after the second, by a word that points into the middle of an
     /// instruction or to one something falls into (checkForCollisionAtTarget), by the next
     /// reference destination and by the next instruction or data that is no pointer.
@@ -89,7 +90,12 @@ impl Analysis {
             let v = ptr_value(&s.data[(cur - s.addr) as usize..][..w as usize], false)
                 .filter(|&v| img.in_reach(v))
                 .unwrap_or(0);
-            if v < 1024 || img.block_of(v).is_none() || (elems.len() > 1 && dests.contains(&cur)) || collides(v) {
+            if v < 1024
+                || img.block_of(v).is_none()
+                || !img.may_point(cur)
+                || (elems.len() > 1 && dests.contains(&cur))
+                || collides(v)
+            {
                 break;
             }
             elems.push(v);

@@ -36,6 +36,7 @@ mod vftables;
 
 pub use disasm::{Fixups, Fold, Mark, Val};
 pub use image::{External, Format, Image, Section};
+pub(crate) use operands::{ascii_len, utf16_len};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -156,8 +157,9 @@ impl RegUse {
     }
 }
 
-/// The references `Analysis::disassemble` goes by: every destination, and the destinations in
-/// executable blocks that a memory operand reads or writes (Ghidra's READ and WRITE references).
+/// The references the Reference analyzer goes by: every destination, and the destinations a memory
+/// operand reads or writes (Ghidra's READ and WRITE references, `hasDataAccessReferences`), not the
+/// slot of a computed jump or call (INDIRECTION).
 #[derive(Default)]
 struct Refs {
     dests: BTreeSet<u64>,

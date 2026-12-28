@@ -8,7 +8,7 @@
 //! the loader fails when a decompile reads it (see `Underived`). `tools/facts-diff.sh` compares
 //! the file with a Java project's, record by record.
 
-use crate::analysis::{Analysis, Flow, Image, Ins};
+use crate::analysis::{ascii_len, utf16_len, Analysis, Flow, Image, Ins};
 use crate::fid::Applied;
 use crate::sleigh::{Parse, Sleigh};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -442,14 +442,6 @@ impl Def {
             Def::Str { len, .. } => *len,
         }
     }
-}
-
-/// `OperandReferenceAnalyzer.getStringLength` with its defaults: the characters before the
-/// terminator, 5 or more of 0x20..0x7e, tab, CR and LF, within 1000 bytes.
-fn ascii_len(bytes: &[u8]) -> Option<u64> {
-    let window = &bytes[..bytes.len().min(1000)];
-    let n = window.iter().position(|&b| !matches!(b, 0x20..=0x7e | 9 | 10 | 13))?;
-    (window[n] == 0 && n >= 5).then_some(n as u64)
 }
 
 /// `StringDataInstance.makeStringLabel`: the displayable characters, a run of others as one
@@ -900,20 +892,11 @@ impl Exporter<'_> {
                 }
                 continue;
             }
-            let wide = |a: u64| {
-                (0..1000u32).find_map(|i| {
-                    let o = (a.checked_sub(sec.addr)? + 2 * u64::from(i)) as usize;
-                    match u16::from_le_bytes([*sec.data.get(o)?, *sec.data.get(o + 1)?]) {
-                        0 => Some(Some(i)),
-                        9 | 10 | 13 | 0x20..=0x7e => None,
-                        _ => Some(None),
-                    }
-                })?
-            };
-            if let Some(n) = wide(t).filter(|&n| n > 3 && wide(t.wrapping_sub(8)).is_none_or(|m| m <= n + 2)) {
+            if let Some(n) = utf16_len(sec, t, img.lang.big_endian) {
                 if !within(&refs, n.into()) {
                     if free(&defs, (2 * (n + 1)).into()) {
-                        let chars = bytes[..2 * n as usize].chunks(2).map(|c| c[0] as char);
+                        let chars =
+                            bytes[..2 * n as usize].chunks(2).map(|c| c[usize::from(img.lang.big_endian)] as char);
                         defs.insert(
                             t,
                             Def::Str { len: (2 * (n + 1)).into(), wide: true, label: string_label("u_", chars) },
@@ -921,6 +904,10 @@ impl Exporter<'_> {
                     }
                     continue;
                 }
+            }
+            // isValidRelocationAddress (OperandReferenceAnalyzer.java:956)
+            if !img.may_point(t) {
+                continue;
             }
             let Some(v) = img.read_ptr(t).filter(|&v| v >= 4096 && img.block_of(v).is_some()) else {
                 continue;
@@ -2585,6 +2572,76 @@ mod tests {
         ));
     }
 
+    /// The facts of an analysis without any input of Ghidra's.
+    fn facts(img: &Image, an: &Analysis, sl: &Sleigh) -> String {
+        let inputs = Inputs {
+            exports: None,
+            fid: &BTreeMap::new(),
+            protos: None,
+            analyzed: None,
+            purges: &HashMap::new(),
+            cspec: crate::analysis::X86_WIN_CSPEC,
+            strings: None,
+            dwarf: &BTreeMap::new(),
+            dwarf_types: &HashMap::new(),
+            archive: None,
+            eh_sites: None,
+            dwarf_pre: &[],
+        };
+        let mut out = Vec::new();
+        export(img, an, sl, &inputs, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    /// A `.text` at 0x401000 and a writable `.data` at 0x402000.
+    fn text_and_data(text: Vec<u8>, data: Vec<u8>) -> Image {
+        let section = |name: &str, exec, addr, data| crate::analysis::Section {
+            name: name.into(),
+            exec,
+            readonly: exec,
+            zero_tail: 0,
+            addr,
+            data,
+        };
+        let sections = vec![section(".text", true, 0x401000, text), section(".data", false, 0x402000, data)];
+        Image { sections, ..Image::default() }
+    }
+
+    /// `isValidRelocationAddress` (OperandReferenceAnalyzer.java:956): a relocatable program has a
+    /// pointer only at a relocation, in the facts too.
+    #[test]
+    fn a_word_without_a_relocation_is_no_pointer_of_the_facts() {
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        let text = vec![0xc7, 0x01, 0x20, 0x20, 0x40, 0x00, 0xc3]; // MOV dword ptr [ECX],0x402020; RET
+        let mut data = vec![0; 0x40];
+        data[0x20..0x24].copy_from_slice(&0x402030u32.to_le_bytes());
+        for (relocations, pointer) in [(vec![], true), (vec![0x401002], false), (vec![0x401002, 0x402020], true)] {
+            let mut img = text_and_data(text.clone(), data.clone());
+            img.relocations = relocations.iter().copied().collect();
+            let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+            assert_eq!(facts(&img, &an, &sl).contains("PTR_DAT_00402020"), pointer, "{relocations:x?}");
+        }
+    }
+
+    /// The label of a UTF-16 string has its characters, in the byte order of the program.
+    #[test]
+    fn a_utf16_string_of_the_facts_in_both_byte_orders() {
+        for id in ["MIPS:LE:32:default", "MIPS:BE:32:default"] {
+            let lang = crate::lang::by_id(id).unwrap();
+            let sl = lang.load_sleigh(&lang.sla_path()).unwrap();
+            let word = |w: u32| if lang.big_endian { w.to_be_bytes() } else { w.to_le_bytes() };
+            let half = |h: u16| if lang.big_endian { h.to_be_bytes() } else { h.to_le_bytes() };
+            // lui a0,0x40; lw a0,0x2010(a0); jr ra; nop
+            let text = [0x3c04_0040, 0x8c84_2010, 0x03e0_0008, 0].into_iter().flat_map(word).collect();
+            let mut data = vec![0; 0x40];
+            let string: Vec<u8> = "ADCB".encode_utf16().flat_map(half).collect();
+            data[0x10..0x18].copy_from_slice(&string);
+            let img = Image { lang, ..text_and_data(text, data) };
+            let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+            assert!(facts(&img, &an, &sl).contains("u_ADCB_00402010"), "{id}");
+        }
+    }
+
     /// The facts go by the flags as Java has them: a thunk's no-return flag is its end's, and a call
     /// that kept its fallthrough has no CALL_RETURN.
     #[test]
@@ -2609,23 +2666,7 @@ mod tests {
         assert_eq!(call_returns(&img, &an, &BTreeMap::new()), BTreeSet::from([0x401000]));
         an.fallthru.insert(0x401000);
         assert_eq!(call_returns(&img, &an, &BTreeMap::new()), BTreeSet::new());
-        let inputs = Inputs {
-            exports: None,
-            fid: &BTreeMap::new(),
-            protos: None,
-            analyzed: None,
-            purges: &HashMap::new(),
-            cspec: crate::analysis::X86_WIN_CSPEC,
-            strings: None,
-            dwarf: &BTreeMap::new(),
-            dwarf_types: &HashMap::new(),
-            archive: None,
-            eh_sites: None,
-            dwarf_pre: &[],
-        };
-        let mut out = Vec::new();
-        export(&img, &an, &sl, &inputs, &mut out).unwrap();
-        let out = String::from_utf8(out).unwrap();
+        let out = facts(&img, &an, &sl);
         let func = out.lines().find(|l| l.starts_with("func\t401010\t")).unwrap();
         assert!(!func.contains("noreturn=\"true\""), "{func}");
     }

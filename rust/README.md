@@ -762,7 +762,7 @@ ghidra-rs instead of a Ghidra project:
   mix code and data pointers), is disassembled where `isValidSubroutine(target, true)`
   accepts it (its flow may run through existing code, and one instruction is enough). This
   is how Ghidra reaches code only a vtable names, e.g. the deleting destructor 0x752040. Not
-  modelled there: the string check at the word and pointer chains. This code belongs to no
+  modelled there: pointer chains (the string check at the word is, since 2026-12-24). This code belongs to no
   function and does not change `--functions` or `--gaps`.
   Superseded in part (2026-11-17, "Stage S10, slice 3"): an address table an instruction
   refers to becomes pointers and is not disassembled (`createFlowTable`); a code constant is
@@ -5539,8 +5539,9 @@ What still differs, by cause:
 - the stack analysis's "an operand names the address" (`getStackOpIndex`);
 - Create Address Tables' disassembly between one table and the next (here after a whole pass),
   and Ghidra's defined data other than pointers, strings and switch tables;
-- the pointers at references (`checkForPointer`: the string check at the word is in the
-  facts, not in `Analysis::pointer_targets`);
+- the pointers at references (`checkForPointer`: a pointer's own target is looked at in turn in the
+  facts, not in `Analysis::pointer_targets`; superseded, 2026-12-24: "the string check at the word is in
+  the facts" only, both have it);
 - the Strings analyzer's listing (the loader's and RTTI structures are not derived, so a
   string inside one is made here), and `log10` of Rust's `f64` against Java's at a score that
   equals its threshold to the last bit;
@@ -8615,9 +8616,13 @@ analyzer makes: the strings at 0xb642d4, 0xb642e4 and 0xb642ec (a byte LOAD of t
 character at 0x9bbdb3 and the like stops the 13-byte string; the Strings analyzer then makes it
 16 bytes with its padding), a pointer made at 0xb604a9 (Java: `undefined1`) and the label it
 gives 0x4e494f, the table slot 0x616518 (a byte LOAD of 0x61651b at 0x6159cd stops the pointer)
-and `DAT_00400200` inside Java's IMAGE_NT_HEADERS32 (a 2-byte LOAD at 0x9ee748). In Java these
-references are either not there when the Reference analyzer looks or not made; which, and why,
-was not traced (it needs a trace of Java's analysis of mercs2). The other 8 of the 25 are data
+and `DAT_00400200` inside Java's IMAGE_NT_HEADERS32 (a 2-byte LOAD at 0x9ee748). Java makes
+such a READ whatever its size (SymbolicPropogator.java:927-947; seen in its listing for a byte loaded
+through a register). In Java's own analysis of mercs2 there is no instruction at 0x9bbdb3 or 0x9ee748,
+so no such reference; the one from 0x6159cd to 0x61651b is there, as DATA and not READ. Why was not traced.
+The analysis's own Reference step counts such a load as a read of its target (`Refs::reads`).
+(Superseded, 2026-12-27: "either not there when the Reference analyzer looks or not made; which, and
+why, was not traced".) The other 8 of the 25 are data
 Java has and master does not: the record is there now, without the size (`undefined` where Java
 has `undefined1` or `undefined2`). Writing the size and the data from the facts' side was
 tried and changed no record (the facts of both builds are byte-identical), so it is not in.
@@ -8905,7 +8910,7 @@ in the queue on x86-32 (`analysis.rs`: `Task::Reference`, `operand_targets`,
 - a data word one of those instructions refers to is a pointer (`checkForPointer`), and the
   code it points to is disassembled where `isValidSubroutine(target, true)` accepts it
   (Java: Data Reference, `DataOperandReferenceAnalyzer`, at 602); each pointer target is asked
-  once per analysis;
+  once per analysis (superseded 2026-12-24: once for each pointer to it, as in Java);
 - no function is made at either (`createFunctions` does nothing). The calls in the new code
   make their functions (Subroutine References), and the new instructions go back to the
   instruction analyzers: this task again, and Function Start Search After Code (898), which
@@ -8920,7 +8925,8 @@ they reach, and `address_tables`. It still makes no function. Superseded (2026-1
 tracked on x86-64 too since then. Not ported: Java's disassembly
 and Data Reference as queue items at 602 (both run inside the task at 600: the queue has no
 background commands); the task on x86-64 (the instructions added are not tracked there);
-strings at a reference. MIPS keeps its own Reference task (`Task::Constants`, on each batch of
+strings at a reference (superseded 2026-12-24: no pointer is made where one starts; the string itself is
+no data here). MIPS keeps its own Reference task (`Task::Constants`, on each batch of
 functions).
 
 **Measured** (mercs2, the Mac, against the 12.3 facts; before is master `088da2210f`, the
@@ -11617,6 +11623,9 @@ Functions in both / only Java / only ghidra-rs (`tools/start-search-check.sh`):
 | `ls` RISC-V 64 | 277 / 29 / 0 | 292 / 14 / 1 |
 | `ls` MIPS, mipsel, mips64el | 326 / 12 / 0, 312 / 13 / 0, 260 / 84 / 0 | 330 / 8 / 2, 316 / 9 / 4, 341 / 3 / 0 |
 | `ls` AArch64, ARM, PowerPC 64 BE and LE | 439 / 0 / 0, 278 / 5 / 8, 433 / 3 / 0, 274 / 11 / 1 | the same |
+
+Superseded (2026-12-24, branch `w2-missing-funcs`): mercs2 has 30,353 / 58 / 331 since the Reference task takes a
+word in an executable block for a pointer (`docs/ports/plain-parity.md`, "The rows after the five fixes").
 
 Superseded by this section, in the sections above: `start_hits_x86`, the sweep `start_search` and the
 hand-written pairs of the 32-bit PE (the list of the first section, "Three pieces of Java's Function

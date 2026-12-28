@@ -827,3 +827,225 @@ fn functions_at_the_entries_are_made_in_address_order() {
         assert_eq!(an.bodies[&0x1_0020], [0x1_0020, 0x1_0024], "{seeds:x?}");
     }
 }
+
+// The word an operand refers to may lie in an executable block: OperandReferenceAnalyzer asks
+// only that no instruction holds it (OperandReferenceAnalyzer.java:345-377) and that the pointer
+// fits in undefined bytes (clearAllUndefined, java:1024). A stub of a packer keeps its
+// addresses next to its code, so the code they name is reached through such a word alone.
+#[test]
+fn pointer_in_undefined_bytes_of_an_executable_block_x86_32() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let mut text = vec![
+        0x35, 0x10, 0x10, 0x40, 0x00, // 401000 XOR EAX,0x401010
+        0xc3, // 401005 RET
+    ];
+    text.resize(0x10, 0);
+    text.extend(0x401020u32.to_le_bytes()); // 401010: the address of the code below
+    text.resize(0x20, 0);
+    text.extend([0x8b, 0xc1, 0xc3]); // 401020 MOV EAX,ECX; RET
+    text.resize(0x30, 0xcc);
+    let img = Image {
+        sections: vec![Section {
+            name: ".text".into(),
+            exec: true,
+            readonly: true,
+            zero_tail: 0,
+            addr: 0x401000,
+            data: text,
+        }],
+        ..Image::default()
+    };
+    let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+    assert!(an.insns.contains_key(&0x401020) && an.insns.contains_key(&0x401022));
+    // the word itself stays undefined bytes: no instruction is made of it
+    assert!(!an.insns.contains_key(&0x401010));
+}
+
+/// A `.text` at `base` and a writable `.data` at 0x402000.
+fn text_and_data(base: u64, text: Vec<u8>, data: Vec<u8>) -> Image {
+    let section = |name: &str, exec, addr, data| {
+        let name = name.into();
+        Section { name, exec, readonly: exec, zero_tail: 0, addr, data }
+    };
+    let sections = vec![section(".text", true, base, text), section(".data", false, 0x402000, data)];
+    Image { sections, ..Image::default() }
+}
+
+/// `len` zero bytes with each of `parts` at its offset.
+fn bytes_at(len: usize, parts: &[(usize, &[u8])]) -> Vec<u8> {
+    let mut out = vec![0; len];
+    for (at, b) in parts {
+        out[*at..at + b.len()].copy_from_slice(b);
+    }
+    out
+}
+
+// The word at 0x401010 names the code at 0x401020, as in the test above, and is no pointer: an
+// instruction holds its last byte (clearAllUndefined, OperandReferenceAnalyzer.java:1024), or a
+// reference goes into it (desiredDataMemoryContainsReference, java:989), or an instruction reads its
+// target (hasDataAccessReferences, java:416).
+#[test]
+fn words_of_an_executable_block_that_are_no_pointers_x86_32() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let cases: [(&str, &[u8], bool); 4] = [
+        ("a pointer", &[0xc3], true),
+        ("JMP 0x401013", &[0xeb, 0x0c], false), // ADD AL,AL; RET there
+        ("XOR EAX,0x401012; RET", &[0x35, 0x12, 0x10, 0x40, 0x00, 0xc3], false),
+        ("MOV EAX,[0x401020]; RET", &[0xa1, 0x20, 0x10, 0x40, 0x00, 0xc3], false),
+    ];
+    for (what, then, pointer) in cases {
+        let text = bytes_at(
+            0x30,
+            &[
+                (0x00, &[0x35, 0x10, 0x10, 0x40, 0x00]), // XOR EAX,0x401010
+                (0x05, then),
+                (0x10, &0x401020u32.to_le_bytes()),
+                (0x14, &[0xc0, 0xc3]),
+                (0x20, &[0x8b, 0xc1, 0xc3]), // MOV EAX,ECX; RET
+            ],
+        );
+        let an = Analysis::run(&text_and_data(0x401000, text, vec![0; 0x10]), &sl, &[0x401000], true).unwrap();
+        assert_eq!(an.insns.contains_key(&0x401020), pointer, "{what}");
+    }
+}
+
+// OperandReferenceAnalyzer.added (OperandReferenceAnalyzer.java:416-422): a jump or call through a
+// slot makes no pointer of it ("assume someone else will handle this correctly"), unless something
+// reads or writes the slot. The first reference to a slot decides (checkedTargets, java:326-329).
+#[test]
+fn slot_of_a_call_is_no_pointer_x86_32() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    // (Constant Propagation follows `CALL [0x402000]` itself)
+    const CALL: [u8; 6] = [0xff, 0x90, 0x00, 0x20, 0x40, 0x00]; // CALL dword ptr [EAX + 0x402000]
+    const PUSH: [u8; 5] = [0x68, 0x00, 0x20, 0x40, 0x00]; // PUSH 0x402000
+    const WRITE: [u8; 5] = [0xa3, 0x00, 0x20, 0x40, 0x00]; // MOV [0x402000],EAX
+    let cases: [(&str, &[&[u8]], bool); 4] = [
+        ("call", &[&CALL], false),
+        ("call, write", &[&CALL, &WRITE], true),
+        ("call, push", &[&CALL, &PUSH], false),
+        ("push, call", &[&PUSH, &CALL], true),
+    ];
+    for (what, code, pointer) in cases {
+        let code = [&code.concat()[..], &[0xc3]].concat();
+        let text = bytes_at(0x30, &[(0, &code), (0x20, &[0x8b, 0xc1, 0xc3])]);
+        let data = bytes_at(0x10, &[(0, &0x401020u32.to_le_bytes())]);
+        let an = Analysis::run(&text_and_data(0x401000, text, data), &sl, &[0x401000], true).unwrap();
+        assert_eq!(an.insns.contains_key(&0x401020), pointer, "{what}");
+    }
+}
+
+// A load through a register makes a READ of any size (SymbolicPropogator.java:927-947), before the Reference
+// analyzer looks: the code a byte is loaded from is not disassembled (hasDataAccessReferences,
+// OperandReferenceAnalyzer.java:414).
+#[test]
+fn a_byte_loaded_through_a_register_is_a_read_x86_32() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let text = bytes_at(
+        0x30,
+        &[
+            (0x00, &[0xb9, 0x20, 0x10, 0x40, 0x00]), // 401000 MOV ECX,0x401020
+            (0x05, &[0x8a, 0x01, 0xc3]),             // 401005 MOV AL,byte ptr [ECX]; RET
+            (0x20, &[0x8b, 0xc1, 0xc3]),             // 401020 MOV EAX,ECX; RET
+        ],
+    );
+    let an = Analysis::run(&text_and_data(0x401000, text, vec![0; 0x10]), &sl, &[0x401000], true).unwrap();
+    assert_eq!(an.insns[&0x401005].rw, [0x401020]);
+    assert!(!an.insns.contains_key(&0x401020));
+}
+
+// checkForAscii and checkForUnicode come before checkForPointer (OperandReferenceAnalyzer.java:
+// 458-468): the word `A\0A\0` or `AAAA` is an address of the block, but where it starts a string
+// it is no pointer.
+#[test]
+fn a_string_is_no_pointer_x86_32() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let wide = |s: &str| s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+    // the block's address; the bytes; where in them the referenced word is; a second reference, from
+    // the word on
+    let cases: [(u32, Vec<u8>, u32, u32, bool); 6] = [
+        (0x410000, wide("AABC"), 0, 0, false),
+        (0x410000, wide("AAB"), 0, 0, true), // 3 characters are none (checkUnicodeString)
+        // in the middle of a longer string (getWStrLen 8 bytes before), and none is made there
+        (0x410000, wide("DEFGAABC"), 8, 0, true),
+        // a reference into its first 6 bytes (desiredDataMemoryContainsReference by characters)
+        (0x410000, wide("AABCDE"), 0, 4, true),
+        (0x41414100, b"AAAAA\0".to_vec(), 0, 0, false),
+        (0x41414100, b"AAAA\0".to_vec(), 0, 0, true), // fewer than 5 characters
+    ];
+    for (base, bytes, at, inner, pointer) in cases {
+        let slot = base + 0x18 + at;
+        let xor = |a: u32| [&[0x35][..], &a.to_le_bytes()].concat(); // XOR EAX,a
+        let code = [xor(slot), xor(slot + inner), vec![0xc3]].concat();
+        let text = bytes_at(0x50, &[(0, &code), (0x18, &bytes), (0x41, &[0x8b, 0xc1, 0xc3])]);
+        let base = u64::from(base);
+        let an = Analysis::run(&text_and_data(base, text, vec![0; 0x10]), &sl, &[base], true).unwrap();
+        assert_eq!(an.insns.contains_key(&(base + 0x41)), pointer, "{bytes:x?} {at} {inner}");
+    }
+}
+
+// A pointer's target is refused once and taken for another pointer to it, when the code in between
+// changed the answer: Java remembers the pointers it made (their data, java:343-354 and 454), not the targets.
+#[test]
+fn a_refused_target_is_asked_again_for_another_pointer_x86_32() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let text = bytes_at(
+        0x50,
+        &[
+            (0x00, &[0xb8, 0x00, 0x20, 0x40, 0x00]),       // 401000 MOV EAX,0x402000
+            (0x05, &[0xb9, 0x40, 0x10, 0x40, 0x00, 0xc3]), // 401005 MOV ECX,0x401040; RET
+            // the target: it never returns, and calls no function until 0x401030 is one
+            (0x20, &[0xe8, 0x0b, 0x00, 0x00, 0x00, 0xeb, 0xf9]), // 401020 CALL 0x401030; JMP 0x401020
+            (0x30, &[0x8b, 0xc1, 0xc3]),                         // 401030 MOV EAX,ECX; RET
+            (0x40, &[0xe8, 0xeb, 0xff, 0xff, 0xff]),             // 401040 CALL 0x401030
+            (0x45, &[0xba, 0x10, 0x20, 0x40, 0x00, 0xc3]),       // 401045 MOV EDX,0x402010; RET
+        ],
+    );
+    for (second, taken) in [(0x401020u32, true), (0, false)] {
+        let data = bytes_at(0x20, &[(0x00, &0x401020u32.to_le_bytes()), (0x10, &second.to_le_bytes())]);
+        let an = Analysis::run(&text_and_data(0x401000, text.clone(), data), &sl, &[0x401000], true).unwrap();
+        assert!(an.insns.contains_key(&0x401040), "the code of the second pointer's reference");
+        assert_eq!(an.insns.contains_key(&0x401020), taken, "{second:#x}");
+    }
+}
+
+// getWStrLen (OperandReferenceAnalyzer.java:1224-1245) reads the characters in the program's byte
+// order: the word 0x00410044 is an address of the block, and a pointer where no string starts.
+#[test]
+fn a_big_endian_string_is_no_pointer_mips() {
+    let lang = ghidra_rs::lang::by_id("MIPS:BE:32:default").unwrap();
+    let sl = lang.load_sleigh(&lang.sla_path()).unwrap();
+    let words = |w: &[u32]| w.iter().flat_map(|w| w.to_be_bytes()).collect::<Vec<u8>>();
+    // lui a0,0x42; lw a0,0x10(a0); jr ra; nop
+    let code = words(&[0x3c04_0042, 0x8c84_0010, 0x03e0_0008, 0]);
+    let text = bytes_at(0x100, &[(0, &code), (0x44, &words(&[0x2402_0001, 0x03e0_0008, 0]))]);
+    for (word, pointer) in [([0x0041_0044, 0], true), ([0x0041_0044, 0x0043_0042], false)] {
+        let mut img = text_and_data(0x410000, text.clone(), bytes_at(0x40, &[(0x10, &words(&word))]));
+        img.sections[1].addr = 0x420000;
+        img.lang = lang;
+        let an = Analysis::run(&img, &sl, &[0x410000], true).unwrap();
+        assert_eq!(an.insns.contains_key(&0x410044), pointer, "{word:x?}");
+    }
+}
+
+// createDisassemblyCommandsForAddress (OperandReferenceAnalyzer.java:528-557): the targets are
+// disassembled by ascending address, wherever their pointers are. The two here overlap, and the first
+// to be disassembled keeps its instructions.
+#[test]
+fn pointer_targets_are_disassembled_in_address_order_x86_32() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let text = bytes_at(
+        0x40,
+        &[
+            (0x00, &[0xb8, 0x00, 0x20, 0x40, 0x00]),             // 401000 MOV EAX,0x402000
+            (0x05, &[0xba, 0x10, 0x20, 0x40, 0x00, 0xc3]),       // 401005 MOV EDX,0x402010; RET
+            (0x20, &[0x90, 0xb8, 0x8b, 0xc1, 0xc3, 0x90, 0xc3]), // 401020 NOP; MOV EAX,0x90c3c18b; RET
+            (0x30, &[0xeb, 0xf0]),                               // 401030 JMP 0x401022 (MOV EAX,ECX; RET)
+        ],
+    );
+    for (first, second) in [(0x401020u32, 0x401030u32), (0x401030, 0x401020)] {
+        let data = bytes_at(0x20, &[(0x00, &first.to_le_bytes()), (0x10, &second.to_le_bytes())]);
+        let an = Analysis::run(&text_and_data(0x401000, text.clone(), data), &sl, &[0x401000], true).unwrap();
+        assert!(an.insns.contains_key(&0x401030));
+        assert!(an.insns.contains_key(&0x401021) && !an.insns.contains_key(&0x401022), "{first:#x}");
+    }
+}

@@ -233,15 +233,16 @@ Gained by cause 2: 0x401630, 0x40dc10, 0x41fca0, 0x424020, 0x446c10, 0x4615a0, 0
 ("no function at"). It is one of ten functions Java has and this build no longer makes
 (0x256af90, 0x482b00, 0x544850, 0x553920, 0x73df60, 0x7402c0, 0x740340, 0x7407f0, 0x740870,
 0x740900). They were there until only the operands' own references counted as evidence, which
-moves some marks to a later pass, as in Java; nothing refers to 0x740900 in Java's listing, so
-Function Start Search finds it there. Protecting every accepted
+moves some marks to a later pass, as in Java. 0x73d79a calls 0x740900 in Java's listing, and
+Subroutine References makes it there (Superseded 2026-12-24: "nothing refers to 0x740900 in Java's listing, so
+Function Start Search finds it there"; the reference dump leaves direct calls out). Protecting every accepted
 match (`50e856af4e`) brings none of the ten back. Six were traced (0x482b00, 0x544850, 0x73df60, 0x7402c0,
 0x740900, 0x256af90), and none is a match of the patterns searched here; whether one of the patterns of
 x86win_patterns.xml that are not ported (`start_hits_x86`) matches is not checked (Superseded 2026-12-24:
 every pattern of the file is searched, [start-search.md](start-search.md)). The
 search's task makes five of them functions from the code it brings, and its own repair clears 0x544850,
 0x73df60, 0x7402c0 and 0x740900 at once; 0x482b00 and 0x256af90 are no functions any more after the
-Reference analyzer's task. How Java keeps them is not found.
+Reference analyzer's task. How Java keeps them is not found. Superseded (2026-12-24): found, and six of the ten are made again; see "The 165 functions only Java makes, by cause".
 
 Still different after the fix, in the no-return marks of functions both have: 0x868230
 (`luaD_throw`) is Java's only. Java finds it by `targetOnlyCallsNoReturn`: its call of the
@@ -321,6 +322,225 @@ Desktop, 2026-12-23, one `heavy-run`. "Merge" is `5f01107feb`: this branch with 
   every instruction for those it has not seen (`analysis/noreturn.rs`, `let set`), once a task: 17% of
   the samples on master and 23% here, where the queue has more tasks.
 
+## The 165 functions only Java makes, by cause (2026-12-24, on `2eb99d6bd2`)
+
+**How it was traced.** Two runs of a 12.3 copy with trace classes in `Ghidra/patch`
+(`rust/target/missing-funcs/ghidra123-mf`; the sources of the patch are made by `build-trace.sh` and
+`build-trace2.sh` of the worktree's `rust/target/mf`): every function made or removed
+(`FunctionManagerDB`), every clear (`CodeManager.clearCodeUnits`), every instruction set added, every
+no-return mark, every analyzer's turn with its set (`AnalysisScheduler.runAnalyzer`), every disassembly or
+function queued (`AutoAnalysisManager`), every target the Reference analyzers take for code, and the
+pattern of a start search that matches one of the watched addresses; each line with the Java stack.
+The logs are `rust/target/missing-funcs/jt1/trace.log` (297,832 lines) and `jt/trace.log` (412,841);
+both runs end with 30,411 functions, as the reference. ghidra-rs printed the same for the watched
+addresses with a debug patch that is not committed (`rust/target/missing-funcs/rs-trace-and-fix.patch`).
+
+**How Java keeps the ten.** Not by protecting them: the repair for the false no-return mark of 0x401740
+clears eight of them in Java too (`C 2986 00544850 00544a71`, from `ClearFlowAndRepairCmd.applyTo:210`),
+with the code of their callers.
+
+- 0x73df60, 0x7402c0, 0x740340, 0x7407f0, 0x740870 and 0x740900 come back by an accident of SecuROM's
+  code. `XOR EAX,0x25ebdd3` at 0x25eb36c refers to four undefined bytes inside the executable block
+  `.securom` (`b8 d6 73 00`, the start of a `MOV EAX,0x73d6`). `OperandReferenceAnalyzer.checkForPointer`
+  (java:950-1030) reads them as the address 0x73d6b8, which lies in the code the repair cleared, and makes a
+  pointer of them; the Data Reference analyzer then takes the pointer's target for code
+  (`OperandReferenceAnalyzer.added:446`, `isValidSubroutine`) and queues its disassembly (java:508). 0x73d6b8
+  is the last byte of the instruction at 0x73d6b5, so Java's listing has other instructions there
+  (`ADC byte ptr [ESI-0x75],AH` and on) until they meet the real ones; the flow reaches the direct calls at
+  0x73d79a, 0x73d7d7 and others, and Subroutine References makes the six functions (`F+ 35605` to `35610`
+  of the first log). The caller's own start (0x73d260 to 0x73d6b7) stays cleared in Java.
+- 0x544850 and 0x553920 come back the same way through another pointer: the Data Reference analyzer queues
+  126 targets at once (`QD 81520` of the second log), each from a pointer inside `.securom`
+  (0x255feaa, 0x256241a and others). Which of them reaches the callers at 0x54506c and 0x545025 was not
+  traced, nor what made those pointers.
+- 0x256af90 is the function a thunk refers to: `JMP [0x24d7308]` at 0x482b00, made a thunk by
+  `OperandReferenceAnalyzer.added:310`, with `CreateThunkFunctionCmd.getReferencedFunction` making
+  0x256af90 (`PUSH 0x256af9a; CALL 0x1b950a0`, ten bytes). Java never removes either: its two repairs for
+  0x1b950a0 clear only the bytes between the stubs there (`C 30588` to `30590`), and print no "Removing
+  function with bad body" in the whole run. Here the first repair for 0x1b950a0 clears the stub at
+  0x256afb0 as well; the Reference task then disassembles the bytes before the stubs as Java does
+  (`LOOP 0x256af90` at 0x256af3b, `JC 0x256afb4` at 0x256af42), the second repair disassembles 0x256afb4
+  again as a flow into cleared bytes, and `repair_functions` finds 0x256af90 in that subroutine at no entry
+  point and removes it with its thunk 0x482b00. In Java the stub at 0x256afb0 was never cleared, so no
+  repaired subroutine holds 0x256af90. Open: why the first repair clears that stub here (the warning
+  "not modelled: Repair Flow Damage: 14 addresses where a reference from a code pointer in data ..." names
+  the likely reason: Java has pointer data at the stubs' slots).
+
+**The causes.** "Start search" is the pattern and analyzer of the last match Java logged at the address.
+
+| cause | functions | examples | Java class | state |
+|---|---|---|---|---|
+| a `<possiblefuncstart>` match of Function Start Search After Code, made by `PossibleDelayedFunctionCreator` (52) or by a queued `CreateFunctionCmd` (4) | 56 | 0x41b7b0, 0x5b2510, 0x66b2f0, 0x7768e0, 0x5f56e7; 0x1c6db00, 0x229c1a4 | `FunctionStartPostAnalyzer`, `FunctionStartAnalyzer.PossibleFunctionStartAction` | open: wave 2 item 1 (After Code). 55 of them have no instruction here |
+| a `<funcstart>` match of Function Start Search After Code | 43 | 0x50e340, 0x7726cd, 0x77a315, 0x7875dd; 0x1b11a33, 0x1d3c902 | `FunctionStartPostAnalyzer`, `FunctionStartAnalyzer.FunctionStartAction` | open: wave 2 item 1. 38 of them are code here and no function |
+| the function a thunk refers to, where the thunk is a short body that ends in a `JMP` (10: eight of 7 bytes as `LEA EBX,[EBX]; JMP` at 0x40a2b7, two of 8 bytes), a `JMP` of 5 bytes (0x37709b2), or the function is a thunk itself (0x7f8fe0). On 0x96dd30 and 0x772d90: Java makes the thunk before the function around the target exists (0x96dd20 comes 9,000 log lines later), so the target is in no body and becomes a function; here the function around the target is made first and holds it. By its place in the log the thunk is Shared Return Calls' (single queued functions, out of address order, between that analyzer's turn on the 6.1 million addresses and Subroutine References'); no stack says so | 12 | 0x772d90 (thunk 0x40e277), 0x96dd30 (0x40a2b7), 0x890650, 0x8ea110, 0x766e80, 0x7faff0 | `SharedReturnJumpAnalyzer` (an instruction analyzer at `CODE_ANALYSIS.before().before()`, ahead of Subroutine References), `CreateThunkFunctionCmd.getReferencedFunction` | open: `SharedReturnJumpAnalyzer` is not ported (the port is the function analyzer's turn alone), and the order needs Subroutine References as a task of its own: wave 2 item 3 |
+| the function a thunk refers to, other | 3 | 0x404030 (thunk 0x6ed390; no instruction here), 0x2567940, 0x256af90 | `CreateThunkFunctionCmd.getReferencedFunction` | open; 0x256af90 is above |
+| code Java reaches through a pointer in undefined bytes of an executable block | 8 | the eight of the ten above | `OperandReferenceAnalyzer.checkForPointer`, `DataOperandReferenceAnalyzer` | **6 fixed** (below); 0x544850 and 0x553920 open: a pointer of the Data Reference analyzer in `.securom` that no instruction refers to here |
+| a queued `CreateFunctionCmd` with no start search match: a call target or a shared return target in code this build lacks (29 have no instruction here, 13 are code and no function, 0x482b00 is removed by the repair) | 43 | 0x4d67e0, 0xe82484, 0x1682494, 0x60e7e0, 0x6be940, 0x7ad7f0 | `FunctionAnalyzer` or `SharedReturnAnalysisCmd` (the trace does not say which: its stack ends at `AutoAnalysisManager.createFunction`) | **6 fixed** by the same fix (their code is reached now); 37 open, the caller not traced |
+
+165 in all; 153 after the fix: 56, 43, 12, 3, 2 and 37.
+
+**The fix.** `pointer_targets` (`rust/ghidra-rs/src/analysis/operands.rs`) took a referenced word for a
+pointer only in a block that is not executable. Java asks only that no instruction holds the address
+(`OperandReferenceAnalyzer.java:360`, `getInstructionContaining`) and that the pointer fits in undefined
+bytes (`clearAllUndefined`, java:1024). The Reference task now looks at the code immediates of its
+instructions too (`Ins::code_imms`), less the ones it took for code itself (`!disTargets.contains(target)`,
+java:467), and accepts a word in an executable block where none of its four bytes is in an instruction.
+Limit (`lean:` in the code): the Reference task only (x86-32); the pass after the queue on x86-64 keeps to
+the blocks that are not executable, since Java takes only a word with a relocation in a relocatable program
+(`isValidRelocationAddress`), which is ported for a PE and not for an ELF (Superseded: "which is not ported";
+see "Five fixes after the review"). The word stays undefined bytes here, where Java has pointer data.
+
+**Test.** `pointer_in_undefined_bytes_of_an_executable_block_x86_32` (`tests/analysis.rs`): failed before
+the fix (the code behind the word was not disassembled), passes with it.
+
+**Rows** (desktop, `rust/target/mf/{base,fix1,final}` of the worktree; the instruction lists come from the
+build with the debug patch, the same sources otherwise).
+
+| mercs2, own discovery against Java 12.3 | `2eb99d6bd2` | with the fix |
+|---|---|---|
+| functions both / Java only / ghidra-rs only | 30,246 / 165 / 319 | 30,258 / 153 / 318 |
+| instructions Java only / ghidra-rs only | 12,536 / 47,417 | 9,829 / 16,437 |
+| references of 225,248, both / Java only / ghidra-rs only | 213,979 / 11,269 / 13,369 | 214,204 / 11,044 / 13,354 |
+| the ten | none | 0x73df60, 0x7402c0, 0x740340, 0x7407f0, 0x740870, 0x740900 |
+
+Gained besides the six: 0x1ceb3db, 0x1ceb417, 0x1ceb44a, 0x1d3d9d7, 0x1d3dab0 and 0x2003d6c, SecuROM code
+that had no instruction before (of the last row of the table). Lost: none. 0x3730bf6 is no longer
+ghidra-rs's only, and no function is that was not before. (The base has 213,979 shared references where the
+section above has 213,973: the base moved by `2eb99d6bd2`.)
+
+**Checks on the final tree** (desktop, one `heavy-run`, `rust/target/mf/final.out` and `final2.out` of the
+worktree).
+
+- `cargo fmt --check` and `cargo clippy --release --all-targets -- -D warnings` clean; `cargo test --release`:
+  368 passed, 0 failed, 1 ignored in 22 result lines.
+- mercs2: the rows above (functions and references from the final tree; 130 s with its three output files,
+  where the runs before the fix took 135 to 138 s with the debug output).
+- `ls`, the functions of the build before the fix (`fin3`), file for file: AArch64 439 of 439, ARM 278 of
+  283, PowerPC 414 of 433, MIPS 326 of 338, mipsel 312 of 325, mips64el 260 of 344. The fix is in the
+  Reference task, which only x86-32 has.
+- `ls` x86-64, one thread against many, the C rows, the 57 m8 bars and a timing were run later, on the merged
+  and corrected branch: "The rows after the five fixes", below. (Superseded: "Not run".)
+
+## Five fixes after the review of `dc6216af22` (2026-12-24)
+
+A review of the fix above found five differences from Java. The tests failed on the code before each fix
+("java" is `OperandReferenceAnalyzer.java`).
+
+- **A relocatable PE has pointers only at its relocations** (`isValidRelocationAddress`, java:956 and
+  1045-1056). The PE loader reads the base relocations now (`Image::relocations`, `analysis/pe.rs`), every entry
+  as Java does (PeLoader.java:349-361), the padding of type 0 too. A directory at an
+  address outside the image, or of a size with the top bit set, is skipped (DataDirectory.java:70-81,
+  2026-12-27; test `a_base_relocation_directory_java_skips`). `Image::may_point` asks for one at the slot
+  of a referenced word in any block (`pointer_targets`) and at each word of an address table (`table_entry`;
+  AddressTable.java:1434-1445, with the option on in both callers). The facts ask it
+  too (`reference_data`, `factsout.rs`, 2026-12-27; test
+  `a_word_without_a_relocation_is_no_pointer_of_the_facts`). A program without one is as before, mercs2
+  among them. Not for an ELF: Java calls one of type ET_DYN, ET_REL or ET_CORE relocatable and an ET_EXEC not
+  (ElfProgramBuilder.java:406-435), `from_elf` keeps no list of its relocations, and the Reference task has no
+  x86-32 ELF to look at. Test: `a_relocatable_pe_has_pointers_at_its_relocations` (`analysis/pe.rs`), a
+  hand-made PE. The 592 DLLs of 30 KB to 1.5 MB in Wine's `i386-windows` have the same functions and
+  references with the check and without it: their pointers all have a relocation.
+- **The word a jump or call goes through is no pointer** (java:416-422, the rule of "Slots read only by a
+  computed jump or call get no pointer" in `rust/README.md`), unless something reads or writes it. The
+  Reference task took the references of jumps and calls as any other's. Java looks at each word once a call, by
+  the first reference to it in address order (`checkedTargets`, java:326-329): `CALL [EAX + slot]; PUSH slot`
+  makes no pointer, `PUSH slot; CALL [EAX + slot]` makes one. `Refs::reads` is `hasDataAccessReferences` now:
+  what a memory operand reads or writes in any block, less the slot of a jump or call (INDIRECTION in Java). A load
+  of any size counts, through a register too: SymbolicPropogator.java:927-947 makes its READ whatever the
+  size, and Constant Propagation runs before Reference. (Superseded, 2026-12-27: the loads of a byte or word
+  through a folded address were left out, as "no references of Java's listing". Java 12.3 lists
+  `00401005 -> 00401020 READ` for `MOV ECX,0x401020; MOV AL,[ECX]` and does not disassemble 0x401020.) It held
+  only addresses of code, and such slots too. Tests: `slot_of_a_call_is_no_pointer_x86_32` and
+  `a_byte_loaded_through_a_register_is_a_read_x86_32` (`tests/analysis.rs`).
+  Three of the 592 DLLs change, in code of no function: `msi.dll` loses 41 references at 33 instructions Java
+  has no code at, `comctl32.dll` 114 at 65 instructions Java does have. There a call through 0x1009cc84 brought
+  0x10007c20 early; Java has no reference to that word, and one to 0x1009cc80 from a `MOV`, the top of a table
+  of name and function pairs. Here Create Address Tables brings 0x10007c20 later, and the window procedure at
+  0x10007fc0 is refused by then, since its cases are code already. That Java makes the table at the `MOV`, and
+  why this port does not, is not traced. `comctl32_v6.dll` (60 references) was not compared.
+- **A string is no pointer.** `checkForAscii` and `checkForUnicode` come before `checkForPointer` (java:458-468),
+  in any block. ASCII: 5 or more of 0x20 to 0x7e, tab, CR and LF, then a 0, within 1,000 bytes; a reference into
+  it changes nothing (java:836-843). UTF-16: 4 or more of the same characters and a 0; none where a string from 8
+  bytes before is longer by more than 2 (it is the end of that one, java:1112-1131), nor where a reference goes
+  into its first bytes, as many as it has characters (java:866-869): there the pointer check goes on. The
+  characters are read in the byte order of the program (getWStrLen, java:1224-1245; superseded, 2026-12-27:
+  little endian on every program; tests `a_big_endian_string_is_no_pointer_mips` and
+  `a_utf16_string_of_the_facts_in_both_byte_orders`). That the
+  bytes might be code stops neither: `isValidInstruction` is always false. The two checks are the ones the facts
+  had (`ascii_len` and `utf16_len`, `analysis/operands.rs`, from `factsout.rs`). On mercs2 only the UTF-16 one
+  can matter: `A\0A\0` is 0x410041, four ASCII characters are past its end. Test:
+  `a_string_is_no_pointer_x86_32`.
+- **A target refused for one pointer is looked at again for the next one to it.** `asked` held the targets for
+  the whole queue; it holds the slots now. That is what Java remembers: a word it made a pointer of is defined
+  data, which it passes by from then on (java:343-354, 454), and Data Reference is told of new data only, with a
+  `checkedTargets` of the call's own (java:235). So Java does not ask again for the *same* pointer when later
+  code changes the answer, and neither does this. Limit (`lean:`): Java's pointer is there also where the target
+  is code already; here such a slot is looked at again if a repair clears that code, as before. Test:
+  `a_refused_target_is_asked_again_for_another_pointer_x86_32`: the target calls a function that is none yet at
+  the first turn.
+- **The code pointers lead to is disassembled by ascending address** (`createDisassemblyCommandsForAddress`,
+  java:528-557, over an `AddressSet`), one target and all it flows to after the other. It went by the slots, the
+  highest first. Where two targets' code overlaps, the first keeps its instructions. Test:
+  `pointer_targets_are_disassembled_in_address_order_x86_32`. The targets of code constants come from the same
+  Java loop and are still taken in the order found: open.
+
+## The rows after the five fixes (2026-12-24)
+
+Desktop, `rust/target/mf2/final.out` of the worktree. "Before" is master with Function Start Search
+(`0a24c71c20`), "after" the branch with it and the fixes of both sections above.
+
+| mercs2, own discovery against Java 12.3 | before | after |
+|---|---|---|
+| functions both / Java only / ghidra-rs only | 30,341 / 70 / 333 | 30,353 / 58 / 331 |
+| instructions both / Java only / ghidra-rs only | 2,398,918 / 10,041 / 47,734 | 2,401,679 / 7,280 / 16,589 |
+| references of 225,248, both / Java only / ghidra-rs only | 214,108 / 11,140 / 13,382 | 214,336 / 10,912 / 13,363 |
+| C identical: fair / project 12.3 / project 12.2 | 385 of 408 / 265 / 261 of 499 | 386 of 408 / 266 / 262 of 499 |
+
+- **Gained**: the twelve of "The fix" above (0x73df60, 0x7402c0, 0x740340, 0x7407f0, 0x740870, 0x740900,
+  0x1ceb3db, 0x1ceb417, 0x1ceb44a, 0x1d3d9d7, 0x1d3dab0, 0x2003d6c). **Lost**: 0x3730bf6 and 0x475540, both
+  ghidra-rs's only. The first goes with the fix of `dc6216af22`; the second with the order of the
+  pointers' code: `OR EAX,0x2570531` at 0x475541 comes first now, as in Java, and no longer a `DEC` a byte
+  before it.
+- **What each of the five does on mercs2**: the relocations nothing, it has none; jumps and calls nothing; the
+  strings take 3 references away that Java does not have; a second look at a refused target nothing; the order
+  takes 0x475540 away and brings 2 references Java has. The twelve functions are the first fix's.
+- **Of the 31,379 instructions lost Java has none**, 31,237 of them in the block at 0x3730000; of the 2,995
+  gained it has 2,761.
+- The C of one corpus function changes, in all three rows: 0x740900, a function again.
+- `ls` x86-64 and `ls` AArch64: the same functions, instructions and references. The 18 samples of
+  `tools/start-search-check.sh`: the same functions, purges and thunks. The 57 m8 bars are master's. One thread
+  and many write the same references and purges (mercs2, `ls` x86-64).
+- `cargo fmt --check` and `cargo clippy --release --all-targets -- -D warnings` clean; `cargo test --release`:
+  386 passed, 0 failed, 1 ignored in 22 result lines.
+- **Time of the analysis of mercs2**, master's build then this one, twice each, with a load of about 3 from the
+  desktop: 142.8 and 139.1 s; 138.7 and 142.0 s. No difference shows. (A first try, with other programs busy,
+  had 149.4 and 144.4 s against 184.6 and 151.5 s, and does not count.)
+
+## The rows after the review of the five fixes (2026-12-27)
+
+Desktop, `rust/target/mf3/final.out` of the worktree. "Before" is `b9da0359ab`, "after" the four code fixes of
+2026-12-27 in the section "Five fixes after the review": loads of any size are reads, UTF-16 in the program's
+byte order, the relocation check in the facts, and the relocation directories Java skips.
+
+| mercs2, own discovery against Java 12.3 | before | after |
+|---|---|---|
+| functions both / Java only / ghidra-rs only | 30,353 / 58 / 331 | the same |
+| instructions both / Java only / ghidra-rs only | 2,401,679 / 7,280 / 16,589 | the same |
+| references of 225,248, both / Java only / ghidra-rs only | 214,336 / 10,912 / 13,363 | the same |
+| C identical: fair / project 12.3 / project 12.2 | 386 of 408 / 266 / 262 of 499 | the same |
+
+- **Nothing moves on mercs2**: no function is gained or lost, and the instructions, references, purges and both
+  facts files are byte for byte those before. It has no base relocations and is little endian, so only the loads
+  could matter there, and no code depends on them. The build does have the fixes: on small programs a byte or a
+  word loaded through a register now keeps the code at its target undecoded (5 instructions before, 3 after, as
+  in Java), and `PTR_DAT_00402020` is gone from the facts of a relocatable one.
+- `ls` x86-64 and AArch64: the same functions, instructions and references. The 18 samples of
+  `tools/start-search-check.sh`: the same functions, purges and thunks. The 57 m8 bars are master's. One thread
+  and many write the same references and purges (mercs2).
+- `cargo fmt --check` and `cargo clippy --release --all-targets -- -D warnings` clean; `cargo test --release`:
+  390 passed, 0 failed, 1 ignored in 22 result lines.
+- Not run again: the 592 DLLs of Wine.
+
 ## After the last review fixes (`2eb99d6bd2`)
 
 Desktop, 2026-12-24. The fixes: one no-return flag for a function and its thunks, live and on replay of a
@@ -394,7 +614,7 @@ The 20 M500 functions between the fair row and its ceiling, and the one of M8, b
 | loud: a callee Function ID names with a C++ name | 2 | 0x75ff90, 0x7a54b0 | `FidAnalyzer`, `DemangledFunction.applyTo` | open, as before; at the base commit 502 functions both have carry another name that is no thunk's (`Swap`, `GetX`, `GRefCountBaseImpl` in Java), not all looked at |
 | a vftable symbol here, `PTR_DAT_00b5b030` in Java | 1 | 0x42c340 | `RttiAnalyzer` | not traced |
 | a callee Java has no function at (`func_0x00445750`) | 1 | 0x442c90 | `ClearFlowAndRepairCmd`: Java's listing has 0x445744-0x44586f undefined | not traced |
-| a function this build no longer makes | 1 | 0x740900 | `ClearFlowAndRepairCmd` | open, cause 2: it is no match of the start patterns ported, so it is not protected here |
+| a function this build no longer makes | 1 | 0x740900 | `ClearFlowAndRepairCmd` | made again in own discovery (2026-12-24, "The 165 functions only Java makes, by cause": Java reaches its caller through a pointer in `.securom`, and so does this build now). The fair row has it too since then (386 of 408) |
 | M8: `___report_gsfailure` (0x9ef1dc) does not return in Java | 1 | 0x9eec5e | not traced: the name is not in `PEFunctionsThatDoNotReturn` | open |
 
 On the whole program the facts still differ in 1,363 `func` records (of 30,440 functions both
@@ -413,4 +633,7 @@ one side makes: 26 of the 126 are the stubs of the slot jumps above.
   references as evidence. The rule is Java's and moves every other count toward Java; taking it
   back would bring the ten functions and the false mark of the import thunk 0xa74bec (133
   overrides) back.
+  Superseded (2026-12-24): six of the ten are made again without taking the rule back (0x73df60, 0x7402c0,
+  0x740340, 0x7407f0, 0x740870, 0x740900); 0x544850, 0x553920, 0x482b00 and 0x256af90 are open, each with
+  its cause in "The 165 functions only Java makes, by cause".
 - The "re-made owners" question of `DESIGN.md` was not touched.

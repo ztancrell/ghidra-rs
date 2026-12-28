@@ -642,10 +642,9 @@ impl Analysis {
         self.descend(img, sl, &mut p, &mut owner, &mut queue, &mut log);
         let new = log[known..].to_vec();
         let mut checked = HashSet::new(); // targets asked once, as Ghidra's checkedTargets
-        let mut asked = HashSet::new(); // pointer targets asked once
+        let mut asked = HashSet::new(); // the pointers whose targets were looked at
 
-        // every reference destination so far, and those in executable blocks that a memory
-        // operand reads or writes (Ghidra's READ and WRITE references)
+        // every reference destination so far, and those a memory operand reads or writes
         let mut refs = Refs::default();
         // the code no walk had: a store's edits (Constant Propagation runs in the queue)
         let walks = constants && self.conventions.is_some();
@@ -670,10 +669,10 @@ impl Analysis {
                 // Pointers in referenced data first (the operand analyzer runs before
                 // Create Address Tables), then address tables over what is still undefined;
                 // code either reaches is checked for code constants again.
-                let mut queue = self.pointer_targets(img, sl, &mut p, &owner, &refs, &refs.dests, &mut asked);
+                let mut queue = self.pointer_targets(img, sl, &mut p, &owner, &refs, &refs.dests, &mut asked, false);
                 if queue.is_empty() {
                     queue = self.address_tables(img, sl, &mut p, &mut owner, &mut refs);
-                    queue.extend(self.pointer_targets(img, sl, &mut p, &owner, &refs, &refs.dests, &mut asked));
+                    queue.extend(self.pointer_targets(img, sl, &mut p, &owner, &refs, &refs.dests, &mut asked, false));
                 }
                 queue.retain(|&t| owner[(t - self.code_lo) as usize] == 0);
                 self.descend(img, sl, &mut p, &mut owner, &mut queue, &mut log);
