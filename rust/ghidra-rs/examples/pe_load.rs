@@ -29,8 +29,9 @@ fn run() -> Result<(), String> {
         let (w, x) = (if s.readonly && s.name != "Headers" { '-' } else { 'w' }, if s.exec { 'x' } else { '-' });
         let _ = writeln!(text, "B {:x} {:x} r{w}{x} {}", s.addr, s.data.len(), s.name);
     }
-    for (lib, name) in img.imports.values() {
-        let _ = writeln!(text, "X {lib}::{name}");
+    for (_, name) in img.imports.values() {
+        // the name alone: DumpLoad.java prints an external location without its library
+        let _ = writeln!(text, "X {name}");
     }
     for a in img.exports.iter().map(|e| e.0).chain(img.entry) {
         let _ = writeln!(text, "E {a:x}");

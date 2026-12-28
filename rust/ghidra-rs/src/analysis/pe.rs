@@ -162,6 +162,21 @@ fn section_name(s: &pe::ImageSectionHeader) -> String {
     String::from_utf8_lossy(s.raw_name()).trim_end_matches('\0').to_string()
 }
 
+/// SectionHeader.readName: a name `/<decimal>` is the string at that offset of the COFF string
+/// table, which follows the symbol table (`.eh_frame` and `.debug_info` of a MinGW file); the
+/// name as it is where the file has no such string.
+fn long_section_name<Pe: ImageNtHeaders>(file: &PeFile<Pe>, bytes: &[u8], name: String) -> String {
+    let header = file.nt_headers().file_header();
+    let symbols = header.pointer_to_symbol_table.get(LE) as usize;
+    let long = name.strip_prefix('/').and_then(|n| n.parse::<usize>().ok()).filter(|_| symbols != 0).and_then(|at| {
+        let strings = symbols.checked_add(18usize.checked_mul(header.number_of_symbols.get(LE) as usize)?)?;
+        let text = bytes.get(strings.checked_add(at)?..)?;
+        let end = text.iter().position(|&c| c == 0)?;
+        Some(String::from_utf8_lossy(&text[..end]).into_owned())
+    });
+    long.unwrap_or(name)
+}
+
 /// PeLoader's import of the file: `file` is the PE32 or the PE32+ reading of `bytes`.
 fn load<Pe: ImageNtHeaders>(file: &PeFile<Pe>, bytes: &[u8], lang: &'static Language) -> Result<Image, String> {
     let opt = file.nt_headers().optional_header();
@@ -181,7 +196,9 @@ fn load<Pe: ImageNtHeaders>(file: &PeFile<Pe>, bytes: &[u8], lang: &'static Lang
         data: bytes[..hdr.min(bytes.len())].to_vec(),
     });
     for s in file.section_table().iter() {
-        let name = section_name(s);
+        // lean: the long names of a PE32+ only; a PE32 keeps `/4`, as before. Upgrade: both, with
+        // the facts of a 32-bit MinGW file measured
+        let name = if wide { long_section_name(file, bytes, section_name(s)) } else { section_name(s) };
         let mut data = s.pe_data(bytes).map_err(|e| e.to_string())?.to_vec();
         data.resize(s.virtual_size.get(LE) as usize, 0);
         let exec = s.characteristics.get(LE) & (pe::IMAGE_SCN_CNT_CODE | pe::IMAGE_SCN_MEM_EXECUTE) != 0;
@@ -503,6 +520,14 @@ mod tests {
             [("Headers", BASE, 0x400), (".text", BASE + 0x1000, 0x200), (".rdata", BASE + 0x2000, 0x200)]
         );
         assert_eq!(img.entry, Some(BASE + 0x1000));
+        // a section named `/4` has its name in the string table, after the symbol table (here at
+        // 0x7c0, with no symbols)
+        let mut long = pe64(0x80);
+        long[0x8c..0x90].copy_from_slice(&0x7c0u32.to_le_bytes());
+        long[0x80 + 24 + 0xf0 + 40..][..8].copy_from_slice(b"/4\0\0\0\0\0\0");
+        long[0x7c4..0x7ce].copy_from_slice(b".eh_frame\0");
+        let names: Vec<String> = Image::from_pe(&long).unwrap().sections.into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["Headers", ".text", ".eh_frame"]);
         let mut imports: Vec<_> = img.imports.iter().map(|(a, (l, n))| (*a, l.as_str(), n.as_str())).collect();
         imports.sort_unstable();
         assert_eq!(imports, [(BASE + 0x2060, "K.DLL", "Foo"), (BASE + 0x2068, "K.DLL", "Ordinal_7")]);

@@ -1,7 +1,8 @@
 #!/bin/sh
 # The 64-bit PE check (docs/ports/pe64.md): Java's import of a PE32+ as it is before
 # auto-analysis (tools/ghidra/DumpLoad.java, a pre-script) against the example `pe_load`: the
-# language and compiler spec, the memory blocks (start, size, permissions, name), the external
+# language and compiler spec, the memory blocks (start, execute flag, name; not the size, which
+# Java rounds up to the section alignment, nor the write flag), the external
 # locations (the imports), the external entry points and the loader's functions, as sorted
 # lines. Then the functions of Java's auto-analysis (DumpPurges.java) next to `ghidra-rs
 # analyze`'s, by entry, and the time of each program: Java's with the start of the JVM and the
@@ -24,13 +25,13 @@ mkdir -p "$out"
 cd "$out"
 now() { date +%s.%N; }
 norm() {
-    awk '$1 == "I" { print "I", $2, $3, $4 } $1 == "B" { print "B", $2, $3, $4, $NF }
+    awk '$1 == "I" { print "I", $2, $3, $4 } $1 == "B" { print "B", $2, substr($4, 3, 1), $NF }
          $1 == "X" || $1 == "E" { print } $1 == "F" { print "F", $2 }' "$1" | sort -u
 }
 for b in "$@"; do
     t=$(basename "$b")
     if [ ! -s "$out/$t.load" ]; then
-        mkdir -p "$proj/proj-$t"
+        mkdir -p "$(cd "$proj" && pwd -P)/proj-$t" # GNU mkdir -p changes directory on its way
         s=$(now)
         "$ghidra/support/analyzeHeadless" "$proj/proj-$t" p -import "$b" -scriptPath "$here/ghidra" \
             -preScript DumpLoad.java "$out/$t.load" \
