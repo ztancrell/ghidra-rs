@@ -100,7 +100,7 @@ impl Analysis {
             Flow::Jump | Flow::CondJump | Flow::Call => i.target.into_iter().collect(),
             Flow::JumpInd => match (self.tables.get(&a), self.jump_refs.get(&a)) {
                 (Some(cases), _) => cases.iter().copied().collect::<BTreeSet<u64>>().into_iter().collect(),
-                (None, Some(&t)) => vec![t],
+                (None, Some(&t)) => [t].into_iter().chain(self.jump_more.get(&a).copied()).collect(),
                 _ => computed(),
             },
             Flow::CallInd => match self.call_refs.get(&a) {
@@ -192,6 +192,10 @@ impl Analysis {
     /// overlaps another function's fails after the thunk was set, and stays one. A loop of thunks
     /// is refused (setThunkedFunction). False where Java's command fails.
     pub(super) fn rethunk(&mut self, f: u64, body: Option<&[u64]>, changed: &mut BTreeSet<u64>) -> bool {
+        // "Specified body overlaps existing function" (java:158-166) comes first: no thunked function is made
+        if body.is_some_and(|b| b.iter().any(|a| self.body_owner.get(a).is_some_and(|&g| g != f))) {
+            return false;
+        }
         let Some(to) = self.thunked_addr(f, true).and_then(|to| self.known_target(to)) else { return false };
         match to {
             Thunked::Import(slot) => {
@@ -209,9 +213,6 @@ impl Analysis {
             Thunked::Unknown(_) => return false,
         }
         if let Some(body) = body {
-            if body.iter().any(|a| self.body_owner.get(a).is_some_and(|&g| g != f)) {
-                return false;
-            }
             if self.bodies.get(&f).map(Vec::as_slice) != Some(body) {
                 self.set_body(f, body.to_vec(), changed);
             }
@@ -269,13 +270,18 @@ impl Analysis {
     // the jump reads, where Java runs its SymbolicPropogator over the block. Upgrade: the fold's value at
     // the jump, as an external address
     pub(super) fn pattern_thunk(&mut self, img: &Image, f: u64, changed: &mut BTreeSet<u64>) {
-        if !self.bodies.contains_key(&f) || self.thunk_of.contains_key(&f) || self.ext_thunks.contains_key(&f) {
+        // a thunk already, or one a record of a store says something of (`thunks`): an edit's wins
+        let thunk = self.thunk_of.contains_key(&f) || self.ext_thunks.contains_key(&f) || self.thunks.contains_key(&f);
+        if !self.bodies.contains_key(&f) || thunk {
             return;
         }
         let to = self.thunked_addr(f, false);
         let slot = || {
             let named = img.lang.plt_slot.and_then(|slot| slot(img, f)).filter(|s| self.import_slots.contains(s));
             let Some(Thunked::Unknown(jump)) = to else { return named };
+            if jump < f {
+                return named; // a walk that went backwards
+            }
             let reads = self.insns.range(f..=jump).flat_map(|(_, i)| &i.rw).copied();
             named.or_else(|| reads.rev().find(|s| self.import_slots.contains(s)))
         };
@@ -298,6 +304,8 @@ impl Analysis {
     /// The thunk that goes with the function `f`: FunctionManagerDB.doRemoveFunction (FunctionManagerDB.java:396,
     /// `if (thunks.hasNext())`) removes one of its thunks, the first of the thunk table; the others are
     /// plain functions from then on, also when `f` is made again.
+    // lean: a function of one jump that an edit made has no `thunk_of` entry (`Project::thunked` derives it), so
+    // it is never the first thunk, and stays when its function goes. Upgrade: an entry for it.
     // lean: the first by address; Java's table is in the order of the symbol ids, so of the time the functions
     // were made. Upgrade: that order kept in the analysis
     pub(crate) fn first_thunk(&self, f: u64) -> Option<u64> {
@@ -315,6 +323,8 @@ impl Analysis {
 
     /// `f`, with this body, is a thunk of the import of `slot`. The body of a lone `JMP [slot]` says so
     /// itself (`slot_thunk`); a longer one is kept in `ext_thunks`.
+    // lean: `ext_thunks` is read for the no-return flag only: the facts and `Project::thunked` show an import
+    // thunk of more than one instruction as a plain function. Upgrade: both readers
     fn import_thunk(&mut self, f: u64, body: &[u64], slot: u64) {
         let lone = match self.insns.get(&f).is_some_and(|i| i.nop) && self.width == 8 {
             true => 2,
@@ -445,6 +455,41 @@ mod tests {
     use super::Thunked;
     use crate::analysis::tests::bare;
     use crate::analysis::Flow;
+
+    /// Two COMPUTED_JUMP references at one jump: getFlows().length != 1, so no thunk.
+    #[test]
+    fn a_jump_with_two_targets_is_no_thunk() {
+        use crate::analysis::RegUse;
+        let (mut an, _) = bare(
+            &[(0x10, Flow::JumpInd, None), (0x40, Flow::Return, None), (0x50, Flow::Return, None)],
+            &[0x10, 0x40, 0x50],
+        );
+        an.insns.values_mut().for_each(|i| i.regs = RegUse::default());
+        an.jump_refs.insert(0x10, 0x40);
+        assert_eq!(an.thunked_addr(0x10, true), Some(Thunked::At(0x40)));
+        an.jump_more.insert(0x10, 0x50);
+        assert_eq!(an.thunked_addr(0x10, true), None);
+    }
+
+    /// applyTo (java:158-166): a body that overlaps another function fails before the thunked function is made.
+    #[test]
+    fn a_body_over_another_function_makes_no_thunk() {
+        let (mut an, _) = bare(
+            &[
+                (0x10, Flow::Jump, Some(0x40)),
+                (0x20, Flow::Fall, None),
+                (0x21, Flow::Return, None),
+                (0x40, Flow::Return, None),
+            ],
+            &[0x20],
+        );
+        an.funcs.insert(0x10);
+        an.bodies.insert(0x10, vec![0x10]);
+        an.body_owner.insert(0x10, 0x10);
+        let mut changed = Default::default();
+        assert!(!an.rethunk(0x10, Some(&[0x10, 0x21]), &mut changed));
+        assert!(!an.bodies.contains_key(&0x40) && !an.thunk_of.contains_key(&0x10));
+    }
 
     #[test]
     fn thunk_body_never_takes_a_third_functions_code() {

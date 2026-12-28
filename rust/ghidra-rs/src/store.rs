@@ -16,8 +16,8 @@
 //! ghidra-rs-store 2 binary 0x<16 hex> seeds 0x<16 hex>
 //! clear <first>-<last>               instructions overlapping the range are removed
 //! noreturn <addr> on|off             the no-return flag of a function (or import slot)
-//! noreturn <addr> end                the flag is that of the function it was made a thunk of: the records
-//!                                    before this one say nothing of it
+//! noreturn <addr> end <end>          the flag is that of <end>, which a start pattern marked and <addr> was made
+//!                                    a thunk of: while it is, the records before this one say nothing of it
 //! switch <jump> <target>...          the targets of a computed jump
 //! code <addr>                        disassemble from here (flow is followed)
 //! override <addr> call_return|none   the flow override of an instruction
@@ -70,8 +70,8 @@ impl Basis {
 pub enum Step {
     Clear(u64, u64),
     NoReturn(u64, bool),
-    /// a function made a thunk of one that a start pattern marked (`noreturn <addr> end`)
-    NoReturnEnd(u64),
+    /// a function made a thunk of one that a start pattern marked, and that end (`noreturn <addr> end <end>`)
+    NoReturnEnd(u64, u64),
     Code(u64),
     Switch(u64, Vec<u64>),
     /// true: CALL_RETURN, false: none
@@ -112,7 +112,7 @@ impl std::fmt::Display for Store {
             match step {
                 Step::Clear(lo, hi) => writeln!(f, "clear{}", ranges(&[(*lo, *hi)]))?,
                 Step::NoReturn(a, on) => writeln!(f, "noreturn 0x{a:08x} {}", if *on { "on" } else { "off" })?,
-                Step::NoReturnEnd(a) => writeln!(f, "noreturn 0x{a:08x} end")?,
+                Step::NoReturnEnd(a, e) => writeln!(f, "noreturn 0x{a:08x} end 0x{e:08x}")?,
                 Step::Code(a) => writeln!(f, "code 0x{a:08x}")?,
                 Step::Switch(a, targets) => {
                     let t = targets.iter().fold(String::new(), |s, t| s + &format!(" 0x{t:08x}"));
@@ -196,7 +196,7 @@ impl Store {
             let step = match fields.as_slice() {
                 ["clear", r] => Some(range(r).map(|(lo, hi)| Step::Clear(lo, hi))?),
                 ["noreturn", a, v @ ("on" | "off")] => Some(Step::NoReturn(addr(a)?, *v == "on")),
-                ["noreturn", a, "end"] => Some(Step::NoReturnEnd(addr(a)?)),
+                ["noreturn", a, "end", e] => Some(Step::NoReturnEnd(addr(a)?, addr(e)?)),
                 ["switch", a, t @ ..] if !t.is_empty() => {
                     Some(Step::Switch(addr(a)?, t.iter().map(|t| addr(t)).collect::<Result<_, _>>()?))
                 }
@@ -290,7 +290,7 @@ impl Store {
             match *step {
                 Step::Clear(lo, hi) => touched.extend(clear_insns(an, lo, hi)),
                 Step::NoReturn(a, on) => drop(if on { an.noreturn.insert(a) } else { an.noreturn.remove(&a) }),
-                Step::NoReturnEnd(_) => {}
+                Step::NoReturnEnd(..) => {}
                 Step::Code(a) => {
                     an.disassemble(img, sl, &[a], false);
                     need_insn(an, "code", a)?;
@@ -333,6 +333,13 @@ impl Store {
         // what a start pattern says of a function made, ahead of the marks: an edit's wins
         let made = self.functions.iter().filter(|f| *f.1).map(|f| *f.0).collect();
         an.start_at_made(img, sl, &made)?;
+        // an `off` takes the mark of a start pattern with it, whatever the records after it say: `Project`
+        // names every function whose mark it took, and gives none back (`create_function`)
+        for step in &self.steps {
+            if let Step::NoReturn(g, false) = *step {
+                an.start_noreturn.remove(&g);
+            }
+        }
         // One flag for a function and its thunks: the last record of any of them, else the one a thunk
         // record brings in. A store `Project` wrote names every function whose mark changed, so this
         // changes nothing; one made by hand may name one of them.
@@ -348,8 +355,10 @@ impl Store {
                         marked.extend(an.set_noreturn(f, on));
                     }
                 }
-                // while it is one: a later record may say it is none
-                Step::NoReturnEnd(f) if an.thunk_of.contains_key(&f) => drop(done.insert(an.thunked_end(f))),
+                // while it is one of that end: a later record may say it is none, or another's
+                Step::NoReturnEnd(f, e) if an.thunk_of.contains_key(&f) && an.thunked_end(f) == e => {
+                    done.insert(e);
+                }
                 _ => {}
             }
         }
@@ -394,6 +403,19 @@ impl Store {
     }
 }
 
+/// The address ranges of these instructions, in address order: a body as a `body` record holds it.
+fn ranges(an: &Analysis, insns: impl IntoIterator<Item = u64>) -> Vec<(u64, u64)> {
+    let mut ranges: Vec<(u64, u64)> = Vec::new();
+    for a in insns {
+        let last = a + an.insns[&a].len as u64 - 1;
+        match ranges.last_mut() {
+            Some(r) if r.1 + 1 == a => r.1 = last,
+            _ => ranges.push((a, last)),
+        }
+    }
+    ranges
+}
+
 /// A name the store and the console take for a function or variable: a C identifier.
 pub fn is_name(s: &str) -> bool {
     let mut c = s.chars();
@@ -409,6 +431,8 @@ fn clear_insns(an: &mut Analysis, lo: u64, hi: u64) -> Vec<u64> {
     for a in &gone {
         an.insns.remove(a);
         an.call_refs.remove(a);
+        an.jump_refs.remove(a);
+        an.jump_more.remove(a);
         an.tables.remove(a);
         an.overrides.remove(a);
     }
@@ -661,15 +685,43 @@ impl<'a> Project<'a> {
                 self.store.functions.insert(a, true);
             }
             let split: BTreeSet<u64> = self.owners_of([a]).into_iter().chain([a]).collect();
+            self.rebody(split.iter().copied());
             if again {
-                // no record says it was gone, so one says its body is made anew, and those it cuts
-                self.store.steps.extend(split.iter().map(|&f| Step::Reflow(f)));
-            }
-            self.rebody(split);
-            if !again {
-                // the label, the mark and the thunk of a start pattern, as `Store::apply` gives them
+                // no record says it was gone, so its body and those it cuts are kept as they are made here: a
+                // `body` record each, which no later edit of another function changes (Java's bodies are sets
+                // of addresses; a replay's flow would run on the functions of the end)
+                for &f in &split {
+                    let body = ranges(&self.an, self.an.bodies.get(&f).into_iter().flatten().copied());
+                    if !body.is_empty() {
+                        self.an.fixed_bodies.insert(f, body.clone());
+                        self.store.bodies.insert(f, body);
+                    }
+                }
+            } else {
+                // the label, the mark and the thunk of a start pattern, as `Store::apply` gives them: with the
+                // function the thunk makes at its target, and less the mark an `off` before took
                 let made = BTreeSet::from([a]);
+                let funcs = self.an.start_potential.contains(&a).then(|| self.an.funcs.clone());
                 self.an.start_at_made(self.img, self.sl, &made).expect("the pattern files `Analysis::run` read");
+                if self.store.steps.iter().any(|s| matches!(s, Step::NoReturn(g, false) if *g == a)) {
+                    self.an.start_noreturn.remove(&a);
+                }
+                // the function a `thunk="true"` pattern made at the target has a record of its own: an edit
+                // that takes the thunk off leaves it
+                let new: Vec<u64> = funcs.iter().flat_map(|had| self.an.funcs.difference(had)).copied().collect();
+                for &t in &new {
+                    if self.store.functions.remove(&t) != Some(false) {
+                        self.store.functions.insert(t, true);
+                    }
+                }
+                if !new.is_empty() {
+                    self.owners.clear();
+                    for (&f, body) in &self.an.bodies {
+                        for &i in body {
+                            self.owners.entry(i).or_default().push(f);
+                        }
+                    }
+                }
             }
             // the thunk its code makes it (CreateFunctionCmd.resolveThunk). Where analysis has the
             // function a record says what it is here; where not, one of a single jump needs none.
@@ -690,6 +742,20 @@ impl<'a> Project<'a> {
         }
         if self.store.functions.remove(&f) != Some(true) {
             self.store.functions.insert(f, false);
+        } else {
+            // an edit made it: the label and the mark its start pattern gave it go with it, as a replay
+            // makes neither
+            let made = self.an.start_made.remove(&f);
+            if made.is_some() {
+                self.an.start_potential.insert(f); // a match with no function, as before the edit
+            }
+            let (label, mark) = made.unwrap_or_default();
+            if label {
+                self.an.start_labels.remove(&f);
+            }
+            if mark {
+                self.an.start_noreturn.remove(&f);
+            }
         }
         self.store.bodies.remove(&f);
         self.store.thunks.remove(&f);
@@ -707,7 +773,15 @@ impl<'a> Project<'a> {
         }
         self.an.unthunk(f);
         // FunctionManagerDB.removeFunction deletes the function only: the bodies that jump or
-        // fall into it stay as they are until a script fixes them up (`reflow`, `set_body`)
+        // fall into it stay as they are until a script fixes them up (`reflow`, `set_body`). A `body`
+        // record each says so: a replay's flow would run on into the code of `f`
+        for g in self.flowing_into(f).into_iter().collect::<BTreeSet<u64>>() {
+            let body = ranges(&self.an, self.an.bodies.get(&g).into_iter().flatten().copied());
+            if g != f && self.an.funcs.contains(&g) && !body.is_empty() {
+                self.an.fixed_bodies.insert(g, body.clone());
+                self.store.bodies.insert(g, body);
+            }
+        }
         self.rebody([f]);
     }
 
@@ -744,7 +818,7 @@ impl<'a> Project<'a> {
             // a start pattern marked the end, and the flag stays: no older record of these may change it
             let group = an.flag_group(f);
             if self.store.steps.iter().any(|s| matches!(s, Step::NoReturn(g, _) if group.contains(g))) {
-                self.store.steps.push(Step::NoReturnEnd(f));
+                self.store.steps.push(Step::NoReturnEnd(f, an.thunked_end(f)));
             }
         }
         Ok(())
@@ -762,14 +836,7 @@ impl<'a> Project<'a> {
             let last = a + self.an.insns[&a].len as u64 - 1;
             return Err(format!("Unable to create function at {f:08x} due to overlap with range [{a:08x},{last:08x}]"));
         }
-        let mut ranges: Vec<(u64, u64)> = Vec::new();
-        for &a in insns {
-            let last = a + self.an.insns[&a].len as u64 - 1;
-            match ranges.last_mut() {
-                Some(r) if r.1 + 1 == a => r.1 = last,
-                _ => ranges.push((a, last)),
-            }
-        }
+        let ranges = ranges(&self.an, insns.iter().copied());
         self.an.fixed_bodies.insert(f, ranges.clone());
         self.store.bodies.insert(f, ranges);
         self.rebody([f]);

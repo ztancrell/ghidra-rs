@@ -431,10 +431,9 @@ impl Analysis {
         self.start_potential.extend(&hits.potential);
         self.start_noreturn.extend(&hits.noreturn);
         self.start_labels.extend(hits.labels);
-        // the functions it makes at their targets are in `bodies`; the caller has no set for them here
-        for &f in &hits.thunks {
-            self.pattern_thunk(img, f, &mut BTreeSet::new());
-        }
+        // CreateThunkFunctionCmd at these is the caller's: the driver tells the function analyzers of the
+        // functions it makes and cuts, with the no-return marks of the bodies in place
+        self.start_thunks.extend(&hits.thunks);
         self.funcs.extend(&hits.funcs);
         for definite in [pass == StartPass::Pre, pass != StartPass::Pre] {
             // `descend` takes the last first
@@ -507,13 +506,23 @@ impl Analysis {
         }
         let pats = StartPatterns::of(img.lang)?;
         self.body_owner = self.bodies.iter().flat_map(|(&f, b)| b.iter().map(move |&a| (a, f))).collect();
-        for &f in &added {
+        let had: Vec<(u64, bool, bool)> =
+            added.iter().map(|&f| (f, self.start_labels.contains_key(&f), self.start_noreturn.contains(&f))).collect();
+        // a body for each, the target of a thunk a pattern makes among them
+        for &f in made.iter().filter(|f| self.funcs.contains(f) && self.insns.contains_key(f)) {
             let body = self.body_of(f);
             self.body_owner.extend(body.iter().map(|&a| (a, f)));
             self.bodies.insert(f, body);
         }
         let (mut p, mut owner, mut queue) = (sl.new_parse(), self.listing(img), Vec::new());
         self.start_task(img, sl, &mut p, &mut owner, &mut queue, &pats, StartPass::Functions, &added, false);
+        for f in std::mem::take(&mut self.start_thunks) {
+            self.pattern_thunk(img, f, &mut BTreeSet::new());
+        }
+        for (f, label, mark) in had {
+            let new = (!label && self.start_labels.contains_key(&f), !mark && self.start_noreturn.contains(&f));
+            self.start_made.insert(f, new);
+        }
         self.body_owner = HashMap::new(); // as `run` leaves it
         Ok(())
     }

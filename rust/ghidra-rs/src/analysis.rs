@@ -192,7 +192,15 @@ pub struct Analysis {
     pub fallthru: HashSet<u64>,
     /// The COMPUTED_JUMP references at jumps through a pointer or a register that no switch and no
     /// `Ins::computed` has: the target by the jump (`slot_references`, resolveComputableFlow).
-    jump_refs: BTreeMap<u64, u64>,
+    pub(crate) jump_refs: BTreeMap<u64, u64>,
+    /// a second target of such a jump, which a later walk found: Java has two flow references then, and
+    /// CreateThunkFunctionCmd takes a jump with more than one for no thunk
+    pub(crate) jump_more: BTreeMap<u64, u64>,
+    /// the functions a `thunk="true"` start pattern matched at, until the driver makes them thunks
+    start_thunks: BTreeSet<u64>,
+    /// the functions an edit made at a start pattern (`start_at_made`): whether the pattern's label and its
+    /// `noreturn` mark came with the function, and so go with it
+    pub(crate) start_made: BTreeMap<u64, (bool, bool)>,
     /// the slots of `Image::imports`, for the thunks through one
     import_slots: HashSet<u64>,
     /// a branch and its delay slot are one instruction here (`Language::delay_slot`)
@@ -232,7 +240,7 @@ pub struct Analysis {
     /// Function Start Search's breadcrumbs (potentialMatchAddressSetPropertyMap,
     /// FunctionStartAnalyzer.java:241-248): where a `validcode="function"` pattern matched and
     /// no function was; the function variant comes back once one is made (`start_task`).
-    start_potential: BTreeSet<u64>,
+    pub(crate) start_potential: BTreeSet<u64>,
     /// The labels Function Start Search made, by address (setFunctionLabel, :350-373): the
     /// primary symbol there.
     pub(crate) start_labels: BTreeMap<u64, String>,
@@ -422,6 +430,9 @@ mod tests {
             noreturn: HashSet::new(),
             fallthru: HashSet::new(),
             jump_refs: BTreeMap::new(),
+            jump_more: BTreeMap::new(),
+            start_thunks: BTreeSet::new(),
+            start_made: BTreeMap::new(),
             import_slots: HashSet::new(),
             delay_slot: false,
             allowed: None,

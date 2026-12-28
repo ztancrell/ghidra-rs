@@ -2767,7 +2767,7 @@ mod tests {
             p.set_thunk(0x401020, Some(0x401010)).unwrap();
             assert_eq!(marks(&p.an)[0], (0x401010, true));
             let store = p.finish(base.clone()).unwrap().to_string();
-            assert!(store.contains("noreturn 0x00401020 end\n"), "{store}");
+            assert!(store.contains("noreturn 0x00401020 end 0x00401010\n"), "{store}");
             assert_eq!(after(store.split_once('\n').unwrap().1)[0], (0x401010, true));
         }
         // a function made live has its pattern's label and mark at once

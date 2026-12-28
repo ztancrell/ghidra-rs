@@ -39,6 +39,9 @@ impl Analysis {
             noreturn: HashSet::new(),
             fallthru: HashSet::new(),
             jump_refs: BTreeMap::new(),
+            jump_more: BTreeMap::new(),
+            start_thunks: BTreeSet::new(),
+            start_made: BTreeMap::new(),
             import_slots: img.imports.keys().copied().collect(),
             delay_slot: img.lang.delay_slot,
             allowed: None,
@@ -730,6 +733,11 @@ impl Analysis {
             let mut defined = BTreeSet::new();
             if !matches!(task, Task::Purge) {
                 let known = std::mem::replace(&mut an.noreturn, std::mem::take(&mut body_noreturn));
+                // FunctionStartAnalyzer's CreateThunkFunctionCmd at a `thunk="true"` match (java:331-335): the
+                // functions it makes and cuts are told to the function analyzers (`defined`)
+                for f in std::mem::take(&mut an.start_thunks) {
+                    an.pattern_thunk(img, f, &mut defined);
+                }
                 let make = |an: &mut Analysis, set: &BTreeSet<u64>, defined: &mut BTreeSet<u64>| {
                     for &f in set {
                         an.create_function(f, allowed.as_deref(), &mut Vec::new(), defined);

@@ -424,6 +424,7 @@ impl Analysis {
             self.fallthru.remove(&a);
             self.overrides.remove(&a);
             self.jump_refs.remove(&a);
+            self.jump_more.remove(&a);
             if let Some(g) = self.body_owner.remove(&a) {
                 if let Some(b) = self.bodies.get_mut(&g) {
                     b.retain(|x| *x != a);
