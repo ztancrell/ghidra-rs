@@ -273,6 +273,48 @@ impl Analysis {
         }
     }
 
+    /// FunctionAnalyzer.added ("Subroutine References", FunctionAnalyzer.java:60-150): the targets of the
+    /// calls among the instructions `set` where no function is. A call of the next instruction counts:
+    /// fallthroughCall compares the two addresses by identity (java:193), so it never holds.
+    /// `computed`: also the target the local fold has for a call through a register (MIPS).
+    // lean: a target without an instruction makes no function; Java makes one of a single byte
+    // there and comes back for it (isPlaceHolderFunctionThatShouldBeFixed). Upgrade: functions without code
+    pub(super) fn called(&self, set: &BTreeSet<u64>, computed: bool) -> BTreeSet<u64> {
+        let mut out = BTreeSet::new();
+        for a in set {
+            let Some(i) = self.insns.get(a) else { continue };
+            match i.flow {
+                Flow::Call => out.extend(i.target),
+                Flow::CallInd => {
+                    out.extend(self.call_refs.get(a).into_iter().flatten());
+                    out.extend(i.computed.filter(|t| computed && t.is_multiple_of(4)));
+                }
+                _ => {}
+            }
+        }
+        out.retain(|t| !self.bodies.contains_key(t) && self.insns.contains_key(t));
+        out
+    }
+
+    /// SharedReturnJumpAnalyzer.added (SharedReturnJumpAnalyzer.java:50-105): the functions the jumps among
+    /// the instructions `set` go to, which Shared Return Calls looks at again.
+    pub(super) fn jumped_to(&self, set: &BTreeSet<u64>) -> BTreeSet<u64> {
+        let jumps = |a: &u64| {
+            let i = self.insns.get(a).filter(|i| matches!(i.flow, Flow::Jump | Flow::CondJump | Flow::JumpInd))?;
+            Some(self.flows_of(*a, i))
+        };
+        set.iter().filter_map(jumps).flatten().filter(|t| self.bodies.contains_key(t)).collect()
+    }
+
+    /// ExternalEntryFunctionAnalyzer.added ("External Entry References"): the external entry points where no
+    /// function is, an instruction starts and the one before does not fall into it
+    /// (isGoodFunctionStart, ExternalEntryFunctionAnalyzer.java:98-122).
+    pub(super) fn entry_starts(&self, entries: impl IntoIterator<Item = u64>) -> BTreeSet<u64> {
+        let falls = |e: u64| self.insns.range(..e).next_back().is_some_and(|(&b, _)| self.fall_through(b) == Some(e));
+        let good = |e: &u64| self.insns.contains_key(e) && !self.bodies.contains_key(e) && !falls(*e);
+        entries.into_iter().filter(good).collect()
+    }
+
     /// The target of a jump through a pointer (`JMP [slot]`, SecuROM's slots) as
     /// ConstantPropagationAnalyzer finds it: the slot's value (VarnodeContext reads writable
     /// memory, as the analyzer's "trust writable memory" default; an import slot is external),
@@ -500,5 +542,36 @@ mod tests {
         to(&mut an, 0x50);
         an.body_owner.insert(0x50, 0x40);
         assert!(!an.rethunk(0x10, None, &mut changed));
+    }
+
+    /// The sets of Subroutine References, Shared Return Calls and External Entry References: from the
+    /// instructions given, no others.
+    #[test]
+    fn functions_come_from_the_instructions_added() {
+        let (mut an, _) = bare(
+            &[
+                (0x10, Flow::Call, Some(0x11)), // the next instruction: fallthroughCall never holds
+                (0x11, Flow::Jump, Some(0x40)),
+                (0x20, Flow::Call, Some(0x30)),
+                (0x21, Flow::CallInd, None),
+                (0x22, Flow::Return, None),
+                (0x30, Flow::Fall, None),
+                (0x31, Flow::JumpInd, None),
+                (0x40, Flow::Return, None),
+            ],
+            &[0x40],
+        );
+        an.call_refs.insert(0x21, [0x31, 0x40, 0x99].into());
+        assert_eq!(an.called(&[0x10].into(), false), [0x11].into());
+        // no function where one is (0x40), nor where no instruction starts (0x99)
+        assert_eq!(an.called(&[0x20, 0x21, 0x22].into(), false), [0x30, 0x31].into());
+        an.jump_refs.insert(0x31, 0x40);
+        assert_eq!(an.jumped_to(&[0x20].into()), [].into());
+        assert_eq!(an.jumped_to(&[0x11].into()), [0x40].into());
+        assert_eq!(an.jumped_to(&[0x31].into()), [0x40].into());
+        // Repair Flow Damage sees the jump's reference
+        assert!(an.refs_from(0x31).iter().any(|r| r.0 == 0x40));
+        // 0x31 is fallen into, 0x40 is a function, 0x99 has no instruction
+        assert_eq!(an.entry_starts([0x20, 0x31, 0x40, 0x99]), [0x20].into());
     }
 }

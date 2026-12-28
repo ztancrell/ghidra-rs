@@ -42,6 +42,7 @@ impl Analysis {
             import_slots: img.imports.keys().copied().collect(),
             delay_slot: img.lang.delay_slot,
             allowed: None,
+            queued: true,
             pic_switch_misses: BTreeSet::new(),
             mips_switch_misses: BTreeSet::new(),
             aarch64_switch_misses: BTreeSet::new(),
@@ -245,13 +246,18 @@ impl Analysis {
         }
         // the pattern files of Function Start Search for the language and its compiler spec
         let pats = StartPatterns::of(lang)?;
-        // Discovery's analyzers, run by Ghidra's task queue at Ghidra's priorities. Disassembly
-        // and Subroutine References (a function at each call target) are `descend`, inside the
-        // analyzer that brings the code.
+        // Discovery's analyzers, run by Ghidra's task queue at Ghidra's priorities. Disassembly is
+        // `descend`, inside the analyzer that brings the code.
         #[derive(Clone, Copy)]
         enum Task {
             EhFrames,
             EntryPoints,
+            CreateThunks,
+            NoReturn,
+            ExternalEntries,
+            SharedReturnJumps,
+            SubroutineReferences,
+            CreateFunctions,
             StartPreSearch,
             StartSearch,
             Rtti,
@@ -276,8 +282,25 @@ impl Analysis {
             // Function Start Search (402) and After Data (898) are Java's
             // (`Analysis::start_task`); After Data does nothing where no pattern must follow
             // data (Java has no such analyzer then).
-            // with External Entry References: the seeds
             analyzer("Disassemble Entry Points", Kind::Byte, priority::BLOCK_ANALYSIS, Task::EntryPoints),
+            // CreateThunkAnalyzer, FindNoReturnFunctionsAnalyzer (DISASSEMBLY.after().after()),
+            // ExternalEntryFunctionAnalyzer, SharedReturnJumpAnalyzer (CODE_ANALYSIS.before().before())
+            // and FunctionAnalyzer (CODE_ANALYSIS.before()): but for the entries on the instructions each task added
+            analyzer("Create Thunks", Kind::Instruction, priority::BLOCK_ANALYSIS + 2, Task::CreateThunks),
+            analyzer(
+                "Non-Returning Functions - Discovered",
+                Kind::Instruction,
+                priority::DISASSEMBLY + 2,
+                Task::NoReturn,
+            ),
+            analyzer("External Entry References", Kind::Byte, priority::CODE_ANALYSIS - 2, Task::ExternalEntries),
+            analyzer("Shared Return Calls", Kind::Instruction, priority::CODE_ANALYSIS - 2, Task::SharedReturnJumps),
+            analyzer(
+                "Subroutine References",
+                Kind::Instruction,
+                priority::CODE_ANALYSIS - 1,
+                Task::SubroutineReferences,
+            ),
             analyzer("Function Start Search", Kind::Byte, priority::CODE_ANALYSIS + 2, Task::StartSearch),
             analyzer("RTTI Analyzer", Kind::Byte, priority::REFERENCE_ANALYSIS - 1, Task::Rtti),
             analyzer("Create Address Tables", Kind::Byte, priority::DATA_TYPE_PROPOGATION - 1, Task::AddressTables),
@@ -294,7 +317,7 @@ impl Analysis {
             // constant analyzer is not ported, at its place, with its disassembly of their targets
             analyzer(
                 "Reference, thunks through a pointer",
-                Kind::Function,
+                Kind::Instruction,
                 priority::REFERENCE_ANALYSIS - if an.conventions.is_some() { 0 } else { 4 },
                 Task::SlotJumps,
             ),
@@ -349,12 +372,11 @@ impl Analysis {
             analyzers.push(analyzer("Constant Reference Analyzer", kind, at - 4, Task::ConstantWalks));
             analyzers.push(analyzer("Reference, computed calls", kind, at, Task::ComputedCalls));
         }
-        let told_code = search_code || walks;
         // the Reference task's: the references of the instructions it has seen, and the pointers
         // whose targets it has looked at
         let (mut op_refs, mut asked) = (Refs::default(), HashSet::new());
         // the instruction starts the instruction analyzers were told of (codeDefined)
-        let mut told = vec![false; if told_code { (an.code_hi - an.code_lo) as usize } else { 0 }];
+        let mut told = vec![false; (an.code_hi - an.code_lo) as usize];
         if lang.constants.is_some() {
             // the processor's constant analyzer (ARM: a ConstantPropagationAnalyzer, at
             // REFERENCE_ANALYSIS.before() x4) with the Reference analyzers behind it, the
@@ -441,8 +463,6 @@ impl Analysis {
         let mut repair = repair::RepairCounts::default();
         while let Some((task, set)) = mgr.next_task() {
             let mut data = BTreeSet::new();
-            // the instructions SlotJumps looks at
-            let mut jumps = BTreeSet::new();
             match task {
                 Task::EntryPoints => {
                     // where the context goes with the flow (ARM's TMode): in address order, as
@@ -633,10 +653,12 @@ impl Analysis {
                         log: Vec::new(),
                     };
                     an.constant_references(img, sl, &mut cx, &set);
+                    an.slot_references(img, sl, &mut p, &mut owner, &set);
                 }
+                // OperandReferenceAnalyzer.java:274-284: scheduleOneTimeAnalysis of a FunctionAnalyzer
                 Task::ComputedCalls => {
-                    let called = an.called_by_reference(&set);
-                    an.funcs.extend(called);
+                    let calls = an.called_by_reference(&set);
+                    mgr.schedule(priority::CODE_ANALYSIS - 1, Task::SubroutineReferences, calls);
                 }
                 Task::StartDelayed => {
                     // no function where a conditional reference comes in, or inside a function
@@ -651,134 +673,131 @@ impl Analysis {
                 }
                 // SharedReturnAnalyzer takes "assume contiguous functions" from the language
                 // (ARM's `.pspec`: off): without it no function is made at a jump's target
-                Task::SharedReturns if !lang.contiguous_functions => {}
+                Task::SharedReturns | Task::SharedReturnJumps if !lang.contiguous_functions => {}
                 // checkIfCouldHaveFallThruTo reads the listing as the no-return analyzer left it
-                Task::SharedReturns if lang.shared_returns_noreturn => {
-                    std::mem::swap(&mut an.noreturn, &mut body_noreturn);
+                Task::SharedReturns | Task::SharedReturnJumps => {
+                    let set = if matches!(task, Task::SharedReturnJumps) { an.jumped_to(&set) } else { set.clone() };
+                    if lang.shared_returns_noreturn {
+                        std::mem::swap(&mut an.noreturn, &mut body_noreturn);
+                    }
                     an.shared_returns(&set);
-                    std::mem::swap(&mut an.noreturn, &mut body_noreturn);
+                    if lang.shared_returns_noreturn {
+                        std::mem::swap(&mut an.noreturn, &mut body_noreturn);
+                    }
                 }
-                Task::SharedReturns => an.shared_returns(&set),
                 Task::SlotJumps => {
-                    jumps = set.iter().filter_map(|f| an.bodies.get(f)).flatten().copied().collect();
-                    an.slot_references(img, sl, &mut p, &mut owner, &jumps);
+                    if !walks {
+                        an.slot_references(img, sl, &mut p, &mut owner, &set);
+                    }
                 }
                 // X86FunctionPurgeAnalyzer.canAnalyze: 32-bit only
                 Task::Purge if !lang.callee_purge => {}
                 Task::Purge => an.callee_purge(img, &set, &body_noreturn),
+                // they make functions only: below
+                Task::CreateThunks
+                | Task::NoReturn
+                | Task::ExternalEntries
+                | Task::SubroutineReferences
+                | Task::CreateFunctions => {}
             }
             mgr.notify(Kind::Data, &data);
-            // CreateFunctionCmd on the functions the task found, in address order, then the
-            // no-return repairs. AutoAnalysisManager sends FUNCTION_ADDED and
-            // FUNCTION_BODY_CHANGED alike to functionDefined: the function analyzers get the
-            // functions made and the ones whose body was set (the purge sets none)
+            // the priority of the CreateFunctionCmd a task queues (AutoAnalysisManager.getFunctionPriority)
+            let at = mgr.active() - 1;
+            // the functions made and the ones whose body was set (the purge sets none):
+            // AutoAnalysisManager sends FUNCTION_ADDED and FUNCTION_BODY_CHANGED alike to functionDefined
+            let mut defined = BTreeSet::new();
             if !matches!(task, Task::Purge) {
                 let known = std::mem::replace(&mut an.noreturn, std::mem::take(&mut body_noreturn));
-                let mut defined = BTreeSet::new();
-                // EntryPointAnalyzer makes the functions at its entries itself, and RttiAnalyzer those of
-                // the vftables (createFunctionIfNeeded). lean: in address order, which is not Java's: an
-                // ELF's symbols have functions of one byte by then, and those get their bodies in the
-                // order of a HashSet (fixDummyFunctionBodies), so which of two functions gets the code
-                // they share can differ. Upgrade: that order. Every other
-                // function of the task is made after the no-return analyzer has had the task's
-                // instructions: FindNoReturnFunctionsAnalyzer runs at DISASSEMBLY + 2, ahead of
-                // Subroutine References and of a search's CreateFunctionCmd (CODE_ANALYSIS). So
-                // a call it looks at is in no function yet, and any read or write of the code
-                // behind it is evidence (hasInconsistentRefsTo, "Data Reference after call")
-                {
-                    let own: Vec<u64> = match task {
-                        Task::EntryPoints => seeds.iter().copied().collect::<BTreeSet<u64>>().into_iter().collect(),
-                        Task::Rtti => rtti.clone(),
-                        _ => Vec::new(),
-                    };
-                    for f in own {
-                        if an.create_function(f, allowed.as_deref(), &mut Vec::new(), &mut defined)
-                            && !pats.main.is_empty()
+                let make = |an: &mut Analysis, set: &BTreeSet<u64>, defined: &mut BTreeSet<u64>| {
+                    for &f in set {
+                        if an.create_function(f, allowed.as_deref(), &mut Vec::new(), defined) && !pats.main.is_empty()
                         {
                             an.pattern_thunk(img, &pats.main, f);
                         }
                     }
-                }
-                // CreateThunkAnalyzer ("Create Thunks", BLOCK_ANALYSIS + 2; FunctionAnalyzer with
-                // createOnlyThunks): the target of a call that getThunkedAddr takes for a thunk
-                // is made a function ahead of the no-return analyzer, and with it the function
-                // it is a thunk of. An entry instruction without p-code is stepped over, as in
-                // `thunked_addr` (the ENDBR64 of `.plt.sec`). A call of its own fallthrough is left
-                // out (fallthroughCall).
-                // lean: the targets of every call, where Java reads the calls of the
-                // instructions added; a jump through a slot is a thunk here only at an import.
-                // Upgrade: the task's instructions, and the references of a slot
-                if an.funcs.iter().any(|f| !an.bodies.contains_key(f)) {
-                    let called: HashSet<u64> = an
-                        .insns
-                        .iter()
-                        .filter(|(a, i)| i.flow == Flow::Call && i.target != Some(**a + i.len as u64))
-                        .filter_map(|(_, i)| i.target)
-                        .collect();
-                    let early: Vec<u64> = an
-                        .funcs
-                        .iter()
-                        .copied()
-                        .filter(|f| !an.bodies.contains_key(f) && called.contains(f) && an.is_thunk(*f))
-                        .collect();
-                    for f in early {
-                        if an.create_function(f, allowed.as_deref(), &mut Vec::new(), &mut defined)
-                            && !pats.main.is_empty()
-                        {
-                            an.pattern_thunk(img, &pats.main, f);
+                };
+                match task {
+                    // EntryPointAnalyzer makes the functions at its entries itself, and RttiAnalyzer
+                    // those of the vftables (createFunctionIfNeeded). lean: in address order, which is
+                    // not Java's: an ELF's symbols have functions of one byte by then, and those get
+                    // their bodies in the order of a HashSet (fixDummyFunctionBodies), so which of two
+                    // functions gets the code they share can differ. Upgrade: that order
+                    Task::EntryPoints => make(&mut an, &seeds.iter().copied().collect(), &mut defined),
+                    Task::Rtti => {
+                        for &f in &rtti {
+                            make(&mut an, &BTreeSet::from([f]), &mut defined);
                         }
                     }
-                }
-                let mut found = an.find_noreturn(&mut defined, &mut noreturn_seen, &int3);
-                {
-                    // Repair Flow Damage, then what its disassembly feeds: Subroutine References'
-                    // functions at the new calls, the no-return analyzer on the instructions
-                    // cleared, re-disassembled or handed to codeDefined
-                    let mut cx =
-                        repair::Repair::new(img, sl, &mut p, &mut owner, allowed.as_deref(), &mut defined, &mut repair);
-                    while !found.is_empty() {
-                        let before = an.funcs.clone();
-                        let again = an.repair_flow_damage(&mut cx, &found)?;
-                        if again.is_empty() {
-                            break;
-                        }
-                        noreturn_seen.retain(|a| !again.contains(a));
-                        // codeDefined: every instruction analyzer has them again, also where the code is
-                        // back before the task ends
-                        for a in &again {
-                            if let Some(t) = a.checked_sub(an.code_lo).and_then(|o| told.get_mut(o as usize)) {
-                                *t = false;
+                    Task::CreateFunctions => make(&mut an, &set, &mut defined),
+                    // CreateThunkAnalyzer (FunctionAnalyzer with createOnlyThunks): ahead of the
+                    // no-return analyzer, so a call that one looks at is in no other function yet, and
+                    // any read or write of the code behind it is evidence (hasInconsistentRefsTo,
+                    // "Data Reference after call")
+                    Task::CreateThunks => {
+                        let mut starts = an.called(&set, lang.const_analyzer);
+                        starts.retain(|&f| an.is_thunk(f));
+                        mgr.schedule(at, Task::CreateFunctions, starts);
+                    }
+                    Task::SubroutineReferences => {
+                        mgr.schedule(at, Task::CreateFunctions, an.called(&set, lang.const_analyzer));
+                    }
+                    Task::ExternalEntries => {
+                        let entries = img.exports.iter().map(|e| e.0).chain(img.entry);
+                        mgr.schedule(at, Task::CreateFunctions, an.entry_starts(entries));
+                    }
+                    Task::SlotJumps => an.reference_thunks(&set, &mut defined),
+                    Task::NoReturn => {
+                        let mut found = an.find_noreturn(&mut defined, &mut noreturn_seen, &int3);
+                        // Repair Flow Damage, and the no-return analyzer again on the instructions
+                        // cleared, re-disassembled or handed to codeDefined
+                        let mut cx = repair::Repair::new(
+                            img,
+                            sl,
+                            &mut p,
+                            &mut owner,
+                            allowed.as_deref(),
+                            &mut defined,
+                            &mut repair,
+                        );
+                        while !found.is_empty() {
+                            let again = an.repair_flow_damage(&mut cx, &found)?;
+                            if again.is_empty() {
+                                break;
                             }
+                            noreturn_seen.retain(|a| !again.contains(a));
+                            // codeDefined: every instruction analyzer has them again, also where the
+                            // code is back before the task ends
+                            for a in &again {
+                                if let Some(t) = a.checked_sub(an.code_lo).and_then(|o| told.get_mut(o as usize)) {
+                                    *t = false;
+                                }
+                            }
+                            found = an.find_noreturn(cx.changed, &mut noreturn_seen, &int3);
                         }
-                        let new: Vec<u64> =
-                            an.funcs.difference(&before).copied().filter(|f| !an.bodies.contains_key(f)).collect();
-                        for f in new {
-                            an.create_function(f, allowed.as_deref(), &mut Vec::new(), cx.changed);
-                        }
-                        found = an.find_noreturn(cx.changed, &mut noreturn_seen, &int3);
                     }
+                    _ => {}
                 }
-                // a function whose entry the repair cleared is none: CreateFunctionCmd finds no
-                // instruction there
-                an.funcs.retain(|f| an.bodies.contains_key(f) || an.insns.contains_key(f));
-                let new: Vec<u64> = an.funcs.iter().copied().filter(|f| !an.bodies.contains_key(f)).collect();
-                // CreateFunctionCmd.resolveThunk on an entry the constant analyzer has had: its jump
-                // through a pointer has a reference by then
-                let had: BTreeSet<u64> =
-                    new.iter().copied().filter(|f| an.insns.get(f).is_some_and(|i| i.walked)).collect();
-                an.slot_references(img, sl, &mut p, &mut owner, &had);
-                for f in new {
-                    if an.create_function(f, allowed.as_deref(), &mut Vec::new(), &mut defined) && !pats.main.is_empty()
-                    {
-                        an.pattern_thunk(img, &pats.main, f);
-                    }
-                }
-                an.reference_thunks(&jumps, &mut defined);
                 body_noreturn = std::mem::replace(&mut an.noreturn, known);
-                mgr.notify(Kind::Function, &defined);
+                // the functions the task found are a CreateFunctionCmd's, behind the instruction analyzers
+                // that go before it. One of no instruction makes none
+                let found: BTreeSet<u64> = an.funcs.iter().copied().filter(|f| !an.bodies.contains_key(f)).collect();
+                an.funcs.retain(|f| !found.contains(f));
+                mgr.schedule(at, Task::CreateFunctions, found);
             }
-            // AutoAnalysisManager.codeDefined: the instructions the task added
-            if told_code {
+            // AutoAnalysisManager.codeDefined: the instructions the task added, ahead of its functions
+            let brings_code = !matches!(
+                task,
+                Task::CreateThunks
+                    | Task::ExternalEntries
+                    | Task::SharedReturnJumps
+                    | Task::SharedReturns
+                    | Task::SubroutineReferences
+                    | Task::CreateFunctions
+                    | Task::ComputedCalls
+                    | Task::StartDelayed
+                    | Task::Purge
+            );
+            if brings_code {
                 let mut added = BTreeSet::new();
                 for (o, (&b, t)) in owner.iter().zip(told.iter_mut()).enumerate() {
                     if b == 1 && !*t {
@@ -788,7 +807,9 @@ impl Analysis {
                 }
                 mgr.notify(Kind::Instruction, &added);
             }
+            mgr.notify(Kind::Function, &defined);
         }
+        an.queued = false;
         if exact {
             an.funcs = extra.iter().copied().filter(|a| an.insns.contains_key(a)).collect();
             an.bodies.retain(|f, _| an.funcs.contains(f));

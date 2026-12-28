@@ -703,7 +703,7 @@ impl Analysis {
         owner
     }
 
-    /// Recursive descent from every queued address. Call targets in .text become functions.
+    /// Recursive descent from every queued address. Outside `run` the call targets become functions.
     pub(super) fn descend(
         &mut self,
         img: &Image,
@@ -737,7 +737,7 @@ impl Analysis {
                 owner[o] = 1;
                 owner[o + 1..o + ins.len as usize].fill(2);
                 if let Some(t) = ins.target.filter(|&t| self.is_code(img, t)) {
-                    if ins.flow == Flow::Call {
+                    if ins.flow == Flow::Call && !self.queued {
                         self.funcs.insert(t);
                     }
                     if ins.flow != Flow::Call && owner[(t - self.code_lo) as usize] == 0 {
@@ -755,7 +755,9 @@ impl Analysis {
                 if let Some(t) =
                     ins.computed.filter(|&t| img.lang.const_analyzer && ins.flow == Flow::CallInd && t % 4 == 0)
                 {
-                    self.funcs.insert(t);
+                    if !self.queued {
+                        self.funcs.insert(t);
+                    }
                     queue.push(t);
                 }
                 if ins.flow == Flow::JumpInd {

@@ -164,7 +164,10 @@ impl Analysis {
             Flow::Jump | Flow::CondJump => out.extend(i.target.map(|t| (t, Ref::Flow { call: false }))),
             Flow::Call => out.extend(i.target.map(|t| (t, Ref::Flow { call: true }))),
             Flow::CallInd => out.extend(self.computed_target(i).map(|t| (t, Ref::Flow { call: true }))),
-            Flow::JumpInd => out.extend(self.computed_target(i).map(|t| (t, Ref::Flow { call: false }))),
+            Flow::JumpInd => {
+                let t = self.computed_target(i).or_else(|| self.jump_refs.get(&a).copied());
+                out.extend(t.map(|t| (t, Ref::Flow { call: false })));
+            }
             Flow::Fall | Flow::Return => {}
         }
         out.extend(self.tables.get(&a).into_iter().flatten().map(|&t| (t, Ref::Flow { call: false })));
@@ -192,7 +195,7 @@ impl Analysis {
     }
 
     /// Instruction.getFallThrough: none past a jump, a return or a CALL_RETURN call.
-    fn fall_through(&self, a: u64) -> Option<u64> {
+    pub(super) fn fall_through(&self, a: u64) -> Option<u64> {
         let i = self.insns.get(&a)?;
         let calls = matches!(i.flow, Flow::Call | Flow::CallInd);
         (i.falls_through() && !(calls && self.call_return(a, i))).then_some(a + i.len as u64)

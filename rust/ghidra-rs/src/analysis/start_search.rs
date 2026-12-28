@@ -355,6 +355,7 @@ impl Analysis {
             flows.extend(self.computed_target(i));
             flows.extend(&i.rw);
         }
+        flows.extend(self.jump_refs.values());
         flows.extend(self.frame_refs.iter().filter(|r| r.2).map(|r| r.1));
         let pr = Program { img, owner, sets, flows, pure_data };
         let mut hits = StartHits::default();

@@ -199,6 +199,9 @@ pub struct Analysis {
     delay_slot: bool,
     /// during `run` with a function list: the only functions made
     allowed: Option<std::sync::Arc<HashSet<u64>>>,
+    /// during `run`: the functions at the targets of calls are Subroutine References' to make
+    /// (`called`), not the disassembly's
+    queued: bool,
     /// PIC switch jumps (`pic_switch_table`) whose table, bound or cases were not found.
     pub pic_switch_misses: BTreeSet<u64>,
     /// MIPS: computed jumps (`jr` of a register other than `ra`) `mips_switch_table` found no
@@ -422,6 +425,7 @@ mod tests {
             import_slots: HashSet::new(),
             delay_slot: false,
             allowed: None,
+            queued: false,
             pic_switch_misses: BTreeSet::new(),
             mips_switch_misses: BTreeSet::new(),
             aarch64_switch_misses: BTreeSet::new(),

@@ -1482,16 +1482,11 @@ impl Analysis {
     /// The functions the Reference analyzer (600) has Subroutine References make at the computed calls
     /// of the instructions `set`, by the references they have at that moment
     /// (OperandReferenceAnalyzer.java:274-284). Its set holds the instructions added since its last
-    /// turn, so a call an earlier batch brought and a later walk resolved is among them; one that
-    /// is no longer there makes none. A call of the next instruction makes none either
-    /// (FunctionAnalyzer.fallthroughCall).
-    pub(super) fn called_by_reference(&self, set: &BTreeSet<u64>) -> Vec<u64> {
-        let targets = |a: &u64| {
-            let next = self.insns.get(a).map(|i| a + u64::from(i.len));
-            let refs = self.call_refs.get(a).filter(|_| next.is_some());
-            refs.into_iter().flatten().copied().filter(move |&t| next != Some(t) && self.insns.contains_key(&t))
-        };
-        set.iter().flat_map(targets).collect()
+    /// turn, so a call an earlier batch brought and a later walk resolved is among them. Returns the calls,
+    /// for a one-time turn of Subroutine References (`called`).
+    pub(super) fn called_by_reference(&self, set: &BTreeSet<u64>) -> BTreeSet<u64> {
+        let called = |a: &&u64| self.call_refs.get(a).is_some_and(|r| r.iter().any(|t| !self.bodies.contains_key(t)));
+        set.iter().filter(called).copied().collect()
     }
 
     /// Disassemble at `targets`, the first first.
@@ -1796,10 +1791,15 @@ mod tests {
         assert!(an.bodies.contains_key(&0x401040));
         // and only an instruction still there makes one (Repair Flow Damage may have cleared it)
         let set = BTreeSet::from([0x40100e]);
-        an.call_refs.insert(0x40100e, BTreeSet::from([0x401010, 0x401040])); // 0x401010: the next instruction
-        assert_eq!(an.called_by_reference(&set), [0x401040]);
+        an.bodies.remove(&0x401040);
+        an.call_refs.insert(0x40100e, BTreeSet::from([0x401040]));
+        assert_eq!(an.called(&set, false), BTreeSet::from([0x401040]));
+        assert_eq!(an.called_by_reference(&set), set);
+        an.bodies.insert(0x401010, vec![0x401010]);
+        an.call_refs.get_mut(&0x40100e).unwrap().remove(&0x401040);
+        assert_eq!(an.called_by_reference(&set), BTreeSet::new());
         an.insns.remove(&0x40100e);
-        assert_eq!(an.called_by_reference(&set), []);
+        assert_eq!(an.called(&set, false), BTreeSet::new());
     }
 
     /// Each value the flows bring to a call through a register makes a function.
