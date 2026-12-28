@@ -71,7 +71,7 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
     `address_tables.rs`: Create Address Tables.
   - `rtti.rs`: the RTTI analyzer, its models and what it lays down
     ([docs/ports/rtti.md](../docs/ports/rtti.md)). `vftables.rs`: its turn in the queue and the
-    functions of a vftable.
+    functions of a vftable. `classes.rs`: the class hierarchy as text (`--classes`, `--rtti`).
   - `switch.rs`: the switch tables read from the bytes (x86, the PIC switch of x86-64, AArch64,
     MIPS).
   - `noreturn.rs`: non-returning functions. `shared_returns.rs`: Shared Return Calls.
@@ -477,7 +477,7 @@ tools were decided on 2026-12-05 (`../DESIGN.md`).
 ## Analysis (Milestone 2): the mercs2 Ghidra scripts
 
 ```sh
-ghidra-rs analyze <pe32|elf64|aarch64-elf|ppc32be-elf|arm-elf|riscv-elf|mach-o|psp-prx> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--references <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
+ghidra-rs analyze <pe32|elf64|aarch64-elf|ppc32be-elf|arm-elf|riscv-elf|mach-o|psp-prx> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--references <txt>] [--classes <txt>] [--rtti <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
                          [--decomp-prelude <out>] [--facts <out> [--protos <file>] [--exports <dir>]...] [--seeds <csv> | --functions-from <csv>]... [--store <file>] [--sla <file>]
 ```
 
@@ -823,6 +823,11 @@ ghidra-rs instead of a Ghidra project:
   function, follows conditions, runs the call fixups set before 596 and makes the references of parameters, returned
   values and `LEA`. The walk above still serves ARM, MIPS, PowerPC and RISC-V, and the stack
   slots and access sizes of the facts on every processor. See [`docs/ports/constprop.md`](../docs/ports/constprop.md).
+- `analyze --classes <txt>` writes the classes of a C++ program with Microsoft's RTTI: each with its
+  base classes (a virtual one with its place in the vbtable), its vftables and their functions;
+  `--rtti <txt>` lists every structure behind them, with its data-type, symbol and comments, as
+  `tools/ghidra/DumpRtti.java` lists Java's. The format and an example:
+  [docs/ports/rtti.md](../docs/ports/rtti.md).
 - `analyze --references <txt>` writes one `<from> <to> <RW|DATA|CALL|JUMP>` line for each reference
   that is no direct flow; `tools/refs-diff.sh` compares it with `tools/ghidra/DumpReferences.java`.
 - `CALL ESI` counts as an import call when the nearest write of ESI before it in the function

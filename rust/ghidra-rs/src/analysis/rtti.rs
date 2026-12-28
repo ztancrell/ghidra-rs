@@ -794,8 +794,18 @@ impl Rtti {
     /// Whether `a` lies in data that is no pointer: Create Address Tables takes no such byte
     /// (`Analysis::undefined`).
     pub(super) fn holds(&self, a: u64, ptr: u64) -> bool {
-        let at = self.data.range(..=a).next_back();
-        at.is_some_and(|(&d, &k)| k != Kind::Pointer && a - d < k.size(ptr))
+        self.at(a, ptr).is_some_and(|k| k != Kind::Pointer)
+    }
+
+    /// Whether `a` lies in the data.
+    pub(super) fn defines(&self, a: u64, ptr: u64) -> bool {
+        self.at(a, ptr).is_some()
+    }
+
+    /// The data `a` lies in.
+    fn at(&self, a: u64, ptr: u64) -> Option<Kind> {
+        let (&d, &k) = self.data.range(..=a).next_back()?;
+        (a - d < k.size(ptr)).then_some(k)
     }
 
     /// The references of the data: each pointer in it, or image-base offset, and what it points to.
@@ -1201,9 +1211,45 @@ mod tests {
                     let r = b.find();
                     r.pointers(&b.img);
                     r.functions(&b.img);
+                    crate::analysis::classes::write(&b.img, &r, &|a| format!("{a:x}"));
                 }
             }
         }
+    }
+
+    /// The text of `analyze --classes`: a class with a base at an offset, one with a virtual base
+    /// inside another, and the vftable of each part.
+    #[test]
+    fn classes_as_text() {
+        let mut b = Build::two_classes(false);
+        // `Derived : A, B` and `B : virtual Base`
+        let (td_a, td_b) = (DATA + 0x180, DATA + 0x1c0);
+        b.descriptor(td_a, ".?AUA@@");
+        b.descriptor(td_b, ".?AUB@@");
+        for (at, td) in [(0x500, td_a), (0x540, td_b)] {
+            b.base(RDATA + at, td, 0, [0, -1, 0], 0x40, RDATA + at + 0x20);
+            b.hierarchy(RDATA + at + 0x20, &[RDATA + at]);
+        }
+        b.base(RDATA + 0x580, td_b, 1, [4, -1, 0], 0x40, RDATA + 0x560);
+        b.base(RDATA + 0x5a0, DATA + 0x100, 0, [0, 8, 4], 0x50, RDATA + 0x200);
+        b.base(RDATA + 0x120, DATA + 0x140, 3, [0, -1, 0], 0x40, RDATA + 0x240);
+        b.hierarchy(RDATA + 0x240, &[RDATA + 0x120, RDATA + 0x500, RDATA + 0x580, RDATA + 0x5a0]);
+        b.words(RDATA + 0x244, &[3]);
+        b.words(RDATA + 0x324, &[4]);
+        let text = crate::analysis::classes::write(&b.img, &b.find(), &|a| format!("f{:x}", a - TEXT));
+        let want = "\
+class inner::Derived
+  type 00403140, hierarchy 00402240, multiple, virtual
+  base A +0x0
+  base B +0x4
+    base Base virtual, vbptr +0x8, vbtable +0x4
+  vftable 00402450 +0x4, 2 functions
+    00401030 f30
+    00401020 f20
+";
+        assert!(text.contains(want), "{text}");
+        assert!(text
+            .starts_with("ghidra-rs-classes 1\nclass Base\n  type 00403100, hierarchy 00402200\n  vftable 00402410"));
     }
 
     /// CompilerOpinion: a Rich header, clang's stub, gcc's symbol table, a stub of another linker.

@@ -9,6 +9,7 @@
 
 mod address_tables;
 pub(crate) mod arm;
+pub mod classes;
 pub mod constprop;
 mod disasm;
 mod driver;

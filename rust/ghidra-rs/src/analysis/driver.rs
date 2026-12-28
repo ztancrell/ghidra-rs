@@ -467,6 +467,17 @@ impl Analysis {
                     // `descend` takes the last first
                     queue.extend(rtti.iter().rev());
                     an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
+                    // Data Reference over the new data: a word it points to is a pointer too (the
+                    // vftable of `type_info`), whose code is disassembled
+                    // lean: here, where Java has it at 602, after the Reference analyzer's turn.
+                    // Upgrade: a data analyzer of its own in the queue
+                    let slots: BTreeSet<u64> = an.rtti_leads(img).collect();
+                    if !slots.is_empty() {
+                        std::mem::swap(&mut an.noreturn, &mut body_noreturn);
+                        queue.extend(an.pointer_targets(img, sl, &mut p, &owner, &op_refs, &slots, &mut asked, true));
+                        std::mem::swap(&mut an.noreturn, &mut body_noreturn);
+                        an.descend(img, sl, &mut p, &mut owner, &mut queue, &mut Vec::new());
+                    }
                 }
                 // x86-32: AddressTableAnalyzer.added and processAddressTable
                 // (AddressTableAnalyzer.java:147-300) over every block: each table

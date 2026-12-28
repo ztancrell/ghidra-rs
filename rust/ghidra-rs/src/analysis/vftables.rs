@@ -89,4 +89,35 @@ impl Analysis {
         functions.retain(|&f| self.is_code(img, f));
         functions
     }
+
+    /// Where the pointers of the RTTI analyzer's data lead out of that data: what Data Reference
+    /// looks at (DataOperandReferenceAnalyzer; no defined data, OperandReferenceAnalyzer.java:360).
+    pub(super) fn rtti_leads<'a>(&'a self, img: &'a Image) -> impl Iterator<Item = u64> + 'a {
+        let ptr = img.ptr_size().into();
+        self.vf_slots.values().copied().filter(move |&t| !self.rtti.defines(t, ptr))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::rtti::Kind;
+    use super::*;
+    use std::collections::BTreeMap;
+
+    /// Of what the RTTI data points to, only what is no data of it leads on: the vftable of
+    /// `type_info` and a function, not a descriptor, a hierarchy or a meta pointer.
+    #[test]
+    fn what_the_rtti_data_leads_to() {
+        let mut an = super::super::tests::bare(&[], &[]).0;
+        an.rtti.data = BTreeMap::from([
+            (0x1000, Kind::TypeDescriptor),
+            (0x1100, Kind::ClassHierarchyDescriptor),
+            (0x1200, Kind::Pointer),
+        ]);
+        let img = Image::default();
+        an.vf_slots =
+            BTreeMap::from([(0x1000, 0x2000), (0x1300, 0x1000), (0x1304, 0x110c), (0x1308, 0x1203), (0x130c, 0x1204)]);
+        let leads: Vec<u64> = an.rtti_leads(&img).collect();
+        assert_eq!(leads, [0x2000, 0x1204]);
+    }
 }
