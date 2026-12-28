@@ -443,7 +443,7 @@ impl Target {
     }
 
     /// The sizes seen, the last one first.
-    fn seen(self) -> impl Iterator<Item = u64> {
+    fn seen(self) -> impl Iterator<Item = u64> + Clone {
         (0..8).map(move |i| u64::from(self.sizes >> (4 * i) & 0xf)).take_while(|&s| s != 0)
     }
 }
@@ -2314,11 +2314,16 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         // reference, as the order here (instruction addresses, then the walks) is not the order of
         // Java's walks, whose last access wins (java:292-297, 356); a wide access seen last here
         // would take a neighbor Java keeps (mercs2's 0xb93b78: 4 and 8 bytes, 0xb93b7c behind it).
+        // Where none ends before it, the last one seen that has room, as with one size: Java never
+        // leaves a single byte there (mercs2's 0x179b800: 4 and 8 bytes, 0x179b801 referenced).
         // The upgrade is the sized accesses in the order of `constprop.rs`'s walks
-        let mut seen = targets.get(&a).map_or(Target::default(), |t| *t).seen();
-        let sized = match (seen.next(), seen.next()) {
+        let seen = targets.get(&a).map_or(Target::default(), |t| *t).seen();
+        let mut first = seen.clone();
+        let sized = match (first.next(), first.next()) {
             (Some(s), None) => Some(s).filter(|&s| free(s) && (a + s <= next || room(s))),
-            (Some(s), Some(t)) => [s, t].into_iter().chain(seen).find(|&s| a + s <= next && free(s)),
+            (Some(_), Some(_)) => {
+                seen.clone().find(|&s| a + s <= next && free(s)).or_else(|| seen.clone().find(|&s| free(s) && room(s)))
+            }
             _ => None,
         }
         .unwrap_or(0);
@@ -2745,6 +2750,36 @@ mod tests {
         let img = text_and_data(text, vec![0; 0x40]);
         let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
         assert!(facts(&img, &an, &sl).contains("data\t402010\t1\t"));
+    }
+
+    /// Two sizes at one address and a reference right behind it: neither size ends before the
+    /// reference, so the last one seen stays, as one size would (Java's `createData` never leaves a
+    /// single byte there).
+    #[test]
+    fn two_sizes_that_both_reach_over_a_reference_keep_the_last() {
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        // MOV AX,[0x402020]; MOV EAX,[0x402020]; MOV CL,[0x402021]; RET
+        let mut text = vec![0x66, 0xa1, 0x20, 0x20, 0x40, 0, 0xa1, 0x20, 0x20, 0x40, 0];
+        text.extend([0x8a, 0x0d, 0x21, 0x20, 0x40, 0, 0xc3]);
+        let img = text_and_data(text, vec![0; 0x40]);
+        let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+        let facts = facts(&img, &an, &sl);
+        assert!(facts.contains("data\t402020\t4\t"), "two bytes, then four: the four stay");
+        assert!(!facts.contains("DAT_00402021"), "the byte inside is offcut");
+    }
+
+    /// A 4-byte 0xffffffff read back from the stack is a value: Java compares the offset, a long,
+    /// with -1 (`VarnodeContext.getValue`, java:515-516), so only a 64-bit -1 is dropped (mercs2's
+    /// 0x14153c0: `[ESP + 0x20]` holds -1, `SHL EAX,5`, `FSTP [EAX + 0x14153e0]`).
+    #[test]
+    fn all_ones_in_four_bytes_from_a_stack_slot_is_a_value() {
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        // MOV dword ptr [ESP+4],0xffffffff; MOV EAX,[ESP+4]; SHL EAX,4; MOV ECX,[EAX+0x402020]; RET
+        let mut text = vec![0xc7, 0x44, 0x24, 0x04, 0xff, 0xff, 0xff, 0xff, 0x8b, 0x44, 0x24, 0x04, 0xc1, 0xe0, 0x04];
+        text.extend([0x8b, 0x88, 0x20, 0x20, 0x40, 0, 0xc3]);
+        let img = text_and_data(text, vec![0; 0x40]);
+        let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+        assert!(facts(&img, &an, &sl).contains("data\t402010\t4\t"));
     }
 
     /// The label of a UTF-16 string has its characters, in the byte order of the program.
