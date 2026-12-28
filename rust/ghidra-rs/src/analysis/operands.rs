@@ -14,13 +14,14 @@ pub(crate) fn ascii_len(bytes: &[u8]) -> Option<u64> {
 }
 
 /// `OperandReferenceAnalyzer.checkUnicodeString`: the characters of the UTF-16 string at `t` in `sec`
-/// before the terminator, 4 or more of 0x20..0x7e, tab, CR and LF, within 1000 (getWStrLen); none
-/// where a string from 8 bytes before is longer by more than 2.
-pub(crate) fn utf16_len(sec: &Section, t: u64) -> Option<u32> {
+/// before the terminator, 4 or more of 0x20..0x7e, tab, CR and LF, within 1000 (getWStrLen), in the
+/// byte order of the program; none where a string from 8 bytes before is longer by more than 2.
+pub(crate) fn utf16_len(sec: &Section, t: u64, big_endian: bool) -> Option<u32> {
     let len = |a: u64| {
         (0..1000u32).find_map(|i| {
             let o = (a.checked_sub(sec.addr)? + 2 * u64::from(i)) as usize;
-            match u16::from_le_bytes([*sec.data.get(o)?, *sec.data.get(o + 1)?]) {
+            let b = [*sec.data.get(o)?, *sec.data.get(o + 1)?];
+            match if big_endian { u16::from_be_bytes(b) } else { u16::from_le_bytes(b) } {
                 0 => Some(Some(i)),
                 9 | 10 | 13 | 0x20..=0x7e => None,
                 _ => Some(None),
@@ -167,7 +168,7 @@ impl Analysis {
         let string = |t: u64| {
             img.block_of(t).is_some_and(|s| {
                 ascii_len(&s.data[(t - s.addr) as usize..]).is_some()
-                    || utf16_len(s, t).is_some_and(|n| !inside(t, n.into()))
+                    || utf16_len(s, t, img.lang.big_endian).is_some_and(|n| !inside(t, n.into()))
             })
         };
         // checkForPointer: a value of 4096 up, and no reference into the rest of the slot, of

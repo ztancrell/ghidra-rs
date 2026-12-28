@@ -462,7 +462,10 @@ A review of the fix above found five differences from Java. The tests failed on 
   in any block. ASCII: 5 or more of 0x20 to 0x7e, tab, CR and LF, then a 0, within 1,000 bytes; a reference into
   it changes nothing (java:836-843). UTF-16: 4 or more of the same characters and a 0; none where a string from 8
   bytes before is longer by more than 2 (it is the end of that one, java:1112-1131), nor where a reference goes
-  into its first bytes, as many as it has characters (java:866-869): there the pointer check goes on. That the
+  into its first bytes, as many as it has characters (java:866-869): there the pointer check goes on. The
+  characters are read in the byte order of the program (getWStrLen, java:1224-1245; superseded, 2026-12-27:
+  little endian on every program; tests `a_big_endian_string_is_no_pointer_mips` and
+  `a_utf16_string_of_the_facts_in_both_byte_orders`). That the
   bytes might be code stops neither: `isValidInstruction` is always false. The two checks are the ones the facts
   had (`ascii_len` and `utf16_len`, `analysis/operands.rs`, from `factsout.rs`). On mercs2 only the UTF-16 one
   can matter: `A\0A\0` is 0x410041, four ASCII characters are past its end. Test:

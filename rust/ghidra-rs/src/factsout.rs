@@ -892,10 +892,11 @@ impl Exporter<'_> {
                 }
                 continue;
             }
-            if let Some(n) = utf16_len(sec, t) {
+            if let Some(n) = utf16_len(sec, t, img.lang.big_endian) {
                 if !within(&refs, n.into()) {
                     if free(&defs, (2 * (n + 1)).into()) {
-                        let chars = bytes[..2 * n as usize].chunks(2).map(|c| c[0] as char);
+                        let chars =
+                            bytes[..2 * n as usize].chunks(2).map(|c| c[usize::from(img.lang.big_endian)] as char);
                         defs.insert(
                             t,
                             Def::Str { len: (2 * (n + 1)).into(), wide: true, label: string_label("u_", chars) },
@@ -2619,6 +2620,25 @@ mod tests {
             img.relocations = relocations.iter().copied().collect();
             let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
             assert_eq!(facts(&img, &an, &sl).contains("PTR_DAT_00402020"), pointer, "{relocations:x?}");
+        }
+    }
+
+    /// The label of a UTF-16 string has its characters, in the byte order of the program.
+    #[test]
+    fn a_utf16_string_of_the_facts_in_both_byte_orders() {
+        for id in ["MIPS:LE:32:default", "MIPS:BE:32:default"] {
+            let lang = crate::lang::by_id(id).unwrap();
+            let sl = lang.load_sleigh(&lang.sla_path()).unwrap();
+            let word = |w: u32| if lang.big_endian { w.to_be_bytes() } else { w.to_le_bytes() };
+            let half = |h: u16| if lang.big_endian { h.to_be_bytes() } else { h.to_le_bytes() };
+            // lui a0,0x40; lw a0,0x2010(a0); jr ra; nop
+            let text = [0x3c04_0040, 0x8c84_2010, 0x03e0_0008, 0].into_iter().flat_map(word).collect();
+            let mut data = vec![0; 0x40];
+            let string: Vec<u8> = "ADCB".encode_utf16().flat_map(half).collect();
+            data[0x10..0x18].copy_from_slice(&string);
+            let img = Image { lang, ..text_and_data(text, data) };
+            let an = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+            assert!(facts(&img, &an, &sl).contains("u_ADCB_00402010"), "{id}");
         }
     }
 

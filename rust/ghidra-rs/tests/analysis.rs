@@ -1008,6 +1008,25 @@ fn a_refused_target_is_asked_again_for_another_pointer_x86_32() {
     }
 }
 
+// getWStrLen (OperandReferenceAnalyzer.java:1224-1245) reads the characters in the program's byte
+// order: the word 0x00410044 is an address of the block, and a pointer where no string starts.
+#[test]
+fn a_big_endian_string_is_no_pointer_mips() {
+    let lang = ghidra_rs::lang::by_id("MIPS:BE:32:default").unwrap();
+    let sl = lang.load_sleigh(&lang.sla_path()).unwrap();
+    let words = |w: &[u32]| w.iter().flat_map(|w| w.to_be_bytes()).collect::<Vec<u8>>();
+    // lui a0,0x42; lw a0,0x10(a0); jr ra; nop
+    let code = words(&[0x3c04_0042, 0x8c84_0010, 0x03e0_0008, 0]);
+    let text = bytes_at(0x100, &[(0, &code), (0x44, &words(&[0x2402_0001, 0x03e0_0008, 0]))]);
+    for (word, pointer) in [([0x0041_0044, 0], true), ([0x0041_0044, 0x0043_0042], false)] {
+        let mut img = text_and_data(0x410000, text.clone(), bytes_at(0x40, &[(0x10, &words(&word))]));
+        img.sections[1].addr = 0x420000;
+        img.lang = lang;
+        let an = Analysis::run(&img, &sl, &[0x410000], true).unwrap();
+        assert_eq!(an.insns.contains_key(&0x410044), pointer, "{word:x?}");
+    }
+}
+
 // createDisassemblyCommandsForAddress (OperandReferenceAnalyzer.java:528-557): the targets are
 // disassembled by ascending address, wherever their pointers are. The two here overlap, and the first
 // to be disassembled keeps its instructions.
