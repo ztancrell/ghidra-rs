@@ -24,7 +24,7 @@ pub struct Section {
 /// The file format an image was loaded from.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum Format {
-    /// a 32-bit PE (`Image::from_pe`)
+    /// a PE (`Image::from_pe`): a PE32, or a PE32+ of x86-64
     #[default]
     Pe,
     /// an ELF (`Image::from_elf`, analysis/elf.rs)
@@ -70,6 +70,9 @@ pub struct Image {
     /// STT_FUNC symbols, then the entry point and the dynamic entries); the exports hold the
     /// global and weak ones and the entries
     /// Mach-O: `entry` and the stubs (MachoProgramBuilder.processEntryPoint, processStubs)
+    /// PE32+: the functions of the exception directory that are no export and not the entry, each
+    /// with an empty name: they have none (analysis/pe.rs, `runtime_functions`). No reader takes
+    /// the name of a PE's entry: `--facts` refuses a PE32+
     pub elf_funcs: Vec<(u64, String)>,
     /// ELF: dynamic relocations `from_elf` does not apply (Ghidra applies them)
     pub unapplied_relocs: usize,

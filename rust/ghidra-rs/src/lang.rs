@@ -396,7 +396,14 @@ pub fn by_id(id: &str) -> Option<&'static Language> {
 
 /// The ids of the registry, for a message.
 pub fn ids() -> String {
-    LANGUAGES.iter().map(|l| l.id).collect::<Vec<_>>().join(", ")
+    // one id with two compiler specs is named once
+    let mut ids: Vec<&str> = Vec::new();
+    for l in LANGUAGES {
+        if !ids.contains(&l.id) {
+            ids.push(l.id);
+        }
+    }
+    ids.join(", ")
 }
 
 #[cfg(test)]
