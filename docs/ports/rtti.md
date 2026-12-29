@@ -96,7 +96,8 @@ Java, so the two files can be compared as they are.
 
 ## Results against Java 12.3
 
-On the code of `22b3d4002a`, desktop, through `heavy-run`. "Before" is `0f7747edaf`.
+On the code of `338cf32643`, desktop, through `heavy-run`; the numbers of `22b3d4002a`, before the review, were the
+same. "Before" is `0f7747edaf`.
 
 **The structures.** `--rtti` against `DumpRtti.java`: address, size, data-type, symbol, namespace, both
 comments and the bookmarks.
@@ -144,13 +145,33 @@ None is missing, extra or different, and all 2,250 have Java's full namespace pa
   function in that table at the analyzer's turn and leaves the bookmark "No vfTable found"; the scan of the
   file named it.
 - The two functions that are gone, `004242a0` and `00444954`, are not in Java.
-- One thread and many give the same functions, references, structures and classes. The 57 bars of m8 are the
-  same as master's.
-- Time: 138 and 153 s after, 139 s before, one run each beside other work: no clear change.
-- Tests: 399 passed, 0 failed, 1 ignored (390 before).
+- One thread and many give the same functions, references, structures and classes. `--abi-callers` on
+  mercs2's project is byte for byte master's (57,694 lines, 661 `violation`).
+- The 57 bars of m8 were the same as master's on `22b3d4002a`; not run again, since the one change outside the
+  analyzer's turn (`Analysis::listing`) does nothing where no structure is in an executable block.
+- Time: 147 s after, 160 s before, one run each beside other work: no clear change.
+- Tests: 402 passed, 0 failed, 1 ignored (390 before).
 
 The 64-bit forms are checked on hand-made images only.
 
+**Edge cases and hostile files** of an independent review, `--rtti` against Java's listing. Each takes about 0.5 s
+and 230 MB, most of it for the `.sla`, where nothing else is said:
+
+| file | lines of Java | equal | functions only here |
+|---|---|---|---|
+| `edge.exe`: private, virtual and ambiguous bases | 39 | 38 (`type_info`'s vftable) | |
+| `edgem.exe`: the same with `/MERGE:.rdata=.text` | 37 | 37 | `004011c0`, on master too |
+| `virtm.exe`: `virt.exe` with `/MERGE` | 73 | 73 | `00401300`, on master too |
+| `clr.exe`: mixed C++/CLI | 54 | 53 (`type_info`'s vftable) | |
+| `overlap2.exe`: structures over each other | 9 | 9 | |
+| `tables10000.exe`: 10,000 pointers to a locator in `.text` | 7 | 7 | |
+| `locators5000_16000.exe`: 5,000 locators, a name of 16,000 characters | 2 | 1 | |
+
+- In `locators5000_16000.exe` Java lists the type descriptor only and none of the locators. The reason is not
+  known. Its time here is 1.6 s and 300 MB; with 20,000 locators 4.8 s and 783 MB.
+- Damaged files: 1,200 copies of `edge.exe` and `virt.exe`, with changed words, structures copied over others and
+  shifted ones. No panic, no error and none over the limit of 20 s; the slowest took 1.6 s, and in 32 the analyzer
+  ended early and said so.
 
 ## What is left out
 
