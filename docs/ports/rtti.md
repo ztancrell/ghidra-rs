@@ -23,7 +23,8 @@ the analysis. Now `analysis/rtti.rs` is the analyzer.
    array (RTTI 2) and every base class (RTTI 1). For the array Java multiplies the length by the entries once
    more, so an array of `n` words needs room for `4 * n * n` bytes to the end of its block, without an
    instruction in them (`Program::room`; `AbstractCreateDataTypeModel.java:221-227`, `:329-338`). The block is
-   the section rounded up to the section alignment (`SectionHeader.getAlignedVirtualSize`). A deep
+   the section rounded up to the section alignment, or to the file alignment where the virtual size is 0
+   (`SectionHeader.getAlignedVirtualSize`); the block of the headers is not rounded. A deep
    hierarchy in a small file has no RTTI for that reason.
    Superseded: until `f997e6d9ec` the check asked for the `4 * n` bytes of the array.
 4. **The data**: the locator, then what it leads to, class after class (`Maker::make_rtti4` .. `make_rtti0`).

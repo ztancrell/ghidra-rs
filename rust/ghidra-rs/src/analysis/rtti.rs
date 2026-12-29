@@ -160,8 +160,10 @@ pub(super) struct Program<'a> {
     /// the size of a pointer: 8 in a 64-bit program, whose structures hold image-base offsets
     pub(super) ptr: u64,
     base: u64,
-    /// SectionAlignment of the optional header
-    alignment: u64,
+    /// SectionAlignment and FileAlignment of the optional header
+    alignment: [u64; 2],
+    /// the sections without a virtual size: their raw size stands for it
+    raw_sized: HashSet<u64>,
     /// the checks of the type descriptors, and of the base class arrays by address and length: many
     /// locators may lead to one, and nothing changes them while the analyzer runs
     descriptors: RefCell<HashMap<u64, Check<u64>>>,
@@ -179,9 +181,13 @@ impl<'a> Program<'a> {
         let base = img.section("Headers").map_or(0, |s| s.addr);
         let (descriptors, arrays) = Default::default();
         let ptr = img.ptr_size().into();
-        let word = |at: u64| img.read_u32(base + at).unwrap_or(0).into();
-        let alignment = u64::max(word(word(0x3c) + 24 + 32), 1);
-        Program { img, code_in, described: HashMap::new(), ptr, base, alignment, descriptors, arrays }
+        let word = |at: u64| -> u64 { img.read_u32(base.wrapping_add(at)).unwrap_or(0).into() };
+        let nt = word(0x3c);
+        let (count, table) = (word(nt + 6) & 0xffff, nt + 24 + (word(nt + 20) & 0xffff));
+        let headers = (0..count).map(|k| table + 40 * k);
+        let raw_sized = headers.filter(|h| word(h + 8) == 0).map(|h| base.wrapping_add(word(h + 12))).collect();
+        let alignment = [32, 36].map(|at| word(nt + 24 + at).max(1));
+        Program { img, code_in, described: HashMap::new(), ptr, base, alignment, raw_sized, descriptors, arrays }
     }
 
     fn has(&self, a: u64) -> bool {
@@ -211,18 +217,29 @@ impl<'a> Program<'a> {
         }
     }
 
+    /// The size of a block: a section's is rounded up to the section alignment, or to the file alignment
+    /// without a virtual size (SectionHeader.getAlignedVirtualSize; `Section::data` is not), the headers' is not.
+    fn block_size(&self, s: &Section) -> u64 {
+        let [section, file] = self.alignment;
+        let to = if s.addr == self.base {
+            1
+        } else if self.raw_sized.contains(&s.addr) {
+            file
+        } else {
+            section
+        };
+        (s.data.len() as u64).next_multiple_of(to)
+    }
+
     /// `AbstractCreateDataTypeModel.doValidate`: `len` bytes at `at` in one block of the file, at a
     /// multiple of `align`, that no instruction has.
     /// The room Java asks for from an array of `count` words on, which `fits`: it multiplies the length of the
     /// array by its entries once more (AbstractCreateDataTypeModel.java:221, :329). Its block is a section
-    /// rounded up to the section alignment (SectionHeader.getAlignedVirtualSize); `Section::data` is not.
+    /// rounded up (`block_size`).
     fn room(&self, at: u64, count: u32) -> Check<()> {
         let bad = |why| Err(Invalid { at, why });
         let len = (4 * u64::from(count)).saturating_mul(count.into());
-        let block = self
-            .img
-            .block_of(at)
-            .map_or(0, |s| s.addr.saturating_add((s.data.len() as u64).next_multiple_of(self.alignment)));
+        let block = self.img.block_of(at).map_or(0, |s| s.addr.saturating_add(self.block_size(s)));
         if len > block.saturating_sub(at) {
             return bad("doesn't fit in a single memory block");
         }
@@ -1363,6 +1380,27 @@ mod tests {
         let b = Build::two_classes(true);
         let text = crate::analysis::classes::dump(&b.img, &b.find());
         assert!(text.contains(" RTTIBaseClassDescriptor *32 __((image-base-relative))["), "{text}");
+    }
+
+    /// The block of a section without a virtual size ends at a multiple of the file alignment, and the headers
+    /// where they do (the review's `deep12.exe`, changed: Java takes an array of 8 words that ends its room at
+    /// the end of the headers, and none of 9 behind it).
+    #[test]
+    fn the_end_of_a_block_without_a_virtual_size() {
+        let fits = |virtual_size: u32, block: u64, len: usize, at: u64| {
+            let mut b = Build::new(false);
+            b.words(BASE + 0x3c, &[0x78]);
+            // one section, the size of the optional header, the alignments, the section's sizes and address
+            b.words(BASE + 0x78 + 4, &[1 << 16]);
+            b.words(BASE + 0x78 + 20, &[0xe0]);
+            b.words(BASE + 0x78 + 24 + 32, &[0x1000, 0x200]);
+            b.words(BASE + 0x78 + 24 + 0xe0 + 8, &[virtual_size, (RDATA - BASE) as u32]);
+            b.img.sections.iter_mut().find(|s| s.addr == block).unwrap().data.resize(len, 0);
+            [8, 9].map(|count| Program::new(&b.img, &|_, _| false).room(block + at, count).is_ok())
+        };
+        assert_eq!(fits(0xd10, RDATA, 0xd10, 0xd00), [true, true]);
+        assert_eq!(fits(0, RDATA, 0xd10, 0xd00), [true, false]);
+        assert_eq!(fits(0xd10, BASE, 0x400, 0x300), [true, false]);
     }
 
     /// An array of 12 words asks for 12 x 48 bytes to the end of its block, without an instruction in them,
