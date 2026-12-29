@@ -2,13 +2,15 @@
 
 `analyze` reads the Microsoft PDB of a 32-bit Windows program and applies it as Java's "PDB
 Universal" analyzer does: names, functions, prototypes, types and typed data, in the facts
-(`--facts`) and in the printed C. Branch `w5-pdb` (2026-12-28), merged to master (Superseded: "not merged").
+(`--facts`) and in the printed C. Of a 64-bit program's PDB it takes the functions, their names and which of
+them do not return ("64-bit programs" below). Branch `w5-pdb` (2026-12-28), merged to master (Superseded: "not merged").
 The reference is Java 12.3 headless, with its default options.
 
 ## Use
 
 ```
 ghidra-rs analyze <pe32> [--pdb <file>] --facts <out>
+ghidra-rs analyze <pe64> [--pdb <file>] --functions <csv>
 ghidra-rs pdb <pdb> <out>        # the records of a PDB file, as text
 ```
 
@@ -119,7 +121,22 @@ on the 8 samples of `c1` and `cc1`, 235 to 478 records each; none unknown, none 
 No prototype matches before, because Java's Decompiler Parameter ID is not ported. `print C` after:
 43 of 58, 11 fail by name, 4 print other C.
 
-**What differs**, largest group first:
+**64-bit programs.** `analyze` takes a PE32+ since the merge with `w2-pe64`, and its PDB with it. Four samples
+against Java 12.3 with the PDB:
+
+| | c1-64 | cc1-64 | cc2-64 | cc2-o-64 |
+|---|---|---|---|---|
+| functions, by start, name and size | 12 / 12 | 28 / 28 | 12 / 12 | 12 / 12 |
+| Java without the PDB | 9 | 21 | 12 | 11 |
+| the PDB's data symbols that Java has at the same address | 13 / 13 | 34 / 34 | 10 / 10 | 10 / 10 |
+| types and layouts | 22 / 22 | 36 / 44 | 25 / 26 | 25 / 26 |
+
+The functions reach `--functions`, the other files of `analyze` and the prelude of a MinGW file. The
+prototypes, types and data are read and reach no output: `--facts` takes no 64-bit PE
+([pe64.md](pe64.md)). A warning says so. The two rows of data and types are of `GHIDRA_RS_PDB_DUMP`; the
+prototypes were not compared, as nothing writes them. Superseded: "`analyze` on master takes 32-bit PE only".
+
+**What differs in 32 bits**, largest group first:
 
 - Data and types in the facts: Java types the PE headers, the debug directory and the relocation
   table (`IMAGE_DOS_HEADER` and others); here they are missing, with or without a PDB. In their
@@ -202,7 +219,10 @@ The types by record id (`efb96c824d`) change none of the 2,553, with either fact
 - Source lines in the program: they are read and dumped, but not applied (Java's default applies them).
 - Bitfields in the decompiler: they are in the type records, and an access prints as a mask or fails by
   name.
-- 64-bit programs: the reader takes their PDBs; `analyze` on master takes 32-bit PE only.
+- 64-bit programs: prototypes, types and data in the facts, which take no 64-bit PE. To do with them: the
+  parameters in registers (Java: `param_1` in `ECX`), and the layouts of `pdb/layout.rs`, whose `_padding_` is of
+  `int` at most where Java's is of `longlong` (`struct shape`, 16 bytes: two and not one before its member; `circle`
+  is aligned to 4 and not 8). A table shape has 8 bytes a slot here and 4 in Java.
 - 16-bit type records, the debug headers of Visual C++ 4 and 5, and `NB10` entries. A record that is
   not known is counted and reported.
 - **Next, 1**: a call through a pointer to a function type with a prototype (`forceSet` in `ActionDeindirect`): it fails by

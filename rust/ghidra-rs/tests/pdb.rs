@@ -191,6 +191,28 @@ fn printed(exe: &Path, facts: &Path, functions: &[&str]) -> String {
     String::from_utf8(c).unwrap()
 }
 
+/// A 64-bit program has the functions and names of its PDB (Java 12.3's), and a line says what is left out.
+#[test]
+fn a_64_bit_program_has_the_names() {
+    let (exe, _) = sample("wide", "cc1-64");
+    let csv = exe.with_extension("csv");
+    let mut run = std::process::Command::new(env!("CARGO_BIN_EXE_ghidra-rs"));
+    let run = run.arg("analyze").arg(&exe).arg("--functions").arg(&csv).output().unwrap();
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success() && said.contains("--facts, which takes a 32-bit PE only"), "{said}");
+    let functions = std::fs::read_to_string(csv).unwrap();
+    assert_eq!(functions.lines().count(), 1 + 28);
+    for (at, name) in [
+        ("1000", "use"),
+        ("1310", "_anon_84B8AF99::hidden::twice"),
+        ("1330", "geo::circle::`vcall'{0,{flat}}'_}'"),
+        ("1590", "array_of<geo::vec,2>::at"),
+    ] {
+        let line = functions.lines().find(|l| l.starts_with(&format!("0x14000{at},"))).unwrap_or_default();
+        assert!(line.contains(&format!("\"{name}\"")), "{at}: {line}");
+    }
+}
+
 /// Names, namespaces, signatures, types and data of the PDB are in the facts, and in the C (Java 12.3's,
 /// but for the numbers of the variables of `start`).
 #[test]
