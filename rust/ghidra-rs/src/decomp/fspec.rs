@@ -716,6 +716,10 @@ pub(crate) struct FuncProto {
     pub(crate) output: Option<(Space, u64, u32)>,
     /// a locked prototype (`parse line extern`, stage S6): inputs, output, model locked
     pub(crate) locked: Option<Box<super::locked::Locked>>,
+    /// why a declared prototype could not be locked: it takes or returns a structure whose fields
+    /// could not be read, so its storage is not known. The function and its callers fail
+    /// (`Arch::function_proto`, `Arch::callee_proto`), no other
+    pub(crate) unread: Option<String>,
     /// `returnBytesConsumed`: the bytes of the return value the callers are known to use, 0
     /// for all (a hint to dead code, from `RulePiecePathology`)
     /// A restart resets it ([`FuncProto::clear_unlocked_output`]).

@@ -633,7 +633,7 @@ impl Console {
                     fd.locked_locals = locked_locals;
                     fd.call_returns = self.call_returns.get(a).cloned().unwrap_or_default();
                     // the function symbol's prototype (`Funcdata::funcp`), locked by `parse line`
-                    if let Some(p) = arch.function_proto(*a) {
+                    if let Some(p) = arch.function_proto(*a).map_err(|e| e.to_string())? {
                         fd.proto = p;
                     }
                 }

@@ -673,8 +673,123 @@ fn this_without_a_class_is_a_void_pointer() {
     assert!(this.contains("metatype=\"ptr\"") && this.contains("void"), "{this}");
 }
 
-/// A structure whose record can't be read: the function that takes a member of it fails and says why, the
-/// others print.
+/// The C of a function in a console, or why there is none.
+fn c_of(console: &mut ghidra_rs::console::Console, addr: &str) -> Result<String, String> {
+    let mut out = Vec::new();
+    for line in [&*format!("load addr {addr}"), "decompile"] {
+        console.command(line, &mut out).map_err(|e| format!("{e:?}"))?;
+    }
+    let before = String::from_utf8(std::mem::take(&mut out)).unwrap();
+    if before.contains("ERROR") {
+        return Err(before);
+    }
+    console.command("print C", &mut out).map_err(|e| format!("{e:?}"))?;
+    Ok(String::from_utf8(out).unwrap())
+}
+
+/// The sample `cc2` with other fields in the record of `Opaque` (4 bytes), and other types for `cookie` and
+/// for what `nop` returns, which is `cookie`. `guarded` is `int guarded(int x) { cookie = x; return x; }` here.
+fn with_opaque(test: &str, fields: &str, cookie: &str, nop: &str) -> (PathBuf, PathBuf) {
+    let (facts, _) = analyzed(test, "cc2", true, &[]);
+    let (exe, _) = sample(test, "cc2");
+    let mut code = data("cc2.exe");
+    let at = 0x400 + 0x70; // 0x401070
+    assert_eq!(code[at..at + 3], [0x56, 0x8b, 0x35]);
+    code[at..at + 10].copy_from_slice(&[0x8b, 0x44, 0x24, 4, 0xa3, 0, 0x30, 0x40, 0, 0xc3]);
+    std::fs::write(&exe, code).unwrap();
+    let change = |facts: &str, record: &str, from: &str, to: &str, new: &str| {
+        let line = facts.lines().find(|l| l.contains(record)).unwrap_or_else(|| panic!("{record}"));
+        let start = line.find(from).unwrap();
+        let end = start + line[start..].find(to).unwrap() + to.len();
+        facts.replacen(line, &format!("{}{new}{}", &line[..start], &line[end..]), 1)
+    };
+    let facts = change(&facts, "<type name=\"Opaque\" ", "<field ", "</field>", fields);
+    let facts = change(&facts, " name=\"cookie\" ", "<type ", "/>", cookie);
+    let facts = change(&facts, " name=\"nop\" ", "<type ", "/>", nop);
+    let path = exe.with_extension("other");
+    std::fs::write(&path, facts).unwrap();
+    (exe, path)
+}
+
+const INT_XML: &str = "<type name=\"int\" id=\"0xc000000000000099\" metatype=\"int\" size=\"4\"/>";
+const OPAQUE_XML: &str = "<typeref name=\"Opaque\" id=\"0x10001000000000a\"/>";
+
+/// A structure that can't be read makes a function fail only where its C is not the same with one field in
+/// the structure and with two. `same` passes a pointer to it, `nop` casts one to a number, `guarded` a number
+/// to one. As an `int *` it can be a pointer to the one field.
+#[test]
+fn only_what_depends_on_an_unread_structure_fails() {
+    let [pointer, int_pointer] =
+        [OPAQUE_XML, INT_XML].map(|to| format!("<type name=\"\" metatype=\"ptr\" size=\"4\">{to}</type>"));
+    let short = "<type name=\"int2\" metatype=\"int\" size=\"2\"/>";
+    let field = |name: &str, at: u32, ty: &str| format!("<field name=\"{name}\" offset=\"{at}\">{ty}</field>");
+    let forms = [field("q", 0, INT_XML), field("a", 0, short) + &field("b", 2, short), "<bogus/>".to_string()];
+    let functions = ["1000", "1020", "1030", "1040", "1050", "1070", "1090", "10a0", "10b0", "10c0", "10d0", "1170"];
+    let mut failing = Vec::new();
+    for (place, cookie, nop) in
+        [("pointer", &*pointer, INT_XML), ("int *", &pointer, &int_pointer), ("value", OPAQUE_XML, INT_XML)]
+    {
+        let [one, two, unread] = forms.clone().map(|fields| {
+            let (exe, facts) = with_opaque("depends", &fields, cookie, nop);
+            let mut console = ghidra_rs::console::Console::default();
+            for line in [format!("load file {}", exe.display()), format!("load facts {}", facts.display())] {
+                console.command(&line, &mut Vec::new()).unwrap();
+            }
+            functions.map(|f| c_of(&mut console, &format!("0x40{f}")))
+        });
+        for (i, f) in functions.iter().enumerate() {
+            eprintln!("== {place} {f}\n1 {:?}\n2 {:?}\n? {:?}", one[i], two[i], unread[i]);
+            if one[i] == two[i] {
+                assert_eq!(unread[i], one[i], "{place} {f}");
+            } else {
+                let why = unread[i].as_ref().expect_err(f);
+                assert!(why.contains("struct Opaque: a <bogus> of this form is not ported"), "{place} {f}: {why}");
+                failing.push((place, *f));
+            }
+        }
+    }
+    // `nop` as an `int *`: `return &cookie->q;` with the one field, `return (int *)cookie;` with two
+    assert_eq!(failing, [("int *", "1040"), ("value", "1040"), ("value", "1050"), ("value", "1070")]);
+}
+
+/// A variable that is a pointer to a structure that can't be read prints: the question is not of the pointer.
+#[test]
+fn a_pointer_to_an_unread_structure_prints() {
+    let (exe, facts) = with_opaque("passes", "<bogus/>", INT_XML, INT_XML);
+    assert!(printed(&exe, &facts, &["0x4010c0"]).contains("return param_1;"));
+}
+
+/// A prototype of a store that takes a structure that can't be read: where the parameters are is not known, so
+/// the function and its caller fail, and no other.
+#[test]
+fn a_stored_prototype_with_an_unread_structure() {
+    use ghidra_rs::console::Console;
+    let (exe, facts) = with_opaque("stored", "<bogus/>", INT_XML, INT_XML);
+    let store = exe.with_extension("store");
+    let _ = std::fs::remove_file(&store);
+    let load = [format!("load file {}", exe.display()), format!("load facts {}", facts.display())];
+    let mut console = Console::with_store(store.display().to_string(), true);
+    for line in load.iter().map(String::as_str).chain(["load addr 0x401000", "comment 0x401000 text"]) {
+        console.command(line, &mut Vec::new()).unwrap_or_else(|e| panic!("{line}: {e:?}"));
+    }
+    let text = std::fs::read_to_string(&store).unwrap();
+    let proto = "proto 0x00401040 __cdecl int nop(Opaque x)\ncomment ";
+    std::fs::write(&store, text.replacen("comment ", proto, 1)).unwrap();
+    let mut console = Console::with_store(store.display().to_string(), false);
+    for line in &load {
+        console.command(line, &mut Vec::new()).unwrap_or_else(|e| panic!("{line}: {e:?}"));
+    }
+    // `walk` and `same`; then `nop`, and `start`, which calls it
+    for f in ["0x401000", "0x4010c0"] {
+        assert!(c_of(&mut console, f).is_ok_and(|c| c.contains("return")), "{f}: {:?}", c_of(&mut console, f));
+    }
+    for f in ["0x401040", "0x4010d0"] {
+        let why = c_of(&mut console, f).expect_err(f);
+        assert!(why.contains("the prototype of nop: facts: struct Opaque: a <bogus>"), "{f}: {why}");
+    }
+}
+
+/// `return g;` of a structure whose record can't be read: whether it has one field is not known.
 #[test]
 fn the_one_field_of_a_structure_that_cannot_be_read() {
     let (facts, _) = analyzed("wrap", "cc2", true, &[]);
@@ -703,6 +818,8 @@ fn the_one_field_of_a_structure_that_cannot_be_read() {
     assert!(unread.contains("struct Wrap: a <bogus> of this form is not ported"), "{unread}");
 }
 
+/// A structure whose record can't be read: the function that takes a member of it fails and says why, the
+/// others print.
 #[test]
 fn a_type_that_cannot_be_read_is_loud() {
     let (facts, _) = analyzed("unread", "cc2", true, &[]);

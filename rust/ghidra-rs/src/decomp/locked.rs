@@ -165,6 +165,12 @@ pub(crate) fn lock_prototype(
         ));
     }
     let types = &arch.types;
+    let mut proto = FuncProto::default();
+    proto.set_model(models, id);
+    proto.unread = inputs.iter().chain([&output]).find_map(|p| types.alignment(p.1).err());
+    if proto.unread.is_some() {
+        return Ok(proto);
+    }
     let out_storage = if types.meta(output.1) == Meta::Void {
         None
     } else {
@@ -181,8 +187,6 @@ pub(crate) fn lock_prototype(
             .ok_or_else(|| LowlevelError(format!("Cannot assign parameter address for {}", types.print_raw(ty))))?;
         params.push(Param { name, storage: Some(st), ty, name_locked: false });
     }
-    let mut proto = FuncProto::default();
-    proto.set_model(models, id);
     proto.model_locked = true;
     proto.locked = Some(Box::new(Locked {
         inputs: params,

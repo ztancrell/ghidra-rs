@@ -260,11 +260,21 @@ impl TypeFactory {
     /// `Datatype::needsResolution`: a union, a one-element array, a structure with one field
     /// filling it, or a pointer to one of those (not through another pointer).
     pub(crate) fn needs_resolution(&self, id: TypeId) -> bool {
-        let of = self.ptr_to(id).unwrap_or(id);
-        if self.meta(of) == Meta::Struct {
-            self.ask(of);
+        if self.meta(id) == Meta::Struct {
+            self.ask(id);
         }
         self.has_forms(id)
+    }
+
+    /// [`TypeFactory::ask`] of the structure `id` points to, where `ct` can point to its one field, which
+    /// is as large as it (`find_compatible_resolve`). `needs_resolution` asks for no structure behind a
+    /// pointer: the pointer stands for itself (`resolves_to_self`), and only this changes the C.
+    pub(crate) fn ask_form(&self, id: TypeId, ct: TypeId) {
+        if let (Some(of), Some(field)) = (self.ptr_to(id), self.ptr_to(ct)) {
+            if of != field && self.size(of) == self.size(field) {
+                self.ask(of);
+            }
+        }
     }
 
     /// `Datatype::needsResolution` for the making of types, which is not a question of the C.
@@ -296,9 +306,8 @@ impl TypeFactory {
         let t = self.get(id);
         // the one element of an array, the one field of a structure
         let single = |inner: TypeId| {
-            let through = self.needs_resolution(ct)
-                && !self.needs_resolution(inner)
-                && self.find_compatible_resolve(ct, inner) >= 0;
+            let through =
+                self.has_forms(ct) && !self.needs_resolution(inner) && self.find_compatible_resolve(ct, inner) >= 0;
             if through || inner == ct {
                 0
             } else {
@@ -1212,14 +1221,27 @@ mod tests {
         let pointer = f.pointer(4, wrap, 1);
         let two = f.array_of(wrap, 2).unwrap();
         assert_eq!((f.missed(), f.alignment(two)), (None, Err("facts: struct Wrap: why".into())));
-        assert!(f.resolves_to_self(pointer) && f.missed().is_none());
+        let [to_int, to_short] = [4, 2].map(|size| {
+            let to = f.base(size, Meta::Int);
+            f.pointer(4, to, 1)
+        });
+        assert!(f.resolves_to_self(pointer) && !f.needs_resolution(pointer));
+        // the one field is as large as the structure
+        f.ask_form(pointer, to_short);
+        f.ask_form(pointer, pointer);
+        f.ask_form(to_int, pointer);
+        f.ask_form(pointer, int);
+        assert_eq!(f.missed(), None);
         for asked in [
             |f: &TypeFactory, wrap, _, _| f.resolves_to_self(wrap),
-            |f: &TypeFactory, _, pointer, _| !f.needs_resolution(pointer),
-            |f: &TypeFactory, wrap, _, int| f.find_compatible_resolve(wrap, int) < 0,
+            |f: &TypeFactory, _, pointer, to_int| {
+                f.ask_form(pointer, to_int);
+                true
+            },
+            |f: &TypeFactory, wrap, _, to_int| f.find_compatible_resolve(wrap, f.ptr_to(to_int).unwrap()) < 0,
         ] {
             let f = f.clone();
-            assert!(asked(&f, wrap, pointer, int));
+            assert!(asked(&f, wrap, pointer, to_int));
             assert_eq!(f.missed(), Some("struct Wrap: why"));
         }
     }

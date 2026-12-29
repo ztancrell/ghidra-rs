@@ -681,6 +681,9 @@ fn try_resolution_adjustment(fd: &mut Funcdata, dt: TypeId, vn: VarnodeId, out: 
         return Ok(false);
     }
     let cur = high_type(fd, vn)?;
+    if !out {
+        fd.types.ask_form(cur, dt);
+    }
     if !fd.types.needs_resolution(cur) {
         return Ok(false);
     }
@@ -697,6 +700,12 @@ fn try_resolution_copy(fd: &mut Funcdata, op: OpId) -> Result<bool> {
     let out_type = high_type(fd, out)?;
     let in_type = high_type(fd, input(fd, op, 0)?)?;
     let (in_needs, out_needs) = (fd.types.needs_resolution(in_type), fd.types.needs_resolution(out_type));
+    // whether one is a form of the other; not whether the output pointer needs resolution: an input
+    // that gets no CAST here for that gets the same one in `cast_output`
+    fd.types.ask_form(in_type, out_type);
+    if in_needs {
+        fd.types.ask_form(out_type, in_type);
+    }
     if !in_needs && !out_needs {
         return Ok(false);
     }
