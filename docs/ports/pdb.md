@@ -103,6 +103,12 @@ The samples are C (`c1`) and C++ (`cc1`, and `cc2` of two modules), each without
 **Reader** (`tools/pdb-check.sh`, against `llvm-pdbutil dump`): every record and field is the same
 on the 8 samples of `c1` and `cc1`, 235 to 478 records each; none unknown, none damaged.
 
+The reader on a PDB of Microsoft's tools (2026-12-29, `52a86ae593`): the stripped one of an Unreal Engine 5.6
+game for x86-64, 205 MB. Read in 1.5 s: 1,289,410 symbol records (1,001,032 `S_PUB32`; 96,126 each of
+`S_LPROC32`, `S_END` and `S_LPROCREF`), none unknown, none damaged. All are those of `llvm-pdbutil` but 90 names
+that end in `_NULL_THUNK_DATA`: they start with the character 0x7f, which the dump writes as `_` on purpose.
+`tools/pdb-check.sh` ran records together from symbol offset 100000 on until then, which no sample reaches.
+
 **Applied, 32-bit**, the same as Java / Java's, before (no PDB on both sides) and after:
 
 | | c1 | c1-o | cc1 | cc1-o |
@@ -209,6 +215,20 @@ before), with ghidra-rs's own 387 (386), and the 57 bars are the same. Of 2,553 
 11 now printing (6 as Java), 3 now as Java, and 10 now failing by name. None that printed Java's C changed.
 The types by record id (`efb96c824d`) change none of the 2,553, with either facts.
 
+After the merge with `master` (2026-12-29, `52a86ae593` against `2c31fb5d56`):
+
+| mercs2, C identical to Java's | `master` | merged |
+|---|---|---|
+| fair, of 408 | 389 | 390 |
+| with Java's facts, of 408 | 405 | 406 |
+| project 12.3 / 12.2, of 499 | 268 / 264 | 269 / 265 |
+
+The one function more is 0x60e680 in every row; no other changes but 0x4098c0, which fails by name with another
+message. Without a PDB the functions (23,359 in `.text`, 30,715 in all), 227,740 lines of references, 646,596 lines
+of facts and the purges are the same files, and so are the functions, purges and references of the seven PE32+
+samples of [pe64.md](pe64.md). The 57 bars and the 435 functions of the large program are as before the merge.
+Superseded as the current numbers: the two paragraphs above.
+
 ## Not ported
 
 - Parameter names and local variables of the PDB. Java leaves them out too: its option "Apply
@@ -240,6 +260,8 @@ The types by record id (`efb96c824d`) change none of the 2,553, with either fact
 
 ## Not checked
 
-- No PDB written by Microsoft's own linker was available: all samples are of clang and lld-link.
-  The small container (Visual C++ 6) is tested on a file made by hand, OMAP on none.
+- Type records and lines from Microsoft's compiler: the one PDB of its tools that was read is stripped, with
+  0 types and 0 lines, and `analyze --pdb` was not run on its program. The samples are of clang and lld-link.
+  Superseded: "No PDB written by Microsoft's own linker was available".
+- The small container (Visual C++ 6) is tested on a file made by hand, OMAP on none.
 - The record kinds `0x160b` and `0x160c` are tested on records made by hand.

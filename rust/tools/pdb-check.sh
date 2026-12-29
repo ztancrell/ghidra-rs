@@ -18,7 +18,7 @@ function flush() { if (rec != "") print rec; rec = "" }
 /Global Symbols/ { flush(); tag = "G" }
 /Public Symbols/ { flush(); tag = "P" }
 /^ *Mod [0-9]+ \|/ { flush(); tag = "S" $2; next }
-/^ +(0x[0-9A-F]+|[0-9]+) \| (LF|S)_/ {
+/^ *(0x[0-9A-F]+|[0-9]+) \| (LF|S)_/ {
     flush(); kind = $3; sub(/\| /, ""); rec = tag " " $0
     sym = kind ~ /^S_/
     keep = !sym || kind ~ /^S_(.PROC32|THUNK32|BLOCK32|LABEL32|.DATA32|.THREAD32|PUB32|UDT|CONSTANT|BPREL32|REGREL32|REGISTER|LOCAL|L?PROCREF|DATAREF)/
