@@ -20,7 +20,11 @@ the analysis. Now `analysis/rtti.rs` is the analyzer.
    check of a type descriptor. Each gets its data, its symbol and its plate comment.
 3. **The complete object locators** (RTTI 4): each place in `.rdata`, `.data` or `.text` that holds a
    descriptor's address, 12 bytes on, if everything behind it is valid: the class hierarchy (RTTI 3), its
-   array (RTTI 2) and every base class (RTTI 1).
+   array (RTTI 2) and every base class (RTTI 1). For the array Java multiplies the length by the entries once
+   more, so an array of `n` words needs room for `4 * n * n` bytes to the end of its block, without an
+   instruction in them (`Rtti2::bases`; `AbstractCreateDataTypeModel.java:221-227`, `:329-338`). A deep
+   hierarchy in a small file has no RTTI for that reason.
+   Superseded: until `f997e6d9ec` the check asked for the `4 * n` bytes of the array.
 4. **The data**: the locator, then what it leads to, class after class (`Maker::make_rtti4` .. `make_rtti0`).
    A structure that stands there already is not followed again. An address inside data of the same type
    leaves that data and is followed (`Maker::lay`; `DataUtilities.isExistingNonDynamicType`), and other data
@@ -165,10 +169,12 @@ and 230 MB, most of it for the `.sla`, where nothing else is said:
 | `clr.exe`: mixed C++/CLI | 54 | 53 (`type_info`'s vftable) | |
 | `overlap2.exe`: structures over each other | 9 | 9 | |
 | `tables10000.exe`: 10,000 pointers to a locator in `.text` | 7 | 7 | |
-| `locators5000_16000.exe`: 5,000 locators, a name of 16,000 characters | 2 | 1 | |
+| `locators5000_16000.exe`: 5,000 locators, a name of 16,000 characters | 2 | 1 (the name, below) | |
 
-- In `locators5000_16000.exe` Java lists the type descriptor only and none of the locators. The reason is not
-  known. Its time here is 1.6 s and 300 MB; with 20,000 locators 4.8 s and 783 MB.
+- In `locators5000_16000.exe` Java lists the type descriptor only and none of the locators, and so does
+  ghidra-rs: the array of 1,000 bases asks for 4 MB in a block of 108,192 bytes. The line that differs is the name of
+  the descriptor, of which Java keeps the last 100 characters too.
+  Superseded: "The reason is not known", with 5,005 structures here at `f997e6d9ec`.
 - Damaged files: 1,200 copies of `edge.exe` and `virt.exe`, with changed words, structures copied over others and
   shifted ones. No panic, no error and none over the limit of 20 s; the slowest took 1.6 s, and in 32 the analyzer
   ended early and said so.
@@ -189,6 +195,9 @@ and 230 MB, most of it for the `.sla`, where nothing else is said:
   has no such limit). The vftables are missing then. The report of `analyze` says so in a line of its own,
   apart from Java's error bookmarks, and `--rtti` has the line `ended`.
   Superseded: until `067b51ed6d` a longer chain was not followed and the rest went on.
+- **A lone pointer of the analyzer in an executable block** (a meta pointer, a terminator) has the mark of an
+  address table (4), and `fallthroughs_into` (`repair.rs`) stops at the mark of a table only (3): it looks past
+  such a pointer for the instruction in front.
 - **A name of more than 2,000 characters**: Java keeps the first 1,000 and the last 100, with `...` between
   them; `factsout::ensure_name_length` leaves out the last 100.
 - **The turn of the Data Reference step** is the RTTI analyzer's (599), not 602 (`lean:` in `driver.rs`).

@@ -333,7 +333,9 @@ impl Rtti2 {
     pub(super) fn bases(&mut self, px: &Program) -> Check<&mut Vec<Rtti1>> {
         let (at, count, follow, checked) = (self.at, self.count, self.follow, self.checked);
         let check = || {
-            px.fits(at, 4 * u64::from(count), 4)?;
+            // Java multiplies the length of the array by its entries once more, so an array of `count` words
+            // asks for the room of `count` arrays (AbstractCreateDataTypeModel.java:221, :329)
+            px.fits(at, (4 * u64::from(count)).saturating_mul(count.into()), 4)?;
             if !px.valid_ref(at) {
                 return Err(Invalid { at, why: "isn't valid" });
             }
@@ -1359,13 +1361,31 @@ mod tests {
         assert!(r.ended.as_ref().is_some_and(|e| e.1.contains("overlap")), "{:?}", r.warnings());
     }
 
+    /// An array of 12 words asks for 12 x 48 bytes to the end of its block, without an instruction in them,
+    /// as Java counts; the data laid down has its 48.
+    #[test]
+    fn an_array_asks_for_the_room_of_its_square() {
+        let array = |room: u64, code: u64| {
+            let mut b = Build::new(false);
+            let at = RDATA + 0x1000 - room;
+            b.descriptor(DATA, ".?AVa@@");
+            b.base(RDATA, DATA, 0, [0, -1, 0], 0x40, at - 0x10);
+            b.hierarchy(at - 0x10, &[RDATA; 12]);
+            b.locator(RDATA + 0x100, 0, DATA, at - 0x10);
+            let r = Rtti::find(&b.img, &|lo, hi| (lo..=hi).contains(&(at + code)), &mut |_, _| 0);
+            r.data.get(&at).map(|k| k.size(4))
+        };
+        assert_eq!((array(576, 0x8000), array(572, 0x8000)), (Some(48), None));
+        assert_eq!((array(0x300, 576), array(0x300, 575)), (Some(48), None));
+    }
+
     /// Many locators to one hierarchy of many bases: what is valid is looked at once, not once a locator.
     #[test]
     fn a_hierarchy_is_checked_once() {
         let mut b = Build::new(false);
         b.descriptor(DATA, ".?AVa@@");
         b.base(RDATA, DATA, 0, [0, -1, 0], 0x40, RDATA + 0x20);
-        b.hierarchy(RDATA + 0x20, &[RDATA; 100]);
+        b.hierarchy(RDATA + 0x20, &[RDATA; 30]);
         (0..50).for_each(|i| b.locator(RDATA + 0x200 + 20 * i, 0, DATA, RDATA + 0x20));
         let looks = std::cell::Cell::new(0);
         let code_in = |_, _| {
@@ -1374,7 +1394,7 @@ mod tests {
         };
         let r = Rtti::find(&b.img, &code_in, &mut |_, _| 0);
         assert_eq!(r.data.values().filter(|k| **k == Kind::CompleteObjectLocator).count(), 50);
-        // 50 x 100 bases, three times over, before
+        // 50 x 30 bases, three times over, before
         assert!(looks.get() < 2000, "{}", looks.get());
     }
 
