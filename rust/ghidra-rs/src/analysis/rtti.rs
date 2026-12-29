@@ -533,9 +533,9 @@ impl Maker<'_> {
 
     /// `RttiUtil.createSymbolFromDemangledType`: the symbol in the namespace of the class, the primary
     /// one from now on; true where it was not there.
-    // lean: the symbols it looks through for a like one are the analyzer's own, where Java has the
-    // loader's and a PDB's too: a vftable a DLL exports (`??_7name@@6B@`) gets the plate comment Java
-    // leaves to the demangler. Upgrade: the primary symbols of the program as an input
+    // lean: it looks through the analyzer's own symbols only. A vftable that a DLL exports
+    // (`??_7name@@6B@`) keeps the demangler's `name::`vftable'` as its primary symbol in Java, and is
+    // `name::vftable` here. Upgrade: the symbols of the loader (and of a PDB) as an input
     fn symbol(&mut self, at: u64, model: &mut Rtti0, name: &str) -> bool {
         let ns = self.namespace(model);
         let label = Label { name: name.replace(' ', "_"), ns };

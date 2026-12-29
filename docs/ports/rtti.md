@@ -55,3 +55,121 @@ Analysis::run, 599 -> rtti_analyzer -> Rtti::find -> Analysis::rtti     -> facts
 The models are for both pointer sizes: in a 64-bit program the fields are 4-byte offsets from the image
 base. `analyze` takes 32-bit PE files only on this branch, so the 64-bit forms have only the hand-made
 images of the tests.
+
+After the analyzer's turn, a word its data points to is taken for a pointer, and the code behind it is
+disassembled (`Analysis::rtti_leads`): Java's Data Reference analyzer does this for all new data. It
+reaches the functions of `type_info`'s own vftable, which no locator leads to.
+
+## As text
+
+`analyze --classes <txt>` writes one block for each type descriptor, by address. This is ghidra-rs's own;
+Java has the structures only. From the built sample with virtual bases:
+
+```
+class Bottom
+  type 00403080, hierarchy 00402144, multiple, virtual
+  base Left +0x0
+    base Root virtual, vbptr +0x4, vbtable +0x4
+  base Right +0xc
+    base Root virtual, vbptr +0x4, vbtable +0x4
+  vftable 00402118 +0x0, 1 function
+    00401200 FUN_00401200
+```
+
+- `type` and `hierarchy` are the addresses of RTTI 0 and RTTI 3; `multiple` and `virtual` are the
+  hierarchy's own flags.
+- A base has its offset in the object. A virtual one has the offset of the pointer to the vbtable and its
+  place in that table. Bases of a base are behind it, two spaces in.
+- A vftable has the offset of the part of the object it is for, then its functions.
+- A type descriptor without a hierarchy (a type that is thrown, an enum) has its `type` only.
+
+`analyze --rtti <txt>` lists every structure: address, size, data-type, symbol with its namespace, plate
+comment, end-of-line comment, then the error bookmarks. `tools/ghidra/DumpRtti.java` writes the same from
+Java, so the two files can be compared as they are.
+
+## Results against Java 12.3
+
+On the code of `22b3d4002a`, desktop, through `heavy-run`. "Before" is `0f7747edaf`.
+
+**The structures.** `--rtti` against `DumpRtti.java`: address, size, data-type, symbol, namespace, both
+comments and the bookmarks.
+
+| program | lines of Java | equal | what differs |
+|---|---|---|---|
+| mercs2 | 2,622 | 2,622 | |
+| `single.exe`: single and multiple inheritance | 54 | 53 | `type_info`'s vftable |
+| `virt.exe`: virtual bases | 76 | 75 | the same |
+| `names.exe`: templates, namespaces, a local class | 81 | 80 | the same |
+| `throws.exe`: thrown classes, pointers, an enum | 31 | 30 | the same |
+| `lib.dll`: an exported class | 19 | 17 | the same, and the name of the exported vftable |
+
+The pointer at `type_info`'s vftable is Data Reference's in Java, so it is no line of `--rtti`; the code
+behind it is found here too. Functions and references are Java's in four of the five samples. In `throws.exe` Java
+has `00401130` as well, an unwind funclet that only the exception data names, and three references to the
+thread's block (`ffdff000`).
+
+**mercs2's facts**, `data` records with the same symbol, size and data-type:
+
+| kind | before | after | Java |
+|---|---|---|---|
+| type descriptors | 0 | 325 | 325 |
+| complete object locators | 0 | 309 | 309 |
+| class hierarchies | 0 | 325 | 325 |
+| base class arrays | 0 | 325 | 325 |
+| base class descriptors | 0 | 350 | 350 |
+| vftables, and as many meta pointers | 308 of its 309 | 308 | 308 |
+
+None is missing, extra or different, and all 2,250 have Java's full namespace path.
+
+| mercs2, plain | before | after |
+|---|---|---|
+| functions: both / only Java / only ghidra-rs | 30,353 / 58 / 331 | 30,353 / 58 / 329 |
+| references both have, of Java's 225,248 | 214,336 | 214,336 |
+| references only ghidra-rs has | 13,363 | 13,358 |
+| facts, `data`: equal / different / missing / extra | 262,797 / 8,013 / 24,053 / 4,530 | 264,808 / 6,840 / 23,215 / 3,511 |
+| facts, `ns` equal, of Java's 730 | 271 | 325 |
+| facts, `type` equal, of Java's 366 | 265 | 274 |
+| C equal to Java's, m500 (loud, silent) | 386 of 408 (5, 17) | 387 of 408 (5, 16) |
+| C equal to Java's, m8 | 6 of 7 | 6 of 7 |
+
+- The function that became equal is `0x42c340`; none became different. Before, its C had
+  `in_EAX[0x24] = hkpAllCdPointCollector::vftable;`, now `&PTR_DAT_00b5b030` as Java. Java finds no
+  function in that table at the analyzer's turn and leaves the bookmark "No vfTable found"; the scan of the
+  file named it.
+- The two functions that are gone, `004242a0` and `00444954`, are not in Java.
+- One thread and many give the same functions, references, structures and classes. The 57 bars of m8 are the
+  same as master's.
+- Time: 138 and 153 s after, 139 s before, one run each beside other work: no clear change.
+- Tests: 399 passed, 0 failed, 1 ignored (390 before).
+
+The 64-bit forms are checked on hand-made images only.
+
+
+## What is left out
+
+- **The name of an exported vftable** (`??_7Api@@6B@` in `lib.dll`). Java's primary symbol stays the
+  demangler's, ``Api::`vftable'``; here it is `Api::vftable` (`lean:` at `Maker::symbol`). Data and comments
+  are the same.
+- **The compiler** is read from the "Headers" block by a short form of Java's rules (`lean:` at
+  `visual_studio_or_clang`). The branch `w2-pe64` has them in full; keep one copy when both are merged.
+- **More than 500 class hierarchies** that lead from one to the next are not followed (`lean:` at
+  `MAX_CHAIN`). Java has no limit there.
+- **The turn of the Data Reference step** is the RTTI analyzer's (599), not 602 (`lean:` in `driver.rs`).
+- **The facts are 32-bit only** (`lean:` at `RTTI_TYPES`), as `--facts` is on a PE. Plate and end-of-line
+  comments are in `--rtti`, not in the facts, whose records have no comments.
+- **Exception data** (`PEExceptionAnalyzer`, `cmd/data/exceptionhandling`) is not ported: the second half of
+  the RTTI and exceptions item.
+- **GCC's RTTI** has no analyzer in Java, only the script `RecoverClassesFromRTTIScript`: out of scope.
+- **Wine's own DLLs** get no RTTI from Java either: their DOS stub says "Wine builtin DLL", which is no
+  compiler Java knows. 24 of them have class names; `msvcp140.dll` was run through Java.
+
+## How to check
+
+```
+cd rust && cargo test --release --lib -- rtti
+rust/target/release/ghidra-rs analyze <pe32> --rtti ours.rtti
+analyzeHeadless <dir> <project> -import <pe32> -scriptPath rust/tools/ghidra -postScript DumpRtti.java java.rtti
+diff <(sort ours.rtti) <(sort java.rtti)
+```
+
+Java's list may have one line more, the pointer at `type_info`'s vftable, which another analyzer makes.

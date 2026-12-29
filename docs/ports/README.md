@@ -27,3 +27,4 @@ PowerPC) are still in `rust/README.md`.
 - [`riscv.md`](riscv.md): RISC-V ELF: relocations, load adapter and decode (wave 1 item 8)
 - [`constprop.md`](constprop.md): `ConstantPropagationAnalyzer` with `SymbolicPropogator` and `X86Analyzer`: x86, x86-64, AArch64 (wave 2 item 2)
 - [`elf-loader.md`](elf-loader.md): the shared ELF loader: permissions of the segments, `segment_<n>` blocks, PT_GNU_RELRO, dynamic table labels (wave 2, queued first, item 1)
+- [`rtti.md`](rtti.md): Microsoft RTTI: type descriptors, class hierarchies, vftables, the classes as text (wave 5 item 2, its RTTI part)
