@@ -257,9 +257,11 @@ Superseded as the current numbers: the two paragraphs above.
   - It ranks a pointer to it against another type, and one field that fills the structure would change the answer
     (`Datatype::compare`): `w == t` has the cast on `t` or on `w`, where `t` points to another structure.
   - A stored prototype (`proto` in a store) has it by value: the function and its callers fail, as its alignment, and
-    so where the parameters are, is not known. A console script goes on to the next function.
+    so where the parameters are, is not known.
 
   Others print, also those that pass a pointer to it, compare it with a `void *`, or cast it to or from a number.
+  A script goes on after a function that fails, and `decompile -i` exits 1 at its end (`rust/README.md`, "A function
+  that fails in a script"); Ghidra's console stops at the first error.
   Superseded: until `981f1b9947` such a structure could be empty without a word, until `34e84dee15` one
   with a single field printed as a number, and at `27aefcf9ef` a pointer to it failed wherever it was printed or
   cast, and one such stored prototype failed every function. At `34f817b7bf` a pointer to it always ranked as one to
