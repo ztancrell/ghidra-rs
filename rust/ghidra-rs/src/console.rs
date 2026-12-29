@@ -109,6 +109,8 @@ pub struct Console {
     /// `map address s0x<offset> <type> <name>`, by function entry: the locked stack locals the
     /// C++ keeps in the function's scope
     locals: std::collections::HashMap<u64, Vec<(u32, String)>>,
+    /// functions `decompile` was given
+    tried: std::collections::HashSet<u64>,
     /// the functions that failed, by entry
     failed: std::collections::HashSet<u64>,
 }
@@ -120,7 +122,8 @@ enum Failure {
     Script(String),
     /// of the current function: `run_file` prints it and goes on with the next command
     Function(String),
-    /// a command on the result of the current function, which was loaded and has none
+    /// a command on the result of the current function, which has none: it failed, or it is an
+    /// import or was not decompiled
     NoResult(String),
 }
 
@@ -386,7 +389,7 @@ impl Console {
     /// The error of a command that needs the result of the current function where there is none.
     fn no_result(&self, why: &str) -> Failure {
         match &self.function {
-            Some((a, _)) if self.flowed.contains(a) => Failure::NoResult(why.into()),
+            Some((a, _)) if self.flowed.contains(a) || self.tried.contains(a) => Failure::NoResult(why.into()),
             _ => Failure::Script(why.into()),
         }
     }
@@ -420,11 +423,15 @@ impl Console {
         })
     }
 
-    /// `command`, with whose error it is; a function that failed is dropped.
+    /// `command`, with whose error it is; a function that failed is dropped. An import has no
+    /// result, and did not fail.
     fn step(&mut self, line: &str, out: &mut dyn Write) -> Result<bool, Failure> {
         let done = self.run_command(line, out);
-        if let Err(Failure::Function(_) | Failure::NoResult(_)) = done {
-            self.drop_function();
+        let import = self.function.as_ref().is_some_and(|f| self.nocode.contains(&f.0));
+        match done {
+            Err(Failure::Function(_)) => self.drop_function(),
+            Err(Failure::NoResult(_)) if !import => self.drop_function(),
+            _ => {}
         }
         done
     }
@@ -658,6 +665,7 @@ impl Console {
             ["decompile"] => {
                 self.arch.as_ref().ok_or("decompile: no program loaded")?;
                 let (a, name) = self.function.as_ref().ok_or("decompile: no function selected")?;
+                self.tried.insert(*a);
                 // `IfcDecompile`: a function mapped without code (an import) is not decompiled
                 if self.nocode.contains(a) {
                     writeln!(out, "No code for {name}").map_err(io)?;
@@ -681,10 +689,12 @@ impl Console {
                     }
                 }
                 let mut actions = action::universal(&disabled);
-                let mut set = match &self.break_start {
-                    Some(b) => actions.set_break_start(b),
-                    None => Ok(()),
-                };
+                // a name the script has wrong, for every function
+                if let Some(b) = &self.break_start {
+                    actions.set_break_start(b).map_err(|e| e.to_string())?;
+                }
+                // what fails this function alone: a script goes on
+                let mut set = Ok(());
                 // the store's prototypes (`retype` of a parameter) lock their functions, and its
                 // locals (`retype` of a local) join those of `map address`
                 let mut locked_locals = Vec::new();
@@ -699,10 +709,13 @@ impl Console {
                             }
                         }
                     }
+                    for (off, decl) in self.locals.get(a).into_iter().flatten() {
+                        let local = crate::decomp::locked_local(arch, u64::from(*off), decl);
+                        locked_locals.push(local.map_err(|e| format!("map address: {e}"))?);
+                    }
                     let stored = self.store.iter().flat_map(|s| &s.locals);
-                    let stored = stored.filter(|((f, _), _)| f == a).map(|((_, off), d)| (*off, d.clone()));
-                    for (off, decl) in self.locals.get(a).cloned().unwrap_or_default().into_iter().chain(stored) {
-                        match crate::decomp::locked_local(arch, u64::from(off), &decl) {
+                    for ((_, off), decl) in stored.filter(|((f, _), _)| f == a) {
+                        match crate::decomp::locked_local(arch, u64::from(*off), decl) {
                             Ok(local) => locked_locals.push(local),
                             Err(e) => set = set.and(Err(e)),
                         }
@@ -717,7 +730,7 @@ impl Console {
                     match arch.function_proto(*a) {
                         Ok(Some(p)) => fd.proto = p,
                         Ok(None) => {}
-                        Err(e) => set = set.and(Err(e)), // of this function alone: a script goes on
+                        Err(e) => set = set.and(Err(e)),
                     }
                 }
                 // with facts, the function starts from its record

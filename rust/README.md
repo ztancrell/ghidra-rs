@@ -1740,10 +1740,11 @@ rust/tools/decomp-diff.sh --script <file>      # one script on both engines, ful
   kind (`IfaceStatus::pushScript`), so going on is ghidra-rs's own. An error of `decompile`, of a `print`
   command or of a record of the store (a prototype fails its function and the callers, a local its function)
   prints `Low-level ERROR: ...` and `Unable to proceed with function: ...`. A `print` or a `continue` with no
-  result of the function loaded prints `Execution error: ...`. At its end `decompile -i` exits 1 with
-  `error: N functions failed` on stderr; a function counts once. An error of the script itself ends it: an unknown
-  command, a missing file, a bad address, a print with no function loaded, an edit (`rename`, `retype`,
-  `comment`) or a `parse line` that fails.
+  result of the function, once it is loaded or given to `decompile`, prints `Execution error: ...`. At its end
+  `decompile -i` exits 1 with `error: N functions failed` on stderr; a function counts once, and an import
+  (`No code for <name>`) is no failure. An error of the script itself ends it: an unknown command, a missing
+  file, a bad address, a print with no function loaded, an edit (`rename`, `retype`, `comment`) or a `parse line`
+  that fails, and at `decompile` a `map address` that can't be read or a `break start` of an unknown action.
   Superseded: until 2026-12-29 an error of `print` or of the store ended the script, and one where only
   `decompile` failed exited 0.
 - `datatest` is the port of `testfunction.cc`: it reads an upstream XML test (`<script>`,

@@ -1048,3 +1048,51 @@ fn the_exit_code_tells_of_a_function_that_failed() {
         assert_eq!((run.status.code(), &*err), (Some(i32::from(!said.is_empty())), said), "{lines}: {out}");
     }
 }
+
+/// After a `decompile` that fails, a print goes on whichever command selected the function: `map function` too.
+#[test]
+fn a_script_goes_on_after_a_mapped_function_that_fails() {
+    let (exe, facts) = with_a_broken_node("script-mapped");
+    let mut console = ghidra_rs::console::Console::default();
+    let bad = "map function 0x409000 bad\ndecompile\nprint C\n";
+    let (ended, out) = script(&mut console, &exe, &facts, &format!("{bad}{GOOD}"));
+    let bad = before_good(ended, &out);
+    assert!(bad.contains("Unable to proceed with function: bad\n"), "{bad}");
+    assert!(bad.ends_with("init> print C\nExecution error: No function selected\n"), "{bad}");
+    assert_eq!(console.failed(), 1);
+}
+
+/// An import has no code to decompile and nothing to print, which is no failure.
+#[test]
+fn an_import_in_a_script_is_no_failure() {
+    let (exe, facts) = with_a_broken_node("script-import");
+    for load in ["load function import\n", ""] {
+        let mut console = ghidra_rs::console::Console::default();
+        let import = format!("map function 0x409000 import nocode\n{load}decompile\nprint C\n");
+        let (ended, out) = script(&mut console, &exe, &facts, &format!("{import}{GOOD}"));
+        let said = "No code for import\ninit> print C\nExecution error: No function selected\n";
+        assert!(before_good(ended, &out).ends_with(said), "{out}");
+        assert_eq!(console.failed(), 0, "{load}");
+    }
+}
+
+/// A line of the script that `decompile` finds wrong ends the script, and no function failed.
+fn with_a_wrong_line(test: &str, line: &str, why: &str) {
+    let (exe, facts) = with_a_broken_node(test);
+    let mut console = ghidra_rs::console::Console::default();
+    let lines = format!("load addr 0x4010c0\n{line}\ndecompile\nprint C\n{GOOD}");
+    let (ended, out) = script(&mut console, &exe, &facts, &lines);
+    assert!(ended.as_ref().is_err_and(|e| e.contains(why)), "{ended:?}: {out}");
+    assert!(out.ends_with("init> decompile\nDecompiling same\n"), "{out}");
+    assert_eq!(console.failed(), 0);
+}
+
+#[test]
+fn a_map_address_that_cannot_be_read_ends_a_script() {
+    with_a_wrong_line("script-map", "map address s0xfffffff8 NoSuch x", "map address: ");
+}
+
+#[test]
+fn a_break_start_of_no_action_ends_a_script() {
+    with_a_wrong_line("script-break", "break start nosuch", "break start nosuch: no such action");
+}
