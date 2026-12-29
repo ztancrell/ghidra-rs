@@ -12,7 +12,7 @@ use super::symbols::{self, Symbol, NEVER_RETURNS};
 use super::types::{Field, Numeric, Type, TypeIndex, Udt, UdtKind};
 use super::Pdb;
 use crate::gdt::{self, Archive, Component, DataType, Kind, Param};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
@@ -418,12 +418,18 @@ impl Records {
     /// `StructureDB.isEquivalent` and its kin have as one: their members have the same names, places and types;
     /// a pointer in them leads to types of the same path that are the same but for the pointers in those,
     /// which need the same paths only (`PointerDB.isEquivalent`).
-    fn contents(&self) -> Vec<u64> {
-        let of = |ty: TypeIndex, h: &[u64]| match self.at(ty) {
-            Some(r) => h[r],
-            None => hash(ty),
+    fn contents(&self, wide: bool) -> Vec<u64> {
+        // a pointer to a primitive type can have a number, and be a record of its own: the same type
+        // (`Types::primitive`)
+        type Pointer<'a> = &'a dyn Fn(i8, TypeIndex) -> u64;
+        let get = |ty: TypeIndex, h: &[u64], pointer: Pointer| match (self.at(ty), ty >> 8 & 0xf) {
+            (Some(r), _) => h[r],
+            (None, 4) => pointer(if wide { 4 } else { -1 }, ty & 0xff),
+            (None, 6) => pointer(if wide { -1 } else { 8 }, ty & 0xff),
+            (None, _) => hash(ty),
         };
         let mut paths = vec![0; self.recs.len()];
+        let of = |ty: TypeIndex, paths: &[u64]| get(ty, paths, &|len, to| hash(("*", len, hash(to))));
         for r in self.order(Parts::Id) {
             paths[r] = match &self.recs[r] {
                 Rec::None => 0,
@@ -441,6 +447,7 @@ impl Records {
         let values = self.order(Parts::Value);
         // `below`: what a pointer leads to
         let level = |below: &dyn Fn(TypeIndex) -> u64| {
+            let of = |ty: TypeIndex, h: &[u64]| get(ty, h, &|len, to| hash((len, below(to))));
             let mut h = vec![0; self.recs.len()];
             for &r in &values {
                 h[r] = match &self.recs[r] {
@@ -467,7 +474,8 @@ impl Records {
             h
         };
         let near = level(&|to| of(to, &paths));
-        level(&|to| hash((of(to, &paths), of(to, &near))))
+        let near_of = |ty: TypeIndex| get(ty, &near, &|len, to| hash((len, hash(to))));
+        level(&|to| hash((of(to, &paths), near_of(to))))
     }
 }
 
@@ -479,12 +487,14 @@ fn fields(
     skipped: &mut BTreeMap<String, usize>,
 ) -> (Vec<Slot>, Vec<(String, i64)>) {
     let (mut members, mut values, mut next) = (Vec::new(), Vec::new(), Some(list).filter(|l| *l != 0));
+    let mut seen = HashSet::new();
     while let Some(ty) = next.take() {
-        let Ok(Some(Type::FieldList(fields))) = pdb.types.get(ty) else {
+        let list = pdb.types.get(ty);
+        // one that goes on in itself is damaged too
+        let (true, Ok(Some(Type::FieldList(fields)))) = (seen.insert(ty), list) else {
             count(skipped, "damaged field list");
             break;
         };
-        // a list that goes on in itself ends here too
         if !take(&mut room.members, fields.len().max(1)) {
             count(skipped, CUT);
             break;
@@ -818,7 +828,7 @@ impl Types {
     /// records lead to them, as Java resolves them. Those that are here again share an id; `new`: the records
     /// whose types are still to fill.
     fn name_all(&mut self, recs: &Records) -> Vec<bool> {
-        let contents = recs.contents();
+        let contents = recs.contents(self.wide);
         let mut new = vec![false; recs.recs.len()];
         let mut seen = new.clone();
         let (mut stack, mut parts) = (Vec::new(), Vec::new());
@@ -1130,7 +1140,8 @@ impl Types {
         let Rec::Function { class, .. } = &recs.recs[r] else { return None };
         let def = self.made[r]?.id;
         let path = recs.def(*class).map_or(&[][..], |d| &d.path);
-        let of = if *class == 0 { UNDEFINED } else { self.get(recs, *class) };
+        // `this` without a class is a `void *` (`VariableUtilities.getAutoDataType`)
+        let of = if *class == 0 { self.plain("VoidDataType") } else { self.get(recs, *class) };
         let key = (def, of.id, convention);
         if let Some(&id) = self.signatures.get(&key) {
             return Some((id, path));

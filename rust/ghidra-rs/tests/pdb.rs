@@ -610,3 +610,64 @@ fn facts_with_a_damaged_file_load() {
     println!("{wrote} written, {loaded} loaded and printed");
     assert!(loaded > 0);
 }
+
+/// Two structures that are the same but for the form of a pointer to `void`: a record, or the number the
+/// primitive types have for it (0x0403).
+#[test]
+fn a_pointer_to_a_primitive_has_two_forms() {
+    let mut m = Maker::default();
+    let to_void = m.pointer(3);
+    for form in [0x0403, to_void] {
+        let table = m.pointer(form);
+        let members = m.members(&[(table, 0, "vtable"), (form, 4, "data")]);
+        m.structure("Stream", 8, members);
+    }
+    assert_eq!(m.dumped("Stream"), ["struct len=8 align=4 | 0:4:vtable:/void * * | 4:4:data:/void *"]);
+    assert_eq!(m.dumped("Stream.conflict"), [""; 0]);
+}
+
+/// A list of members that goes on in itself takes no more than its place.
+#[test]
+fn a_list_in_itself_leaves_the_rest() {
+    let mut m = Maker::default();
+    let own = 0x1000u32.to_le_bytes();
+    assert_eq!(m.add(0x1203, &[&[0x04, 0x14, 0, 0], &own]), 0x1000);
+    m.structure("Bad", 4, 0x1000);
+    let members = m.members(&[(INT, 0, "a"), (INT, 4, "b")]);
+    m.structure("Good", 8, members);
+    assert_eq!(m.dumped("Good"), ["struct len=8 align=4 | 0:4:a:/int | 4:4:b:/int"]);
+    assert_eq!(m.applied().skipped, [("damaged field list".to_string(), 1)].into());
+}
+
+/// A `__thiscall` function type without a class: `this` is a `void *`.
+#[test]
+fn this_without_a_class_is_a_void_pointer() {
+    let mut m = Maker::default();
+    let f = m.function(0x0b, &[INT]);
+    m.code("f", 0x190, f);
+    let applied = Applied::new(&m.applied()).unwrap();
+    let text = applied.functions[&0x40_1190].signature.clone().unwrap().unwrap();
+    let this = text.split("name=\"this\"").nth(1).and_then(|t| t.split("</symbol>").next()).unwrap();
+    assert!(this.contains("metatype=\"ptr\"") && this.contains("void"), "{this}");
+}
+
+/// A structure whose record can't be read: the function that takes a member of it fails and says why, the
+/// others print.
+#[test]
+fn a_type_that_cannot_be_read_is_loud() {
+    let (facts, _) = analyzed("unread", "cc2", true, &[]);
+    let (exe, _) = sample("unread", "cc2");
+    let at = facts.find("<field name=\"next\" ").expect("the record of Node");
+    let named = facts[..at].rfind("<type name=\"").unwrap();
+    assert!(facts[named..].starts_with("<type name=\"Node\""));
+    let broken = exe.with_extension("broken");
+    std::fs::write(&broken, format!("{}<bogus/>{}", &facts[..at], &facts[at..])).unwrap();
+    assert!(printed(&exe, &broken, &["0x401070"]).contains("return cookie + param_1;"));
+    let (mut console, mut c) = (ghidra_rs::console::Console::default(), Vec::new());
+    let load = [format!("load file {}", exe.display()), format!("load facts {}", broken.display())];
+    for line in load.iter().map(String::as_str).chain(["load addr 0x401000", "decompile"]) {
+        console.command(line, &mut c).unwrap();
+    }
+    let said = format!("{:?}", console.command("print C", &mut c));
+    assert!(said.contains("struct Node: a <bogus> of this form is not ported"), "{said}");
+}
