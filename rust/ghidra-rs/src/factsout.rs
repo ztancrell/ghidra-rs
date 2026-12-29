@@ -639,6 +639,9 @@ impl Exporter<'_> {
                 xml.insert_str(end, " noreturn=\"true\"");
             }
         }
+        if let Some(i) = fixup_of(&self.fixups, &f.name) {
+            xml = xml.replacen("</prototype></function>", &format!("<inject>{i}</inject></prototype></function>"), 1);
+        }
         xml.replace("@PC@", &format!("0x{:x}", addr.wrapping_sub(1)))
             .replace("@ADDR@", &format!("0x{addr:x}"))
             .replace("@SIZE@", &size.to_string())
@@ -2499,6 +2502,13 @@ fn pdb_data_name(name: &PdbName, def: Option<&Def>) -> (Vec<String>, String) {
         }
         _ => (Vec::new(), raw.clone()),
     }
+}
+
+/// The name a function has by the PDB: of its own symbol, else of a public one.
+pub(crate) fn pdb_function_name(img: &Image, f: u64) -> Option<String> {
+    let name = &img.pdb.as_deref()?.functions.get(&f)?.name;
+    let (ns, name) = pdb_data_name(name, None);
+    Some(ns.into_iter().chain([name]).collect::<Vec<_>>().join("::"))
 }
 
 /// The part of a pointer's name that names what it points to: the label there without its

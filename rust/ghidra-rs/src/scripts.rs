@@ -133,6 +133,7 @@ pub(crate) fn containing(an: &Analysis) -> HashMap<u64, u64> {
 /// tools/ghidra/ExportFunctions.java: one CSV row per function in .text. A PRX also gets a row
 /// for each function at an import stub (the `.sceStub.text.*` sections), named as the import.
 /// `fid`: the functions Function ID marked (`fid::apply`), with the names it applied.
+/// A function of the PDB has its name there, with its namespaces.
 pub fn export_functions(
     img: &Image,
     an: &Analysis,
@@ -198,7 +199,9 @@ pub fn export_functions(
         let callees: HashSet<u64> = body.iter().filter_map(|a| callee(&an.insns[a])).collect();
         // Ghidra's references to code constants (`PUSH offset callback`) are data references too
         let data_refs: usize = body.iter().map(|a| an.insns[a].refs.len() + an.insns[a].code_imms.len()).sum();
+        let debug = crate::factsout::pdb_function_name(img, f);
         let name = match (exports.get(&f), fid.get(&f)) {
+            _ if debug.is_some() => debug.unwrap_or_default(),
             (Some(s), _) => demangle(s)?,
             (None, Some(a)) if a.conflict => a.name.clone(),
             (None, Some(a)) => demangle(&a.name)?,
