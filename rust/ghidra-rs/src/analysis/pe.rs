@@ -196,16 +196,21 @@ fn load<Pe: ImageNtHeaders>(file: &PeFile<Pe>, bytes: &[u8], lang: &'static Lang
     let placed = |name: &str, rva: u32, len: usize| -> Result<u64, String> {
         let addr = base.checked_add(rva.into());
         let fits = addr.and_then(|a| a.checked_add(len as u64)).is_some_and(|end| end <= top);
-        addr.filter(|_| fits).ok_or(format!("{name}: {len:#x} bytes at {base:#x} + {rva:#x} leave the address space"))
+        // (an empty block too starts inside: `imageBase.add`, PeLoader.java:628)
+        addr.filter(|&a| fits && a < top)
+            .ok_or(format!("{name}: {len:#x} bytes at {base:#x} + {rva:#x} leave the address space"))
     };
     placed("the headers", 0, hdr.min(bytes.len()))?;
     // PeLoader.processMemoryBlocks, the block of a section: the bytes of the file where the
     // section has a raw pointer and a raw size, then zeros up to the virtual size. The raw size
     // ends at the virtual size and at the end of the file; a virtual size of 0 stands for the raw
-    // size (SectionHeader.getAlignedVirtualSize, getAlignedSizeOfRawData). Java takes the sizes
-    // as signed: a virtual size of 2 GiB or more is negative, the import fails where the section
-    // has bytes in the file ("Failed to create memory block"), and it makes no block where it
-    // has none. SizeOfImage has no part.
+    // size as the header has it, not cut to the file: the block of a file cut inside the section,
+    // or of a section without a raw pointer, has zeros up to it (SectionHeader.getAlignedVirtualSize,
+    // java:349, on the value getAlignedSizeOfRawData holds at java:416). Java takes the sizes as
+    // signed (java:423-433): a raw size of 2 GiB or more stands for the virtual size; with a virtual
+    // size of 2 GiB or more the raw size is negative, whatever the header says, and the import fails
+    // where the section has a raw pointer ("Failed to create memory block", PeLoader.java:639-646);
+    // without one it makes no block. SizeOfImage has no part.
     // lean: Java rounds the virtual size up to the section alignment and the raw size up to the
     // file alignment, and reads from the start of the file for a raw pointer past its end; here
     // the sizes are the header's, as they were, and such a pointer gives no bytes.
@@ -230,14 +235,16 @@ fn load<Pe: ImageNtHeaders>(file: &PeFile<Pe>, bytes: &[u8], lang: &'static Lang
         let name = if wide { long_section_name(file, bytes, section_name(s)) } else { section_name(s) };
         let (raw, virt) = (s.size_of_raw_data.get(LE), s.virtual_size.get(LE));
         let pointer = s.pointer_to_raw_data.get(LE) as usize;
-        let in_file = pointer != 0 && raw != 0;
-        if in_file && (virt as i32) < 0 {
+        let raw_size = if (raw as i32) < 0 { virt as i32 } else { raw as i32 };
+        let virt_size = if virt != 0 { virt as i32 } else { raw_size };
+        let raw_size = raw_size.min(virt_size);
+        if pointer != 0 && raw_size < 0 {
             return Err(format!("section {name}: a virtual size of 2 GiB or more ({virt:#x})"));
         }
         // the raw bytes the file has (a raw pointer past its end: none)
-        let avail = if in_file { bytes.len().saturating_sub(pointer).min(raw as usize) } else { 0 };
-        let size = if virt as i32 > 0 { virt } else { avail as u32 };
-        let from_file = avail.min(size as usize);
+        let in_file = pointer != 0 && raw_size > 0;
+        let from_file = if in_file { bytes.len().saturating_sub(pointer).min(raw_size as usize) } else { 0 };
+        let size = virt_size.max(0) as u32;
         padding += u64::from(size) - from_file as u64;
         if padding > MAX_PADDING {
             return Err(format!(
@@ -306,7 +313,9 @@ fn load<Pe: ImageNtHeaders>(file: &PeFile<Pe>, bytes: &[u8], lang: &'static Lang
     // directory in .securom), which object's section-bound ImportTable cannot read.
     // A thunk is a word of the image: 8 bytes in a PE32+, whose top bit names an ordinal
     // (ThunkData: IMAGE_ORDINAL_FLAG64)
+    // (a directory at an address outside the image is skipped, as the relocations' above)
     let dir = file.data_directory(pe::IMAGE_DIRECTORY_ENTRY_IMPORT).map_or(0, |d| d.virtual_address.get(LE));
+    let dir = if dir < image_size { dir } else { 0 };
     let (word, by_ordinal) = if wide { (8, 1u64 << 63) } else { (4, 1u64 << 31) };
     // A zero directory means no imports; otherwise the table ends at an all-zero descriptor.
     // ImportDataDirectory.parse stops at more than NTHeader.MAX_SANE_COUNT (0x10000,
@@ -757,12 +766,29 @@ mod tests {
         let cut = &pe64(0x80)[..0x500];
         assert_eq!(size(cut, ".text"), (0x200, Some(0xc3)));
         assert_eq!(size(cut, ".rdata"), (0x200, Some(0)));
-        // without a raw pointer the bytes are zeros, and none for a virtual size of 0
+        // without a raw pointer the bytes are zeros, of the raw size for a virtual size of 0
         let mut zeros = pe64(0x80);
         put32(&mut zeros, 0x188 + 20, 0);
         assert_eq!(size(&zeros, ".text"), (0x200, Some(0)));
         put32(&mut zeros, 0x188 + 8, 0);
-        assert_eq!(size(&zeros, ".text"), (0, None));
+        assert_eq!(size(&zeros, ".text"), (0x200, Some(0)));
+        // a virtual size of 0 in a file that ends inside `.text`: the raw size, zeros at the end
+        let mut short = pe64(0x80);
+        put32(&mut short, 0x188 + 8, 0);
+        assert_eq!(size(&short[..0x500], ".text"), (0x200, Some(0xc3)));
+        // a raw size of 2 GiB or more with a virtual size of 0: no block
+        put32(&mut short, 0x188 + 16, 0x8000_0000);
+        assert_eq!(size(&short, ".text"), (0, None));
+        // a raw pointer, a raw size of 0 and a virtual size of 2 GiB: refused
+        let mut b = pe64(0x80);
+        put32(&mut b, 0x188 + 8, 0x8000_0000);
+        put32(&mut b, 0x188 + 16, 0);
+        assert!(Image::from_pe(&b).is_err_and(|e| e.contains("section .text") && e.contains("2 GiB")));
+        // an import directory outside the image is skipped (DataDirectory.processDataDirectory)
+        let mut outside = pe64(0x80);
+        assert!(!Image::from_pe(&outside).unwrap().imports.is_empty());
+        put32(&mut outside, 0x98 + 56, 0x2000); // size of image
+        assert!(Image::from_pe(&outside).unwrap().imports.is_empty());
     }
 
     /// The zeros of a file have a limit, whatever its size of the image says, in a PE32 and in a
@@ -785,6 +811,10 @@ mod tests {
     fn a_section_that_wraps_past_the_top_is_refused() {
         let mut narrow = pe(&[]);
         put32(&mut narrow, 0x58 + 28, 0xffff_e000); // image base: `.data` at 4 GiB
+        assert!(Image::from_pe(&narrow).is_err_and(|e| e.contains("section .data") && e.contains("address space")));
+        // an empty section at 4 GiB too
+        put32(&mut narrow, 0x138 + 48, 0);
+        put32(&mut narrow, 0x138 + 56, 0);
         assert!(Image::from_pe(&narrow).is_err_and(|e| e.contains("section .data") && e.contains("address space")));
         let mut wide = pe64(0x80);
         wide[0x98 + 24..0x98 + 32].copy_from_slice(&0xffff_ffff_ffff_d000u64.to_le_bytes());
