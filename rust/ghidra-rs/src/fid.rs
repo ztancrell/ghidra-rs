@@ -1,7 +1,7 @@
 //! Function ID: port of Ghidra's FID hasher (`MessageDigestFidHasher`), reader for its
 //! `.fidbf` databases (Ghidra's buffer file and B-tree tables, `Framework/DB`) and its matching
 //! and naming (`FidProgramSeeker`, `ApplyFidEntriesCommand`, `MatchNameAnalysis`).
-use crate::analysis::{Analysis, Flow, Image};
+use crate::analysis::{Analysis, Flow, Format, Image, Ins};
 use crate::sleigh::{FidObj, Sleigh};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -15,15 +15,17 @@ const MAX_NUM_PARENTS_FOR_SCORE: usize = 500;
 const MAGIC_MULTIPLE_MATCH_LIMIT: usize = 10;
 const FEEDDEAD: i32 = 0xfeeddead_u32 as i32;
 
-/// Ghidra's Function ID databases for x86:LE:32 (Visual Studio): `$GHIDRA_RS_FID` (a
-/// directory), else the data directory of the Ghidra install at /opt/ghidra.
+/// Ghidra's Function ID databases: every `.fidbf` of `$GHIDRA_RS_FID` (a directory), else of
+/// the data directory of the Ghidra install at /opt/ghidra, by name. The ones a program takes
+/// are [`FidDb::open_for`]'s: Ghidra ships five for x86:LE:32 and five for x86:LE:64, all of
+/// Visual Studio.
 pub fn default_files() -> Vec<std::path::PathBuf> {
     let dir = std::env::var_os("GHIDRA_RS_FID")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| "/opt/ghidra/Ghidra/Features/FunctionID/data".into());
     let mut v: Vec<_> =
         std::fs::read_dir(dir).map(|d| d.filter_map(|e| Some(e.ok()?.path())).collect()).unwrap_or_default();
-    v.retain(|p| p.to_string_lossy().ends_with("_x86.fidbf"));
+    v.retain(|p| p.extension().is_some_and(|e| e == "fidbf"));
     v.sort();
     v
 }
@@ -78,8 +80,10 @@ fn skipped(b: &[u8]) -> bool {
 
 /// One instruction as the hasher sees it: its bytes, whether it is a call, and the
 /// constants that are addresses (Ghidra adds OperandType.ADDRESS for an operand with a
-/// memory reference). The image has no relocations to check (mercs2 has none), so
-/// `hasRelocation` is never true.
+/// memory reference).
+// lean: an operand counts as one with a reference when its constant, cut to the size of an
+// address, is an address the instruction refers to; a constant narrower than an address is
+// compared sign-extended. Upgrade: the operand index of each reference in `Ins`.
 pub struct HashInsn<'a> {
     pub addr: u64,
     pub bytes: &'a [u8],
@@ -87,8 +91,25 @@ pub struct HashInsn<'a> {
     pub addresses: [&'a [u64]; 2],
 }
 
+/// MessageDigestFidHasher.hasRelocation: a relocation at one of the bytes of the instruction
+/// from the first to the last that the operand's value mask covers. The table has the address
+/// of each relocation, as `RelocationTable.getRelocations(AddressSetView)` goes by it.
+fn has_relocation(mask: &[u8], addr: u64, relocations: &HashSet<u64>) -> bool {
+    if relocations.is_empty() {
+        return false;
+    }
+    let (Some(first), Some(last)) = (mask.iter().position(|&b| b != 0), mask.iter().rposition(|&b| b != 0)) else {
+        return false;
+    };
+    (first..=last).any(|k| relocations.contains(&addr.wrapping_add(k as u64)))
+}
+
 /// MessageDigestFidHasher.hash over a function's instructions in address order.
-pub fn hash(sl: &Sleigh, insns: &[HashInsn]) -> Option<Quad> {
+/// `relocations`: the program's relocation table (the addresses; [`Image::relocations`]).
+pub fn hash(sl: &Sleigh, insns: &[HashInsn], relocations: &HashSet<u64>) -> Option<Quad> {
+    // an address of the default space: 32 bits of a constant on x86:LE:32, all 64 on x86:LE:64
+    let size = sl.spaces[sl.code_space() as usize].size;
+    let address_mask = if size >= 8 { u64::MAX } else { (1u64 << (8 * size)) - 1 };
     if (insns.len() as i32) < SHORT_HASH_CODE_UNITS {
         return None;
     }
@@ -116,8 +137,10 @@ pub fn hash(sl: &Sleigh, insns: &[HashInsn]) -> Option<Quad> {
                     for o in &op.objs {
                         match *o {
                             FidObj::Scalar(v) => {
-                                let address = i.addresses.iter().any(|s| s.contains(&u64::from(v as u32)));
-                                let val = if op.scalar {
+                                let address = i.addresses.iter().any(|s| s.contains(&(v as u64 & address_mask)));
+                                let val = if has_relocation(&op.mask, i.addr, relocations) {
+                                    FEEDDEAD as i64
+                                } else if op.scalar {
                                     if address {
                                         FEEDDEAD as i64
                                     } else {
@@ -175,11 +198,13 @@ const LONGKEY_VAR_REC_NODE: u8 = 1;
 const LONGKEY_FIXED_REC_NODE: u8 = 2;
 const LEAF_HEADER: usize = 13; // node type, key count, previous and next leaf
 
+// A value past the end of its buffer reads as 0: a damaged database gives an error or no
+// record, not a panic.
 fn be_i32(b: &[u8], o: usize) -> i32 {
-    i32::from_be_bytes(b[o..o + 4].try_into().unwrap())
+    b.get(o..o + 4).and_then(|s| s.try_into().ok()).map_or(0, i32::from_be_bytes)
 }
 fn be_i64(b: &[u8], o: usize) -> i64 {
-    i64::from_be_bytes(b[o..o + 8].try_into().unwrap())
+    b.get(o..o + 8).and_then(|s| s.try_into().ok()).map_or(0, i64::from_be_bytes)
 }
 
 struct BufferFile {
@@ -188,14 +213,15 @@ struct BufferFile {
 }
 
 impl BufferFile {
+    /// The errors of a buffer file do not name it: `FidDb`'s functions add the path.
     fn open(path: &std::path::Path) -> Result<BufferFile, String> {
-        let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let data = std::fs::read(path).map_err(|e| e.to_string())?;
         if data.len() < 24 || be_i64(&data, 0) != 0x2f30312c34292c2a || be_i32(&data, 16) != 1 {
-            return Err(format!("{}: not a Ghidra buffer file", path.display()));
+            return Err("not a Ghidra buffer file".into());
         }
         let block = be_i32(&data, 20) as usize;
         if block < 512 || data.len() % block != 0 {
-            return Err(format!("{}: bad block size {block}", path.display()));
+            return Err(format!("bad block size {block}"));
         }
         Ok(BufferFile { data, block })
     }
@@ -214,31 +240,49 @@ impl BufferFile {
     /// `fixed` is the record length of a fixed-length table. Records kept in a chained
     /// buffer (larger than a quarter buffer) are skipped; FID records are small.
     fn records(&self, root: i32, fixed: Option<usize>, f: &mut dyn FnMut(i64, &[u8])) -> Result<(), String> {
+        self.node(root, fixed, 0, f)
+    }
+
+    /// The records under one node. A node of a damaged file is an error: its keys must fit in
+    /// its buffer, its records lie inside it, and no tree is deeper than `MAX_DEPTH`, so a
+    /// buffer that names itself as its child ends.
+    fn node(&self, root: i32, fixed: Option<usize>, depth: u32, f: &mut dyn FnMut(i64, &[u8])) -> Result<(), String> {
+        const MAX_DEPTH: u32 = 16;
         if root < 0 {
             return Ok(());
         }
         let b = self.buffer(root)?;
-        let n = be_i32(b, 1) as usize;
+        let damaged = || format!("buffer {root}: a damaged node");
+        let n = usize::try_from(be_i32(b, 1)).map_err(|_| damaged())?;
+        if depth > MAX_DEPTH {
+            return Err(damaged());
+        }
         match b[0] {
             LONGKEY_INTERIOR_NODE => {
+                if 5 + 12 * n > b.len() {
+                    return Err(damaged());
+                }
                 for i in 0..n {
-                    self.records(be_i32(b, 5 + 12 * i + 8), fixed, f)?;
+                    self.node(be_i32(b, 5 + 12 * i + 8), fixed, depth + 1, f)?;
                 }
             }
             LONGKEY_FIXED_REC_NODE => {
                 let len = fixed.ok_or("fixed-length node in a variable-length table")?;
                 for i in 0..n {
                     let o = LEAF_HEADER + i * (8 + len);
-                    f(be_i64(b, o), &b[o + 8..o + 8 + len]);
+                    f(be_i64(b, o), b.get(o + 8..o + 8 + len).ok_or_else(damaged)?);
                 }
             }
             LONGKEY_VAR_REC_NODE => {
+                if LEAF_HEADER + 13 * n > b.len() {
+                    return Err(damaged());
+                }
                 for i in 0..n {
                     let e = LEAF_HEADER + 13 * i;
                     let off = be_i32(b, e + 8) as usize;
                     let end = if i == 0 { b.len() } else { be_i32(b, e - 13 + 8) as usize };
                     if b[e + 12] == 0 {
-                        f(be_i64(b, e), &b[off..end]);
+                        f(be_i64(b, e), b.get(off..end).ok_or_else(damaged)?);
                     }
                 }
             }
@@ -250,12 +294,10 @@ impl BufferFile {
 
 /// StringField.read: length (-1: null) and UTF-8 bytes; returns the rest.
 fn string_field(b: &[u8]) -> (String, &[u8]) {
-    let n = be_i32(b, 0);
-    if n < 0 {
-        return (String::new(), &b[4..]);
-    }
-    let n = n as usize;
-    (String::from_utf8_lossy(&b[4..4 + n]).into_owned(), &b[4 + n..])
+    let rest = b.get(4..).unwrap_or_default();
+    // a length past the record (a damaged one) is the rest of it
+    let n = usize::try_from(be_i32(b, 0)).unwrap_or(0).min(rest.len());
+    (String::from_utf8_lossy(&rest[..n]).into_owned(), &rest[n..])
 }
 
 /// A FunctionsTable record (FunctionRecord).
@@ -283,12 +325,48 @@ pub struct FidDb {
     pub strings: HashMap<i64, String>,
     /// LibrariesTable: family name, version and variant by library id
     pub libraries: HashMap<i64, [String; 3]>,
+    /// LibrariesTable, in the order of the table: each library's language id and its metadata
+    /// (the compiler spec ids it was made with, then `:` and its source languages)
+    pub made_for: Vec<(String, String)>,
     superior: HashSet<i64>,
     inferior: HashSet<i64>,
 }
 
+/// The language id as `FidFilter.ProcessorSizeComparator` compares it: without its variant, so
+/// `x86:LE:64:default` is `x86:LE:64`; an id without a `:` is equal to itself only.
+fn processor_size(language: &str) -> (bool, &str) {
+    language.rsplit_once(':').map_or((false, language), |(front, _)| (true, front))
+}
+
+/// The table roots of a database by name, and the libraries of its Libraries Table.
+type Opened = (BufferFile, HashMap<String, i32>, HashMap<i64, [String; 3]>, Vec<(String, String)>);
+
 impl FidDb {
+    /// The database with every table.
     pub fn open(path: &std::path::Path) -> Result<FidDb, String> {
+        let named = |e: String| format!("{}: {e}", path.display());
+        Self::tables(Self::libraries(path).map_err(named)?).map_err(named)
+    }
+
+    /// The database, if Function ID opens it for a program of this language id and compiler
+    /// spec id (`FidQueryService`: `FidFile.canProcess`, which is [`FidDb::can_process`]). The
+    /// Libraries Table is read first, the rest only of a database that is taken.
+    pub fn open_for(path: &std::path::Path, language: &str, compiler: &str) -> Result<Option<FidDb>, String> {
+        let named = |e: String| format!("{}: {e}", path.display());
+        let opened = Self::libraries(path).map_err(named)?;
+        match can_process(&opened.3, language, compiler).map_err(named)? {
+            true => Self::tables(opened).map(Some).map_err(named),
+            false => Ok(None),
+        }
+    }
+
+    /// `FidFilter.test` on this database, with the analyzer's default options ("Ignore Database
+    /// Filters" off).
+    pub fn can_process(&self, language: &str, compiler: &str) -> Result<bool, String> {
+        can_process(&self.made_for, language, compiler)
+    }
+
+    fn libraries(path: &std::path::Path) -> Result<Opened, String> {
         let bf = BufferFile::open(path)?;
         // DBParms (buffer 0): master table root at parameter 0
         let master = be_i32(bf.buffer(0)?, 6);
@@ -296,19 +374,40 @@ impl FidDb {
         bf.records(master, None, &mut |_, r| {
             let (name, r) = string_field(r);
             let root = be_i32(r, 4);
-            let r = &r[9..]; // version, root, key type
-            let r = &r[4 + be_i32(r, 0) as usize..]; // field types
+            let r = r.get(9..).unwrap_or_default(); // version, root, key type
+            let types = usize::try_from(be_i32(r, 0)).unwrap_or(0);
+            let r = r.get(4 + types..).unwrap_or_default(); // field types
             let (_, r) = string_field(r); // field names
             if be_i32(r, 0) == -1 {
                 tables.insert(name, root); // a table, not one of its indexes
             }
         })?;
-        let root = |n: &str| tables.get(n).copied().ok_or_else(|| format!("{}: no table {n}", path.display()));
+        let root = tables.get("Libraries Table").copied();
+        let root = root.ok_or("no table Libraries Table")?;
+        let (mut libraries, mut made_for) = (HashMap::new(), Vec::new());
+        // LibrariesTable.SCHEMA: family name, version, variant, Ghidra version, language id,
+        // language version and minor version, metadata
+        bf.records(root, None, &mut |key, r| {
+            let (family, r) = string_field(r);
+            let (version, r) = string_field(r);
+            let (variant, r) = string_field(r);
+            let (_, r) = string_field(r);
+            let (language, r) = string_field(r);
+            let metadata = r.get(8..).filter(|r| r.len() >= 4).map(|r| string_field(r).0);
+            made_for.push((language, metadata.unwrap_or_default()));
+            libraries.insert(key, [family, version, variant]);
+        })?;
+        Ok((bf, tables, libraries, made_for))
+    }
+
+    fn tables((bf, tables, libraries, made_for): Opened) -> Result<FidDb, String> {
+        let root = |n: &str| tables.get(n).copied().ok_or_else(|| format!("no table {n}"));
         let mut db = FidDb {
             functions: Vec::new(),
             by_full: HashMap::new(),
             strings: HashMap::new(),
-            libraries: HashMap::new(),
+            libraries,
+            made_for,
             superior: HashSet::new(),
             inferior: HashSet::new(),
         };
@@ -329,11 +428,6 @@ impl FidDb {
         }
         bf.records(root("Strings Table")?, None, &mut |key, r| {
             db.strings.insert(key, string_field(r).0);
-        })?;
-        bf.records(root("Libraries Table")?, None, &mut |key, r| {
-            let (family, r) = string_field(r);
-            let (version, r) = string_field(r);
-            db.libraries.insert(key, [family, version, string_field(r).0]);
         })?;
         bf.records(root("Superior Table")?, Some(0), &mut |key, _| {
             db.superior.insert(key);
@@ -357,12 +451,69 @@ impl FidDb {
     }
 }
 
+/// `FidFilter(FidDB)` and `FidFilter.test(FidProgramID)`: a database is for a program when one
+/// of its libraries has the program's language (the variant apart) and the compiler spec ids
+/// of that language's libraries hold the program's. No id at the first library of a language
+/// is every compiler spec. `libraries`: language id and metadata of each, in table order.
+/// `Err` for a database that names source languages and passes the rest: a program's are not
+/// ported (`Program.getSourceLanguageIDs`). The databases Ghidra ships name none.
+pub fn can_process(libraries: &[(String, String)], language: &str, compiler: &str) -> Result<bool, String> {
+    let ids = |raw: &str| -> BTreeSet<String> {
+        raw.split([' ', ',']).filter(|s| !s.is_empty()).map(str::to_string).collect()
+    };
+    // FidFilter.addLibrary: the set of the first library of a language, and what later ones add
+    // to it unless it is empty
+    let mut specs: Option<BTreeSet<String>> = None;
+    // `sources`: null (here false) once a library names no source language
+    let mut sources = true;
+    for (id, metadata) in libraries {
+        // LibraryRecord.getGhidraCompilerSpecID, getGhidraSourceLanguageID
+        let (compilers, languages) = metadata.split_once(':').unwrap_or((metadata, ""));
+        sources &= !ids(languages).is_empty();
+        if processor_size(id) != processor_size(language) {
+            continue;
+        }
+        match &mut specs {
+            Some(set) if !set.is_empty() => set.extend(ids(compilers)),
+            Some(_) => {}
+            None => specs = Some(ids(compilers)),
+        }
+    }
+    match specs {
+        Some(set) if set.is_empty() || set.contains(compiler) => match sources {
+            true => Err("not ported: a Function ID database that names source languages".into()),
+            false => Ok(true),
+        },
+        _ => Ok(false),
+    }
+}
+
 // ---------------------------------------------------------------- matching
 
 struct Match<'a> {
     db: &'a FidDb,
     f: &'a FidFunction,
     score: f32,
+}
+
+/// `HashFamily.addChild` and `addParent`: the hashes of a function's children, or of its
+/// parents, are unique by their full hash, and the last one that has it is kept.
+// lean: the parents come by their entry, Java's by the address of their first call. It shows
+// only where two parents have one full hash and not the same count of calls. Upgrade: the
+// parents in the order of `ReferenceManager.getReferencesTo`.
+fn family(quads: impl Iterator<Item = Quad>) -> Vec<Quad> {
+    let mut at: HashMap<i64, usize> = HashMap::new();
+    let mut out = Vec::new();
+    for q in quads {
+        match at.get(&q.full) {
+            Some(&i) => out[i] = q,
+            None => {
+                at.insert(q.full, out.len());
+                out.push(q);
+            }
+        }
+    }
+    out
 }
 
 /// FidProgramSeeker.scoreMatch
@@ -538,54 +689,115 @@ fn plate_comment(kind: &str, names: &[String], versions: &HashMap<&str, Versions
     s
 }
 
-/// [`apply`] with the [`default_files`] databases, and the number of databases read. None on
-/// x86-64 or MIPS: the databases are x86:LE:32's (Function ID on x86-64 is not ported).
+/// [`apply`] with the [`default_files`] databases that are for the program's language and
+/// compiler spec ([`FidDb::open_for`]), and the number of databases read. None where the
+/// language has Function ID off (`Language::fid`), and none for a program no database is for:
+/// a 64-bit PE of gcc or clang, whose compiler spec is not `windows`.
 pub fn apply_default(img: &Image, an: &Analysis, sl: &Sleigh) -> Result<(BTreeMap<u64, Applied>, usize), String> {
     if !img.lang.fid {
         return Ok((BTreeMap::new(), 0));
     }
-    let dbs = default_files().iter().map(|f| FidDb::open(f)).collect::<Result<Vec<_>, _>>()?;
+    let (dbs, skipped) = open_all(&default_files(), img.lang.id, img.lang.compiler)?;
+    skipped.iter().for_each(|w| eprintln!("warning: {w}"));
     Ok((apply(img, an, sl, &dbs)?, dbs.len()))
 }
 
+/// The databases among `files` that Function ID opens for a program of this language id and
+/// compiler spec id, and a warning for each file that is skipped: one that is no database or
+/// whose libraries cannot be read. Java logs such a file and goes on without it: its filter is
+/// empty (`FidFile.isValidFile`, `FidFile.getSupportedLanguages`, FidFile.java:58-74, 202-211). A
+/// database that is for the program and cannot be read is an error: Java's command gives up
+/// there and names nothing (`ApplyFidEntriesCommand.applyTo`, :102-105), which here would be silent.
+pub fn open_all(
+    files: &[std::path::PathBuf],
+    language: &str,
+    compiler: &str,
+) -> Result<(Vec<FidDb>, Vec<String>), String> {
+    let (mut dbs, mut skipped) = (Vec::new(), Vec::new());
+    for f in files {
+        let named = |e: String| format!("{}: {e}", f.display());
+        match FidDb::libraries(f) {
+            Err(e) => skipped.push(format!("{}: not read as a Function ID database: {e}", f.display())),
+            Ok(opened) => {
+                if can_process(&opened.3, language, compiler).map_err(named)? {
+                    dbs.push(FidDb::tables(opened).map_err(named)?);
+                }
+            }
+        }
+    }
+    Ok((dbs, skipped))
+}
+
+/// `hasUserOrImportedSymbols`: the functions the loader of a PE names, which Function ID
+/// leaves as they are: the exports, the TLS callbacks (`tls_callback_<i>`) and the entry
+/// (`entry`).
+fn loader_named(img: &Image) -> HashSet<u64> {
+    let mut named: HashSet<u64> = img.exports.iter().map(|e| e.0).collect();
+    named.extend(tls_callbacks(img));
+    // lean: the entry of a 64-bit PE only. The facts of a 32-bit PE have no `entry` label, so
+    // a 32-bit entry that Function ID names would go from its library name to `FUN_<address>`.
+    // Upgrade: the loader's label in the 32-bit facts, then no test of the size here.
+    if img.format == Format::Pe && img.ptr_size() == 8 {
+        named.extend(img.entry);
+    }
+    named
+}
+
+/// The TLS callbacks of a PE, which Java's loader labels `tls_callback_<i>` as imported symbols
+/// (`TLSDataDirectory.markup`, TLSDataDirectory.java:73-88): the pointers at the directory's
+/// AddressOfCallBacks up to the first that is null or cannot be read, 20 at most. The
+/// directory is taken where Java takes one: its index is under NumberOfRvaAndSizes, its
+/// address is not 0 and inside the image, its size is not negative
+/// (`DataDirectory.processDataDirectory`, `NTHeader.checkRVA`).
+// lean: the directory is read through the loaded image, as the base relocations are; Java
+// reads it in the file. Upgrade: the loader keeps the callbacks in `Image`.
+fn tls_callbacks(img: &Image) -> Vec<u64> {
+    const TLS: u64 = 9; // IMAGE_DIRECTORY_ENTRY_TLS
+    const MAX: u64 = 20;
+    if img.format != Format::Pe {
+        return Vec::new();
+    }
+    let ptr = u64::from(img.ptr_size());
+    let table = || {
+        let base = img.sections.first()?.addr;
+        // the optional header, behind the signature and the file header
+        let opt = base + u64::from(img.read_u32(base + 0x3c)?) + 24;
+        let dirs = opt + if ptr == 8 { 112 } else { 96 };
+        let (count, image_size) = (img.read_u32(dirs - 4)?, img.read_u32(opt + 56)?);
+        let (rva, size) = (img.read_u32(dirs + 8 * TLS)?, img.read_u32(dirs + 8 * TLS + 4)?);
+        if u64::from(count) <= TLS || rva == 0 || rva >= image_size || (size as i32) < 0 {
+            return None;
+        }
+        // TLSDirectory: StartAddressOfRawData, EndAddressOfRawData, AddressOfIndex, AddressOfCallBacks
+        img.read_ptr(base + u64::from(rva) + 3 * ptr).filter(|&t| t != 0)
+    };
+    let Some(table) = table() else { return Vec::new() };
+    (0..MAX).map_while(|i| img.read_ptr(table.wrapping_add(i * ptr)).filter(|&c| c != 0)).collect()
+}
+
 /// Run Function ID over every function of `an` (FidAnalyzer with default options) and
-/// return the functions it marks, with the name it gives them. Exported functions keep their
-/// names (hasUserOrImportedSymbols) and are not marked.
+/// return the functions it marks, with the name it gives them. Exported functions and the
+/// entry of the program keep their names (hasUserOrImportedSymbols) and are not marked, and no
+/// thunk is.
 /// `Err` where the demangled base of a `FID_conflict:` name is not ported.
 pub fn apply(img: &Image, an: &Analysis, sl: &Sleigh, dbs: &[FidDb]) -> Result<BTreeMap<u64, Applied>, String> {
     let quads = hashes(img, an, sl);
-    let mut owner = HashMap::new();
-    for (&f, body) in &an.bodies {
-        for &a in body {
-            owner.entry(a).or_insert(f);
-        }
-    }
-    // children (unique call targets) and parents (unique calling functions)
-    let mut kids: HashMap<u64, Vec<u64>> = HashMap::new();
-    let mut parents: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
-    for (&f, body) in &an.bodies {
-        let mut seen = HashSet::new();
-        for a in body {
-            let i = &an.insns[a];
-            if !matches!(i.flow, Flow::Call | Flow::CallInd | Flow::Jump) {
-                continue;
-            }
-            let Some(t) = an.call_target(img, i) else { continue };
-            let Some(&g) = owner.get(&t) else { continue };
-            if seen.insert(t) {
-                kids.entry(f).or_default().push(g);
-            }
-            parents.entry(t).or_default().insert(f);
-        }
-    }
-    let exports: HashSet<u64> = img.exports.iter().map(|e| e.0).collect();
+    let (kids, parents) = relations(img, an);
+    let exports = loader_named(img);
     let mut primary: HashSet<String> = img.exports.iter().map(|e| e.1.clone()).collect();
-    let mut multi: HashSet<String> = HashSet::new();
-    let mut out = BTreeMap::new();
+    // multiMatchNames: the functions a name was put at as one of the names of several matches
+    let mut multi: HashMap<String, Vec<u64>> = HashMap::new();
+    // the labels Function ID puts at each function it marks, the first the primary symbol,
+    // and its plate comment
+    let mut marked: BTreeMap<u64, (Vec<String>, Option<String>)> = BTreeMap::new();
     for &f in an.bodies.keys() {
+        // ApplyFidEntriesCommand.applyTo: a thunk is searched and left as it is
+        if an.thunk_of.contains_key(&f) {
+            continue;
+        }
         let Some(h) = quads.get(&f) else { continue };
-        let k: Vec<Quad> = kids.get(&f).into_iter().flatten().filter_map(|g| quads.get(g).copied()).collect();
-        let par: Vec<Quad> = parents.get(&f).into_iter().flatten().filter_map(|g| quads.get(g).copied()).collect();
+        let k = family(kids.get(&f).into_iter().flatten().filter_map(|g| quads.get(g).copied()));
+        let par = family(parents.get(&f).into_iter().flatten().filter_map(|g| quads.get(g).copied()));
         let mut ms: Vec<Match> =
             dbs.iter().flat_map(|db| db.by_full_hash(h.full).filter_map(|r| score(db, r, h, &k, &par))).collect();
         if ms.is_empty() {
@@ -629,14 +841,22 @@ pub fn apply(img: &Image, an: &Analysis, sl: &Sleigh, dbs: &[FidDb]) -> Result<B
         };
         let comment = ported.then(|| plate_comment(kind, &names, &versions, &ms));
         if let Some(name) = single {
+            // removeConflictSymbols: a function that has this name as one of several labels
+            // loses it (deleteSymbol leaves the last one); the label after a deleted primary
+            // one is the primary then (SymbolManager.removeSymbolSpecial)
+            for a in multi.get(&name).into_iter().flatten() {
+                if let Some((labels, _)) = marked.get_mut(a).filter(|m| m.0.len() > 1) {
+                    labels.retain(|n| *n != name);
+                }
+            }
             primary.insert(name.clone());
-            out.insert(f, Applied { name, conflict: false, comment });
+            marked.insert(f, (vec![name], comment));
             continue;
         }
         // addFunctionLabelMultipleMatches: names no other function holds, as labels
         let mut unused = Vec::new();
         for n in &names {
-            let elsewhere = !multi.contains(n)
+            let elsewhere = !multi.contains_key(n)
                 && [n.clone(), format!("_{n}"), format!("__{n}")].iter().any(|x| primary.contains(x));
             if !elsewhere {
                 unused.push(n.clone());
@@ -646,47 +866,173 @@ pub fn apply(img: &Image, an: &Analysis, sl: &Sleigh, dbs: &[FidDb]) -> Result<B
             }
         }
         let unused = java_hashset_order(&unused);
-        multi.extend(unused.iter().cloned());
-        match unused.len() {
-            0 => out.insert(f, Applied { name: String::new(), conflict: false, comment }),
-            1 => out.insert(f, Applied { name: unused[0].clone(), conflict: false, comment }),
-            _ => {
-                // applyConflictLabels: the first label is the primary symbol
-                // NameVersions.demangle(...).getName(), else the label's own name
-                let d = fid_demangle(&unused[0])
-                    .map_err(|()| format!("not ported: the demangled FID_conflict base of {}", unused[0]))?
+        for n in &unused {
+            multi.entry(n.clone()).or_default().push(f);
+        }
+        marked.insert(f, (unused, comment));
+    }
+    let mut out = BTreeMap::new();
+    for (f, (labels, comment)) in marked {
+        let (name, conflict) = match labels.as_slice() {
+            [] => (String::new(), false),
+            [name] => (name.clone(), false),
+            // applyConflictLabels, of a function that still has several labels: the first is
+            // the primary symbol; NameVersions.demangle(...).getName(), else the label's own name
+            [first, ..] => {
+                let d = fid_demangle(first)
+                    .map_err(|()| format!("not ported: the demangled FID_conflict base of {first}"))?
                     .and_then(|d| d.name);
-                let base = d.unwrap_or_else(|| unused[0].clone());
-                out.insert(f, Applied { name: format!("FID_conflict:{base}"), conflict: true, comment })
+                (format!("FID_conflict:{}", d.unwrap_or_else(|| first.clone())), true)
             }
         };
+        out.insert(f, Applied { name, conflict, comment });
     }
     Ok(out)
+}
+
+/// Whether the instruction at `a` of the function `f` has a call reference: a call, and a JMP to
+/// a function entry, which Shared Return Calls makes one. Not the jump that is the entry of a
+/// function itself (a thunk), and not one to the entry of its own function
+/// (`SharedReturnAnalysisCmd.processFunctionJumpReferences`).
+fn calls(img: &Image, an: &Analysis, f: u64, a: u64, i: &Ins) -> bool {
+    match i.flow {
+        Flow::Call | Flow::CallInd => true,
+        Flow::Jump => !an.funcs.contains(&a) && an.call_target(img, i).is_some_and(|t| t != f),
+        _ => false,
+    }
+}
+
+/// The children of each function (the functions its calls go to, one per call target) and the
+/// parents of each (the functions that call it), as `FidProgramSeeker.getChildren` and
+/// `getParents` give them, both following thunks: a child that is a thunk is the function its
+/// thunks end at, and who calls a thunk of a function is a parent of that function too
+/// (`getFunctionThunkAddresses(false)`: of its own thunks, not of a thunk's thunks).
+pub fn relations(img: &Image, an: &Analysis) -> (HashMap<u64, Vec<u64>>, BTreeMap<u64, BTreeSet<u64>>) {
+    let mut owner = HashMap::new();
+    for (&f, body) in &an.bodies {
+        for &a in body {
+            owner.entry(a).or_insert(f);
+        }
+    }
+    let mut kids: HashMap<u64, Vec<u64>> = HashMap::new();
+    let mut parents: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+    for (&f, body) in &an.bodies {
+        let mut seen = HashSet::new();
+        for a in body {
+            let i = &an.insns[a];
+            if !calls(img, an, f, *a, i) {
+                continue;
+            }
+            let Some(t) = an.call_target(img, i) else { continue };
+            let Some(&g) = owner.get(&t) else { continue };
+            if seen.insert(t) {
+                kids.entry(f).or_default().push(an.thunked_end(g));
+            }
+            parents.entry(t).or_default().insert(f);
+            if let Some(&thunked) = an.thunk_of.get(&t) {
+                parents.entry(thunked).or_default().insert(f);
+            }
+        }
+    }
+    (kids, parents)
 }
 
 /// The FID hash of every function (None for those under 4 code units).
 pub fn hashes(img: &Image, an: &Analysis, sl: &Sleigh) -> HashMap<u64, Quad> {
     let mut out = HashMap::new();
-    for (&f, body) in &an.bodies {
-        let insns: Vec<HashInsn> = body
-            .iter()
-            .filter_map(|&a| {
-                let i = &an.insns[&a];
-                let s = img.block_of(a)?;
-                let o = (a - s.addr) as usize;
-                Some(HashInsn {
-                    addr: a,
-                    bytes: s.data.get(o..o + i.len as usize)?,
-                    // a JMP to a function entry is a call (Shared Return Calls), as in analysis
-                    call: matches!(i.flow, Flow::Call | Flow::CallInd)
-                        || (i.flow == Flow::Jump && an.call_target(img, i).is_some()),
-                    addresses: [&i.refs, &i.code_imms],
-                })
-            })
-            .collect();
-        if let Some(q) = hash(sl, &insns) {
+    for &f in an.bodies.keys() {
+        if let Some(q) = hash(sl, &hash_insns(img, an, sl, f), &img.relocations) {
             out.insert(f, q);
         }
     }
     out
+}
+
+/// The instructions of a function's body as the hasher takes them, in address order
+/// (`FunctionBodyFunctionExtentGenerator`).
+pub fn hash_insns<'a>(img: &'a Image, an: &'a Analysis, sl: &Sleigh, f: u64) -> Vec<HashInsn<'a>> {
+    let mut p = sl.new_parse();
+    an.bodies
+        .get(&f)
+        .into_iter()
+        .flatten()
+        .filter_map(|&a| {
+            let i = &an.insns[&a];
+            let s = img.block_of(a)?;
+            let o = (a - s.addr) as usize;
+            let bytes = s.data.get(o..o + i.len as usize)?;
+            // FlowType.isCall: also a call that ends in a return, which the analysis keeps as
+            // the return: INT3 is `call [swi]; return` (a CALL_TERMINATOR)
+            let call = calls(img, an, f, a, i)
+                || i.flow == Flow::Return && {
+                    let ops = sl.decode(&mut p, a, bytes).ok().and_then(|_| sl.pcode(&p).ok());
+                    ops.is_some_and(|ops| ops.iter().any(|op| matches!(op.opc, 7 | 8)))
+                };
+            Some(HashInsn { addr: a, bytes, call, addresses: [&i.refs, &i.code_imms] })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analysis::Section;
+    use crate::lang::x86::{X86, X86_64_WIN};
+    use crate::lang::Language;
+
+    const BASE: u64 = 0x400000;
+
+    /// A PE of 0x4000 bytes at `BASE` with its entry at 0x401000: the headers with `count` data
+    /// directories and the TLS directory at `tls`, and at 0x402000 a TLS directory whose
+    /// callbacks, at 0x402100, are `callbacks`.
+    fn pe(lang: &'static Language, count: u32, tls: u32, callbacks: &[u64]) -> Image {
+        let ptr = lang.ptr_size as usize;
+        let mut headers = vec![0u8; 0x400];
+        let mut put = |at: usize, v: u32| headers[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        let opt = 0x80 + 24;
+        let dirs = opt + if ptr == 8 { 112 } else { 96 };
+        put(0x3c, 0x80);
+        put(opt + 56, 0x4000); // SizeOfImage
+        put(dirs - 4, count); // NumberOfRvaAndSizes
+        put(dirs + 8 * 9, tls);
+        let mut data = vec![0u8; 0x400];
+        let mut word = |at: usize, v: u64| data[at..at + ptr].copy_from_slice(&v.to_le_bytes()[..ptr]);
+        word(3 * ptr, BASE + 0x2100); // AddressOfCallBacks
+        callbacks.iter().enumerate().for_each(|(i, c)| word(0x100 + i * ptr, *c));
+        let section = |name: &str, addr, data| Section {
+            name: name.into(),
+            exec: false,
+            readonly: true,
+            zero_tail: 0,
+            addr,
+            data,
+        };
+        let sections = vec![section("Headers", BASE, headers), section(".rdata", BASE + 0x2000, data)];
+        Image { sections, lang, entry: Some(BASE + 0x1000), ..Image::default() }
+    }
+
+    /// What Function ID leaves alone because the loader names it: the entry of a 64-bit PE
+    /// (`entry`) and the TLS callbacks up to the null. The entry of a 32-bit PE is not in it,
+    /// so it keeps the library name Function ID gives it.
+    #[test]
+    fn a_32_bit_entry_keeps_its_library_name_and_a_64_bit_one_is_skipped() {
+        let (entry, f, g) = (BASE + 0x1000, BASE + 0x1100, BASE + 0x1200);
+        let img = pe(&X86_64_WIN, 16, 0x2000, &[f, g, 0, BASE + 0x1300]);
+        assert_eq!(loader_named(&img), HashSet::from([entry, f, g]));
+        let img = pe(&X86, 16, 0x2000, &[f, 0]);
+        assert_eq!(loader_named(&img), HashSet::from([f]));
+    }
+
+    /// The TLS callbacks of a file that is not as it should be: a list without an end stops at
+    /// 20, as Java's; fewer directories than the TLS one's index, a directory outside the image
+    /// and no directory give none.
+    #[test]
+    fn the_tls_callbacks_of_a_damaged_pe() {
+        let many: Vec<u64> = (0..30).map(|i| BASE + 0x1000 + 16 * i).collect();
+        assert_eq!(tls_callbacks(&pe(&X86, 16, 0x2000, &many)), many[..20]);
+        assert_eq!(tls_callbacks(&pe(&X86_64_WIN, 16, 0x2000, &many)), many[..20]);
+        assert!(tls_callbacks(&pe(&X86, 9, 0x2000, &many)).is_empty());
+        assert!(tls_callbacks(&pe(&X86, 16, 0x4000, &many)).is_empty());
+        assert!(tls_callbacks(&pe(&X86, 16, 0, &many)).is_empty());
+    }
 }
