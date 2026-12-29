@@ -1875,7 +1875,8 @@ pub(crate) fn deindirect(fd: &mut Funcdata, arch: &Arch) -> Result<i32> {
             vn = fd.op(d).ins[0];
         }
         let v = fd.vn(vn);
-        let target = if v.has(VnFlags::PERSIST) && v.is_free_or_input() {
+        // isExternalRef goes by the address, so a slot kept over a call (an INDIRECT) counts too
+        let target = if v.has(VnFlags::PERSIST) {
             arch.externref_target(v.offset)
         } else if v.is_constant() {
             // the encoding bits of a function pointer are no part of the address (funcptr_align)

@@ -124,18 +124,20 @@ fn addr_by_slot(list: &ParamList, i: usize, slot: &mut i32, sz: i32, talign: i32
     })
 }
 
-/// Port of `ParamListStandard::assignAddressFallback` (`matchExact` false; every entry is its
-/// own group, and one without alignment is exclusive).
+/// Port of `ParamListStandard::assignAddressFallback` (fspec.cc:731-756; `matchExact` false):
+/// `status` has the slots used of each group, -1 for a group taken up; an exclusive entry (one
+/// without alignment) takes up all of its groups.
 fn assign(list: &ParamList, types: &TypeFactory, ty: TypeId, status: &mut [i32]) -> Result<Option<Storage>> {
     let class = type_class(types, ty);
     let (sz, talign) = (types.align_size(ty) as i32, types.alignment(ty).map_err(LowlevelError)? as i32);
-    for (grp, e) in list.entries.iter().enumerate() {
+    for (i, e) in list.entries.iter().enumerate() {
+        let grp = list.group(i);
         if status[grp] < 0 || (class != e.class && e.class != TypeClass::General) {
             continue;
         }
-        let Some(st) = addr_by_slot(list, grp, &mut status[grp], sz, talign) else { continue };
+        let Some(st) = addr_by_slot(list, i, &mut status[grp], sz, talign) else { continue };
         if e.align == 0 {
-            status[grp] = -1;
+            e.groups.iter().for_each(|&g| status[g] = -1);
         }
         return Ok(Some(st));
     }
@@ -174,13 +176,13 @@ pub(crate) fn lock_prototype(
     let out_storage = if types.meta(output.1) == Meta::Void {
         None
     } else {
-        let mut status = vec![0; m.output.entries.len()];
+        let mut status = vec![0; m.output.num_groups()];
         let st = assign(&m.output, types, output.1, &mut status)?;
         Some(st.ok_or_else(|| {
             LowlevelError("a return value passed through a hidden pointer: not implemented in ghidra-rs yet".into())
         })?)
     };
-    let mut status = vec![0; m.input.entries.len()];
+    let mut status = vec![0; m.input.num_groups()];
     let mut params = Vec::new();
     for (name, ty) in inputs {
         let st = assign(&m.input, types, ty, &mut status)?
@@ -440,4 +442,34 @@ pub(crate) fn func_link(fd: &mut Funcdata, arch: &Arch, c: CallId) -> Result<boo
         fd.new_varnode_out(size, space, off, op);
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A model with `<group>`s and no `<rule>` (x86-64-win.cspec's, its rules dropped): the
+    /// parameters `(int, double, int, double)` lie in RCX, XMM1, R8 and XMM3, one position each.
+    #[test]
+    fn a_locked_parameter_takes_up_its_position() {
+        let (_, regs) = crate::decomp::cspec::tests::windows_spec();
+        let path = crate::lang::x86::X86_64_WIN.sla_path();
+        let cspec = std::fs::read_to_string(path.with_file_name("x86-64-win.cspec")).unwrap();
+        let sleigh = crate::sleigh::Sleigh::load(&path).unwrap();
+        let mut arch = Arch::new(sleigh, crate::analysis::Image::default(), &cspec).unwrap();
+        let default = arch.spec.models.default;
+        let model = &mut arch.spec.models.list[default.0 as usize];
+        model.input.rules.clear();
+        model.output.rules.clear();
+        let (int, double) = (arch.types.base(4, Meta::Int), arch.types.base(8, Meta::Float));
+        let inputs = [int, double, int, double].map(|t| (String::new(), t)).to_vec();
+        let proto = lock_prototype(&arch, None, (String::new(), int), inputs, false).unwrap();
+        let got: Vec<_> = proto.locked.unwrap().inputs.into_iter().map(|p| p.storage.unwrap()).collect();
+        let want = [("RCX", 4), ("XMM1_Qa", 8), ("R8", 4), ("XMM3_Qa", 8)].map(|(n, size)| Storage::Space {
+            space: regs[n].0,
+            offset: regs[n].1,
+            size,
+        });
+        assert_eq!(got, want);
+    }
 }

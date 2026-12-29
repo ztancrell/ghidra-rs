@@ -1,10 +1,12 @@
 //! Reading the compiler specification (`.cspec`): port of the spec part of `architecture.cc`
 //! (`Architecture::parseCompilerConfig` and the elements it decodes) for what the decompiler
 //! uses so far: the stack pointer, the return address, the prototype models with
-//! `<resolveprototype>` and the evaluation models, the `<callfixup>` snippets and `<segmentop>`
-//! (`userop.rs`).
+//! `<resolveprototype>`, `<modelalias>` and the evaluation models, the `<callfixup>` snippets
+//! and `<segmentop>` (`userop.rs`).
 //!
-//! Of `<data_organization>` the size-alignment map is read (struct layout, stage S6); `<global>`
+//! Of `<data_organization>` the size-alignment map (struct layout, stage S6) and the sizes of
+//! `int` and `long` are read. A pointer has the size of an address; the sizes of `char` and
+//! `wchar_t` choose the copy function of `constseq.cc` only, which is not ported. `<global>`
 //! (the global scope's ranges) is skipped; any other element is an error, so a spec using
 //! something not ported fails at load instead of decompiling wrong.
 //! Superseded: until S6 `<data_organization>` was skipped.
@@ -65,6 +67,10 @@ pub(crate) struct CompilerSpec {
     /// `<data_organization><size_alignment_map>`: the alignment of a primitive of each size
     /// (`TypeFactory::decodeAlignmentMap`), if the spec gives one
     pub(crate) align_map: Option<Vec<u32>>,
+    /// `<integer_size>` and `<long_size>` (`TypeFactory::sizeOfInt`, `sizeOfLong`), with the
+    /// defaults of `TypeFactory::setupSizes`
+    pub(crate) int_size: u32,
+    pub(crate) long_size: u32,
     /// `<funcptr align=..>` as `Architecture::funcptr_align`: how many low bits of a function
     /// pointer are encoding, not address (`decodeFuncPtrAlign`); 0 without the element
     pub(crate) funcptr_align: u32,
@@ -155,6 +161,8 @@ impl CompilerSpec {
         let (mut eval_current, mut eval_called) = (None, None);
         let mut injects = InjectLibrary::new(sleigh);
         let mut align_map = None;
+        let (mut int_size, mut long_size) = (None, None);
+        let mut aliases: Vec<(ModelId, ModelId)> = Vec::new();
         let mut global = Vec::new();
         let mut unported = Vec::new();
         let mut funcptr_align = 0;
@@ -175,8 +183,8 @@ impl CompilerSpec {
                     default = Some(ModelId(list.len() as u32));
                     list.push(ProtoModel::decode(proto, names, retaddr.as_ref())?);
                 }
-                // a model using what is not ported (x86-64-gcc.cspec's MSABI: <group>, pointermax)
-                // fails when it is chosen, not when the spec is read
+                // a model using what is not ported fails when it is chosen, not when the spec is
+                // read. Superseded: "x86-64-gcc.cspec's MSABI: <group>, pointermax", read now
                 "prototype" => match ProtoModel::decode(el, names, retaddr.as_ref()) {
                     Ok(m) => list.push(m),
                     Err(e) if e.is_unported() => unported.push((el.req("name")?.to_string(), e.0)),
@@ -185,6 +193,31 @@ impl CompilerSpec {
                 "resolveprototype" => {
                     let merged = resolve_prototype(el, &list)?;
                     list.push(merged);
+                }
+                // Architecture::createModelAlias: a copy of the parent under another name
+                "modelalias" => {
+                    let (name, parent) = (el.req("name")?, el.req("parent")?);
+                    let place = |n: &str| list.iter().position(|m| m.name == n);
+                    let Some(i) = place(parent) else {
+                        let Some((_, e)) = unported.iter().find(|u| u.0 == parent) else {
+                            return err(format!("Requesting non-existent prototype model: {parent}"));
+                        };
+                        let e = e.clone();
+                        unported.push((name.to_string(), e));
+                        continue;
+                    };
+                    let parent_id = ModelId(i as u32);
+                    if !list[i].members.is_empty() {
+                        return err(format!("Cannot make alias of merged model: {parent}"));
+                    }
+                    if aliases.iter().any(|a| a.0 == parent_id) {
+                        return err(format!("Cannot make alias of an alias: {parent}"));
+                    }
+                    if place(name).is_some() {
+                        return err(format!("Duplicate ProtoModel name: {name}"));
+                    }
+                    aliases.push((ModelId(list.len() as u32), parent_id));
+                    list.push(ProtoModel { name: name.to_string(), ..list[i].clone() });
                 }
                 "eval_current_prototype" => eval_current = Some(el.req("name")?.to_string()),
                 "eval_called_prototype" => eval_called = Some(el.req("name")?.to_string()),
@@ -207,6 +240,13 @@ impl CompilerSpec {
                     if let Some(m) = el.kid("size_alignment_map") {
                         align_map = Some(decode_alignment_map(m)?);
                     }
+                    let size = |n: &str| -> Result<Option<u32>> {
+                        let Some(k) = el.kid(n) else { return Ok(None) };
+                        let v = u32::try_from(k.int("value")?).ok().filter(|v| (1..=8).contains(v));
+                        v.map(Some).ok_or_else(|| LowlevelError(format!("<data_organization>: bad <{n}>")))
+                    };
+                    int_size = size("integer_size")?;
+                    long_size = size("long_size")?;
                 }
                 // Architecture::decodeGlobal, addToGlobalScope: the ranges the global scope owns
                 "global" => {
@@ -286,12 +326,18 @@ impl CompilerSpec {
             }
         }
         let default = default.ok_or_else(|| LowlevelError("No default prototype specified".into()))?;
-        let mut models = Models { list, default, eval_current: None, eval_called: None, unported, unknown: Vec::new() };
+        let unknown = Vec::new();
+        let mut models = Models { list, default, eval_current: None, eval_called: None, unported, unknown, aliases };
         models.eval_current = eval_current.map(|n| models.find(&n)).transpose()?;
         models.eval_called = eval_called.map(|n| models.find(&n)).transpose()?;
         let (stack_pointer, stack_container) =
             stack_pointer.ok_or_else(|| LowlevelError("No stack pointer specified".into()))?;
+        // TypeFactory::setupSizes: an `int` is as big as the stack pointer, 4 bytes at most
+        let int_size = int_size.unwrap_or(stack_pointer.2.min(4));
+        let long_size = long_size.unwrap_or(if int_size == 4 { 8 } else { int_size });
         Ok(CompilerSpec {
+            int_size,
+            long_size,
             stack_pointer,
             stack_container,
             return_address: retaddr,
@@ -320,4 +366,35 @@ fn resolve_prototype(el: &Element, list: &[ProtoModel]) -> Result<ProtoModel> {
         .collect::<Result<Vec<_>>>()?;
     let members: Vec<&ProtoModel> = ids.iter().map(|id| &list[id.0 as usize]).collect();
     ProtoModel::merged(el.req("name")?, &members, ids)
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+
+    /// The spec of a 64-bit PE of Visual Studio, read whole, and the registers by name.
+    pub(in crate::decomp) fn windows_spec() -> (CompilerSpec, HashMap<String, (u32, u64, u32)>) {
+        let path = crate::lang::x86::X86_64_WIN.sla_path();
+        let sleigh = Sleigh::load(&path).unwrap();
+        let names = SleighNames::new(&sleigh);
+        let text = std::fs::read_to_string(path.with_file_name("x86-64-win.cspec")).unwrap();
+        let spec = CompilerSpec::parse(&text, &sleigh, &names, &mut Default::default()).unwrap();
+        (spec, names.regs.iter().map(|(n, r)| (n.to_string(), *r)).collect())
+    }
+
+    /// `<modelalias>`: `__cdecl` and `__stdcall` are copies of `__fastcall`, which can stand for
+    /// each of them, not they for each other; `__thiscall` is a model of its own.
+    #[test]
+    fn a_model_alias_is_a_copy_of_its_parent() {
+        let (spec, _) = windows_spec();
+        let m = &spec.models;
+        let [fast, cdecl, std, this] = ["__fastcall", "__cdecl", "__stdcall", "__thiscall"].map(|n| m.find(n).unwrap());
+        assert_eq!(m.default, fast);
+        assert_eq!(m.get(cdecl).name, "__cdecl");
+        assert_eq!(m.get(cdecl).input.entries, m.get(fast).input.entries);
+        assert!(m.is_compatible(fast, cdecl) && m.is_compatible(std, fast));
+        assert!(!m.is_compatible(cdecl, std) && !m.is_compatible(fast, this));
+        assert!(m.get(this).input.this_before_ret && !m.get(fast).input.this_before_ret);
+        assert_eq!((spec.int_size, spec.long_size), (4, 4));
+    }
 }

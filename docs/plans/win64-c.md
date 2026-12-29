@@ -12,7 +12,8 @@ without a mark is read. Paths like `decomp/fspec.rs` are under `rust/ghidra-rs/s
 
 ## Goal, and what "done" means
 
-Today `decompile` and `analyze --facts` refuse a 64-bit Windows program (run). Done is:
+Today `analyze --facts` refuses a 64-bit Windows program (run). Superseded: "`decompile` and
+`analyze --facts` refuse"; `decompile` takes one since W64-1. Done is:
 
 1. `ghidra-rs decompile` prints C for a PE32+ of the `windows` spec, and against the C++ reference
    (`decomp_dbg`) **no function differs silently** (silent: other C and no error message).
@@ -34,8 +35,8 @@ On Windows x64 the first four parameters have four positions, and each position 
 RCX or XMM0, RDX or XMM1, R8 or XMM2, R9 or XMM3. An integer takes the first of the pair, a float
 the second, and **the other one is then used up**. `f(int, double)` has its double in XMM1, not
 XMM0. A `<group>` in `x86-64-win.cspec` says "these two registers are one position". On Linux the
-integer and the float registers are two separate lists, so our reader never needed groups: it
-treats every register as its own position.
+integer and the float registers are two separate lists, so our reader never needed groups before
+W64-1: it treated every register as its own position.
 
 ## The slices
 
@@ -69,6 +70,11 @@ W64-1 and W64-3 share only one entry of `lang/x86.rs` (`WIN64`, :106): each adds
 
 ### W64-1: the `windows` compiler spec in the decompiler
 
+- **Built (2026-12-29).** `winver.exe` 17 / 17 functions the same, `ws2_32.dll` 367 / 368, one
+  loud (`HeapSequence::transform`, constseq.cc, not ported), silent 0. One miss was not in the
+  table below: a call through an import slot that an INDIRECT writes (`ActionDeindirect`). The
+  "ours" column and the line numbers of `decomp/` in this section are those before the slice.
+  `thisbeforeretpointer` and the size list are kept for W64-2, which is the first to use them.
 - **Does:** reads all of `x86-64-win.cspec` and recovers parameters by position. What the reader
   does not take today, in the order the errors would come:
 

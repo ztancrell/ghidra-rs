@@ -215,9 +215,6 @@ impl Varnode {
     pub(crate) fn has(&self, f: VnFlags) -> bool {
         self.flags.has(f)
     }
-    pub(crate) fn is_free_or_input(&self) -> bool {
-        self.def.is_none()
-    }
     pub(crate) fn is_written(&self) -> bool {
         self.def.is_some()
     }
