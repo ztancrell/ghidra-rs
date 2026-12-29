@@ -1,11 +1,14 @@
 //! Locked prototypes (stage S6): what `parse line extern` gives a function
 //! (`FuncProto::setPieces`: input, output and model locked), parameter storage assigned by the
-//! model (`ParamListStandard::assignMap`, the fallback assignment of `assignAddressFallback` and
-//! `ParamEntry::getAddrBySlot`; x86's specs have no `<modelrule>`), and the locked paths of the
+//! model (`ParamListStandard::assignMap`: the `<rule>`s of `ModelRule::assignAddress`, then
+//! `assignAddressFallback` and `ParamEntry::getAddrBySlot`; the hidden return pointer), and the locked paths of the
 //! actions that read a prototype: `ActionPrototypeTypes`, `ActionFuncLink` (`funcLinkInput`,
 //! `funcLinkOutput`) and `FuncProto::characterizeAs*`/`possible*Param`.
 
-use super::fspec::{Containment, FuncProto, ModelId, ParamActive, ParamList, Storage, TypeClass};
+use super::fspec::{
+    AssignAction, Containment, FuncProto, ModelId, ModelRule, ParamActive, ParamEntry, ParamList, ProtoModel, Storage,
+    TypeClass,
+};
 use super::funcdata::{CallId, Funcdata};
 use super::infertypes::update_type;
 use super::opcode::Opcode;
@@ -22,6 +25,8 @@ pub(crate) struct Param {
     pub(crate) ty: TypeId,
     /// the parameter symbol's name lock (`ParameterPieces::namelock`; a record's `namelock`)
     pub(crate) name_locked: bool,
+    /// `isHiddenReturn`: the pointer to where the return value goes
+    pub(crate) hidden_ret: bool,
 }
 
 /// The locked part of a prototype: every parameter, the output and the model are locked
@@ -127,8 +132,13 @@ fn addr_by_slot(list: &ParamList, i: usize, slot: &mut i32, sz: i32, talign: i32
 /// Port of `ParamListStandard::assignAddressFallback` (fspec.cc:731-756; `matchExact` false):
 /// `status` has the slots used of each group, -1 for a group taken up; an exclusive entry (one
 /// without alignment) takes up all of its groups.
-fn assign(list: &ParamList, types: &TypeFactory, ty: TypeId, status: &mut [i32]) -> Result<Option<Storage>> {
-    let class = type_class(types, ty);
+fn assign_fallback(
+    list: &ParamList,
+    types: &TypeFactory,
+    class: TypeClass,
+    ty: TypeId,
+    status: &mut [i32],
+) -> Result<Option<Storage>> {
     let (sz, talign) = (types.align_size(ty) as i32, types.alignment(ty).map_err(LowlevelError)? as i32);
     for (i, e) in list.entries.iter().enumerate() {
         let grp = list.group(i);
@@ -144,56 +154,206 @@ fn assign(list: &ParamList, types: &TypeFactory, ty: TypeId, status: &mut [i32])
     Ok(None)
 }
 
-/// Port of `FuncProto::setPieces` for a `parse line extern` declaration: storage from the
-/// model (`assignParameterStorage`), everything locked.
+/// A return value or parameter with its storage (`ParameterPieces`).
+struct Piece {
+    /// none for a `void` output
+    storage: Option<Storage>,
+    ty: TypeId,
+    /// `ParameterPieces::hiddenretparm`
+    hidden_ret: bool,
+}
+
+/// What `assignAddress` answers (`AssignAction`'s response codes, modelrules.hh).
+enum Response {
+    /// `success`: the storage and the data-type in it (a pointer, for one passed by reference)
+    Success(Storage, TypeId),
+    Fail,
+    /// `hiddenret_specialreg`; with `void`, `hiddenret_specialreg_void`
+    HiddenRet {
+        void: bool,
+    },
+}
+
+/// The storage a model gives a prototype (`ProtoModel::assignParameterStorage`).
+struct Assigner<'a> {
+    model: &'a ProtoModel,
+    types: &'a mut TypeFactory,
+    /// the address size of the stack pointer's space (`getSpacebase`)
+    ptr_size: u32,
+}
+
+impl Assigner<'_> {
+    /// The filter of a rule: `SizeRestrictedFilter::filter`, `MetaTypeFilter::filter` and the
+    /// first test of `HomogeneousAggregate::filter` (modelrules.cc:331-352, 398-403, 471-476).
+    fn rule_takes(&self, r: &ModelRule, ty: TypeId) -> Result<bool> {
+        let (meta, size) = (self.types.meta(ty), self.types.size(ty));
+        let takes = match r.meta.as_deref() {
+            None => true,
+            Some("float") => meta == Meta::Float,
+            Some("struct") => meta == Meta::Struct,
+            Some("union") => meta == Meta::Union,
+            Some(_) if !matches!(meta, Meta::Array | Meta::Struct) => false,
+            Some(n) => return self.unported(&format!("the filter {n}")), // PrimitiveExtractor
+        };
+        Ok(takes && if r.sizes.is_empty() { (r.minsize..=r.maxsize).contains(&size) } else { r.sizes.contains(&size) })
+    }
+
+    fn unported<T>(&self, what: &str) -> Result<T> {
+        err(format!(
+            "prototype model {}: storage assigned by <rule> (ModelRule::assignAddress): {what} is not ported",
+            self.model.name
+        ))
+    }
+
+    /// Port of `ParamListStandard::assignAddress` (fspec.cc:768-787): the first rule that does not
+    /// fail decides (`ModelRule::assignAddress`, modelrules.cc:1795-1818), else the fallback.
+    fn assign_address(&mut self, list: &ParamList, ty: TypeId, status: &mut [i32]) -> Result<Response> {
+        for r in &list.rules {
+            if !self.rule_takes(r, ty)? {
+                continue;
+            }
+            if let Some(part) = &r.unported {
+                return self.unported(part);
+            }
+            match r.action {
+                AssignAction::HiddenReturn { voidlock } => return Ok(Response::HiddenRet { void: voidlock }),
+                AssignAction::ConvertToPointer => {
+                    // ConvertToPointer::assignAddress (modelrules.cc:821-835), on a copy of the
+                    // status that counts only when the rule succeeds
+                    let (pointer, mut used) = (self.pointer(ty), status.to_vec());
+                    match self.assign_address(list, pointer, &mut used)? {
+                        Response::Fail => {}
+                        found => {
+                            status.copy_from_slice(&used);
+                            return Ok(found);
+                        }
+                    }
+                }
+                _ => return self.unported("the action"), // has an `unported` part
+            }
+        }
+        let st = assign_fallback(list, self.types, type_class(self.types, ty), ty, status)?;
+        Ok(st.map_or(Response::Fail, |st| Response::Success(st, ty)))
+    }
+
+    fn pointer(&mut self, ty: TypeId) -> TypeId {
+        self.types.pointer(self.ptr_size, ty, 1)
+    }
+
+    /// Port of `ParamListStandardOut::assignMap` (fspec.cc:1561-1603): the output, and for a value
+    /// without storage of its own the hidden parameter: its data-type and whether it takes the
+    /// storage of the class `hiddenret`.
+    fn output(&mut self, ty: TypeId) -> Result<(Piece, Option<(TypeId, bool)>)> {
+        let piece = |storage, ty| Piece { storage, ty, hidden_ret: false };
+        if self.types.meta(ty) == Meta::Void {
+            return Ok((piece(None, ty), None));
+        }
+        let list = &self.model.output;
+        let mut status = vec![0; list.num_groups()];
+        let (special, void) = match self.assign_address(list, ty, &mut status)? {
+            Response::Success(st, ty) => return Ok((piece(Some(st), ty), None)),
+            Response::Fail => (false, false), // hiddenret_ptrparam
+            Response::HiddenRet { void } => (true, void),
+        };
+        let pointer = self.pointer(ty);
+        let out = if void {
+            piece(None, self.types.base(0, Meta::Void))
+        } else {
+            match self.assign_address(list, pointer, &mut status)? {
+                Response::Success(st, ty) => piece(Some(st), ty),
+                _ => return err("Cannot assign return value as a pointer"),
+            }
+        };
+        Ok((out, Some((pointer, special))))
+    }
+
+    /// Port of `ProtoModel::assignParameterStorage` (fspec.cc:2416-2443) with the
+    /// `HiddenReturnAction` every model has (modelrules.cc:1861-1903): the output, then the inputs,
+    /// the hidden return pointer the first of them, or the second after `this`.
+    fn parameter_storage(&mut self, output: TypeId, inputs: &[TypeId]) -> Result<(Piece, Vec<Piece>)> {
+        let model = self.model;
+        let (out, hidden) = self.output(output)?;
+        let list = &model.input;
+        let mut status = vec![0; list.num_groups()];
+        let mut pieces = Vec::new();
+        for (ty, hidden) in hidden.iter().map(|&(t, h)| (t, Some(h))).chain(inputs.iter().map(|&t| (t, None))) {
+            let found = if hidden == Some(true) {
+                assign_fallback(list, self.types, TypeClass::HiddenRet, ty, &mut status)?.map(|st| (st, ty))
+            } else {
+                match self.assign_address(list, ty, &mut status)? {
+                    Response::Success(st, ty) => Some((st, ty)),
+                    Response::Fail | Response::HiddenRet { .. } => None,
+                }
+            };
+            let Some((st, ty)) = found else {
+                return err(format!("Cannot assign parameter address for {}", self.types.print_raw(ty)));
+            };
+            pieces.push(Piece { storage: Some(st), ty, hidden_ret: hidden.is_some() });
+        }
+        // HiddenReturnAction::applyAfter: `swapMarkup` leaves the storage where it is
+        if let [first, second, ..] = &mut pieces[..] {
+            if first.hidden_ret && list.this_before_ret && model.has_this() {
+                std::mem::swap(&mut first.storage, &mut second.storage);
+                std::mem::swap(first, second);
+                for p in [first, second] {
+                    let size = self.types.align_size(p.ty);
+                    if let Some(Storage::Space { size: s, .. } | Storage::Stack { size: s, .. }) = &mut p.storage {
+                        *s = size;
+                    }
+                }
+            }
+        }
+        Ok((out, pieces))
+    }
+}
+
+/// Port of `FuncProto::setPieces` for a `parse line extern` declaration (`updateAllTypes`,
+/// fspec.cc:4125-4160): storage from the model, everything locked. A parameter without storage is
+/// an error here, where the C++ goes on with `error_inputparam`.
 pub(crate) fn lock_prototype(
-    arch: &Arch,
+    arch: &mut Arch,
     model: Option<&str>,
     output: (String, TypeId),
     inputs: Vec<(String, TypeId)>,
     dotdotdot: bool,
 ) -> Result<FuncProto> {
-    let models = &arch.spec.models;
+    let ptr_size = arch.spec.stack_pointer.2;
+    let Arch { spec, types, .. } = arch;
+    let models = &spec.models;
     let id: ModelId = match model {
         Some(n) => models.find(n)?,
         None => models.default,
     };
-    let m = models.get(id);
-    // ParamListStandard::assignAddress tries the model rules first (fspec.cc:778-782)
-    if !m.input.rules.is_empty() || !m.output.rules.is_empty() {
+    let model = models.get(id);
+    // lean: `ParamEntry::getAddrBySlot` right-justifies in a big-endian list, `addr_by_slot` does
+    // not. Upgrade: port it with a big-endian target whose rules are ported
+    if model.input.big_endian && !(model.input.rules.is_empty() && model.output.rules.is_empty()) {
         return err(format!(
-            "prototype model {}: storage assigned by <rule> (ModelRule::assignAddress) is not ported",
-            m.name
+            "prototype model {}: storage assigned by <rule> (ModelRule::assignAddress) on a big-endian target is not ported",
+            model.name
         ));
     }
-    let types = &arch.types;
     let mut proto = FuncProto::default();
     proto.set_model(models, id);
     proto.unread = inputs.iter().chain([&output]).find_map(|p| types.alignment(p.1).err());
     if proto.unread.is_some() {
         return Ok(proto);
     }
-    let out_storage = if types.meta(output.1) == Meta::Void {
-        None
-    } else {
-        let mut status = vec![0; m.output.num_groups()];
-        let st = assign(&m.output, types, output.1, &mut status)?;
-        Some(st.ok_or_else(|| {
-            LowlevelError("a return value passed through a hidden pointer: not implemented in ghidra-rs yet".into())
-        })?)
-    };
-    let mut status = vec![0; m.input.num_groups()];
-    let mut params = Vec::new();
-    for (name, ty) in inputs {
-        let st = assign(&m.input, types, ty, &mut status)?
-            .ok_or_else(|| LowlevelError(format!("Cannot assign parameter address for {}", types.print_raw(ty))))?;
-        params.push(Param { name, storage: Some(st), ty, name_locked: false });
-    }
+    let (names, tys): (Vec<_>, Vec<_>) = inputs.into_iter().unzip();
+    let (out, pieces) = Assigner { model, types, ptr_size }.parameter_storage(output.1, &tys)?;
+    let mut names = names.into_iter();
+    let inputs = pieces
+        .into_iter()
+        .map(|Piece { storage, ty, hidden_ret }| {
+            let name = if hidden_ret { "rethidden".into() } else { names.next().unwrap_or_default() };
+            Param { name, storage, ty, name_locked: false, hidden_ret }
+        })
+        .collect();
     proto.model_locked = true;
     proto.locked = Some(Box::new(Locked {
-        inputs: params,
-        output_size_locked: types.meta(output.1) == Meta::Unknown,
-        output: Param { name: output.0, storage: out_storage, ty: output.1, name_locked: false },
+        inputs,
+        output_size_locked: types.meta(out.ty) == Meta::Unknown,
+        output: Param { name: output.0, storage: out.storage, ty: out.ty, name_locked: false, hidden_ret: false },
         dotdotdot,
     }));
     Ok(proto)
@@ -334,9 +494,11 @@ fn param_symbols(fd: &mut Funcdata, arch: &Arch, locked: &Locked) -> Result<()> 
             fd.localmap.add_locked_sym(offset, u64::from(size), true, sym);
         }
     }
-    if arch.spec.models.get(fd.proto.model.unwrap_or(arch.spec.models.default)).name == "__thiscall" {
-        if let Some(&first) = fd.symtab.category(LOCAL, 0).first() {
-            fd.symtab.set_this_pointer(first);
+    if arch.spec.models.get(fd.proto.model.unwrap_or(arch.spec.models.default)).has_this() {
+        // `this` comes after a hidden return pointer that is the first parameter
+        let this = usize::from(locked.inputs.first().is_some_and(|p| p.hidden_ret));
+        if let Some(&sym) = fd.symtab.category(LOCAL, 0).get(this) {
+            fd.symtab.set_this_pointer(sym);
         }
     }
     Ok(())
@@ -429,10 +591,14 @@ pub(crate) fn func_link(fd: &mut Funcdata, arch: &Arch, c: CallId) -> Result<boo
         // a storage the model assigned (`ParamEntry::getAddrBySlot`) makes no float extension
         // (`smallsize_floatext`, `constructFloatExtensionAddress`) yet; one of the facts is a
         // join the heritage extends (`Heritage::processJoins`)
-        if matches!(st, Storage::Space { .. })
-            && type_class(&fd.types, locked.output.ty) == TypeClass::Float
-            && fd.types.size(locked.output.ty) != 10
-        {
+        let model = arch.spec.models.get(model.unwrap_or(arch.spec.models.default));
+        let extends = |e: &ParamEntry| match (&e.storage, st) {
+            (Storage::Space { space: a, offset: x, .. }, Storage::Space { space: b, offset: y, size }) => {
+                e.float_ext && (a, x) == (b, y) && e.size as u32 != *size
+            }
+            _ => false,
+        };
+        if type_class(&fd.types, locked.output.ty) == TypeClass::Float && model.output.entries.iter().any(extends) {
             return err("a locked float return value needing an extension: not implemented in ghidra-rs yet");
         }
         if fd.types.meta(locked.output.ty) == Meta::Bool {
@@ -448,28 +614,63 @@ pub(crate) fn func_link(fd: &mut Funcdata, arch: &Arch, c: CallId) -> Result<boo
 mod tests {
     use super::*;
 
-    /// A model with `<group>`s and no `<rule>` (x86-64-win.cspec's, its rules dropped): the
-    /// parameters `(int, double, int, double)` lie in RCX, XMM1, R8 and XMM3, one position each.
-    #[test]
-    fn a_locked_parameter_takes_up_its_position() {
-        let (_, regs) = crate::decomp::cspec::tests::windows_spec();
+    const DECLS: &str =
+        "struct s3 { char a; char b; char c; }; struct s8 { int4 a; int4 b; }; struct s12 { int4 a; int4 b; int4 c; };";
+
+    /// The storage and data-type of the output and the inputs `decl` gets under the real
+    /// x86-64-win.cspec, as `<register>:<size> <type>`; a stack parameter as `stack<offset>`.
+    fn pieces(decl: &str) -> (String, Vec<String>) {
         let path = crate::lang::x86::X86_64_WIN.sla_path();
         let cspec = std::fs::read_to_string(path.with_file_name("x86-64-win.cspec")).unwrap();
         let sleigh = crate::sleigh::Sleigh::load(&path).unwrap();
         let mut arch = Arch::new(sleigh, crate::analysis::Image::default(), &cspec).unwrap();
-        let default = arch.spec.models.default;
-        let model = &mut arch.spec.models.list[default.0 as usize];
-        model.input.rules.clear();
-        model.output.rules.clear();
-        let (int, double) = (arch.types.base(4, Meta::Int), arch.types.base(8, Meta::Float));
-        let inputs = [int, double, int, double].map(|t| (String::new(), t)).to_vec();
-        let proto = lock_prototype(&arch, None, (String::new(), int), inputs, false).unwrap();
-        let got: Vec<_> = proto.locked.unwrap().inputs.into_iter().map(|p| p.storage.unwrap()).collect();
-        let want = [("RCX", 4), ("XMM1_Qa", 8), ("R8", 4), ("XMM3_Qa", 8)].map(|(n, size)| Storage::Space {
-            space: regs[n].0,
-            offset: regs[n].1,
-            size,
-        });
-        assert_eq!(got, want);
+        for d in DECLS.split_inclusive("};") {
+            crate::decomp::parse_line(&mut arch, d.trim(), &|_| None).unwrap();
+        }
+        let l = crate::decomp::parse_proto(&mut arch, decl).unwrap().locked.unwrap();
+        let (_, regs) = crate::decomp::cspec::tests::windows_spec();
+        let show = |p: &Param| match p.storage {
+            None => "none".to_string(),
+            Some(Storage::Stack { offset, size }) => format!("stack{offset}:{size}"),
+            Some(Storage::Space { space, offset, size }) => {
+                let names = ["RAX", "RCX", "RDX", "R8", "R9", "XMM0_Qa", "XMM1_Qa", "XMM2_Qa", "XMM3_Qa"];
+                let name = names.iter().find(|&&n| (regs[n].0, regs[n].1) == (space, offset)).unwrap();
+                format!("{name}:{size} {}", arch.types.print_raw(p.ty)).trim_end().to_string()
+            }
+            _ => panic!("{p:?}"),
+        };
+        (show(&l.output), l.inputs.iter().map(show).collect())
+    }
+
+    /// The parameters `(int, double, int, double)` lie in RCX, XMM1, R8 and XMM3, one position each;
+    /// a fifth goes to the stack, above the return address and the 32 bytes of the four.
+    #[test]
+    fn a_locked_parameter_takes_up_its_position() {
+        let (out, ins) = pieces("int4 f(int4 a, float8 b, int4 c, float8 d, int4 e)");
+        assert_eq!(out, "RAX:4 int4");
+        assert_eq!(ins, ["RCX:4 int4", "XMM1_Qa:8 float8", "R8:4 int4", "XMM3_Qa:8 float8", "stack40:4"]);
+        assert_eq!(pieces("float4 f(float4 a)"), ("XMM0_Qa:4 float4".into(), vec!["XMM0_Qa:4 float4".into()]));
+    }
+
+    /// `pointermax="8"` and the rule for 3, 5, 6 and 7 bytes: such a struct goes as a pointer.
+    #[test]
+    fn a_struct_goes_by_value_or_as_a_pointer() {
+        let (_, ins) = pieces("void f(s12 a, s8 b, s3 c)");
+        assert_eq!(ins, ["RCX:8 s12 *", "RDX:8 s8", "R8:8 s3 *"]);
+    }
+
+    /// A struct that RAX cannot return goes through a hidden first parameter; with `this`, the
+    /// pointer is the second (`thisbeforeretpointer`).
+    #[test]
+    fn a_hidden_return_moves_the_parameters() {
+        assert_eq!(pieces("s8 f(int4 a)"), ("RAX:8 s8".into(), vec!["RCX:4 int4".into()]));
+        for s in ["s12", "s3"] {
+            let (out, ins) = pieces(&format!("{s} f(int4 a, float8 b)"));
+            assert_eq!(out, format!("RAX:8 {s} *"));
+            assert_eq!(ins, [format!("RCX:8 {s} *"), "RDX:4 int4".into(), "XMM2_Qa:8 float8".into()]);
+        }
+        let (out, ins) = pieces("__thiscall s12 f(s8 *a, int4 b)");
+        assert_eq!(out, "RAX:8 s12 *");
+        assert_eq!(ins, ["RCX:8 s8 *", "RDX:8 s12 *", "R8:4 int4"]);
     }
 }

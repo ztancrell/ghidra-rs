@@ -132,6 +132,8 @@ pub(crate) struct ParamEntry {
     grouped: bool,
     /// `overlapping`: the groups are those of earlier entries
     overlapping: bool,
+    /// `smallsize_floatext` (`extension="float"`): a smaller value is extended to the whole entry
+    pub(crate) float_ext: bool,
     /// `extracheck_low`, `extracheck_high`: the least, the most significant part needs a check,
     /// as the other part is an earlier entry
     extracheck: (bool, bool),
@@ -168,7 +170,7 @@ impl TypeClass {
 }
 
 impl ParamEntry {
-    /// Port of `ParamEntry::decode`. (The `extension` attribute is checked but not kept:
+    /// Port of `ParamEntry::decode`. (Of the `extension` attribute only `float` is kept:
     /// TODO(S4) return recovery reads it, `smallsize_*ext`.)
     fn decode(el: &Element, regs: &SleighNames) -> Result<ParamEntry> {
         for attr in el.attr_names() {
@@ -203,6 +205,7 @@ impl ParamEntry {
             groups: Vec::new(),
             grouped: false,
             overlapping: false,
+            float_ext: el.attr("extension") == Some("float"),
             extracheck: (false, false),
         })
     }
@@ -352,23 +355,21 @@ pub(crate) struct ParamList {
     /// `killedbycall="true"`: a possible output is killed by the call (`autoKilledByCall`)
     pub(crate) killed_by_call: bool,
     /// `thisbeforeretpointer="true"`: `this` comes before a hidden return pointer
-    /// (`isThisBeforeRetPointer`; only the assignment of storage by a rule reads it)
-    #[cfg_attr(not(test), expect(dead_code, reason = "read by the storage of known prototypes, slice W64-2"))]
+    /// (`isThisBeforeRetPointer`)
     pub(crate) this_before_ret: bool,
     /// the `<rule>`s after the entries (`modelRules`), in order
     pub(crate) rules: Vec<ModelRule>,
 }
 
-/// Port of `ModelRule` (modelrules.cc) as far as the specs read here need it: the sizes of the
-/// data-type filter (`SizeRestrictedFilter`, `minsize`/`maxsize`) and one action, which is what
-/// `fillinOutputMap` goes by. The kind of the filter (checked by name, never evaluated), the
-/// qualifiers (`<varargs/>`: ARM.cspec) and the side effects (`<consume_extra/>`,
-/// `<extra_stack/>`, `<consume_remaining/>`) are decoded only: assigning storage to a prototype
-/// by the rules is not ported. Preconditions fail to decode.
+/// Port of `ModelRule` (modelrules.cc) as far as the specs read here need it: the data-type filter
+/// and one action. `fillinOutputMap` goes by the action alone; storage for a known prototype by
+/// all of it (`locked.rs`), which is ported for the actions `<convert_to_ptr/>` and
+/// `<hidden_return/>` and stops with an error at a rule with a part in `unported`. Preconditions fail
+/// to decode. Superseded: "assigning storage to a prototype by the rules is not ported".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ModelRule {
     pub(crate) minsize: u32,
-    /// 0: no size filtering (`SizeRestrictedFilter::filterOnSize`)
+    /// `i32::MAX` where the spec gives none (the constructor and decode of `SizeRestrictedFilter`)
     pub(crate) maxsize: u32,
     /// `sizes="3,5,6,7"`: the only sizes taken, ascending; empty without the attribute
     pub(crate) sizes: Vec<u32>,
@@ -376,6 +377,10 @@ pub(crate) struct ModelRule {
     /// `homogeneous-float-aggregate`; None: any data-type
     pub(crate) meta: Option<String>,
     pub(crate) action: AssignAction,
+    /// what the assignment of storage does not port of the rule, as the spec writes it: a
+    /// qualifier (`<varargs/>`: ARM.cspec), the action, or a side effect (`<consume_extra/>`,
+    /// `<extra_stack/>`, `<consume_remaining/>`)
+    pub(crate) unported: Option<String>,
 }
 
 /// The `AssignAction`s of a rule (`AssignAction::decodeAction`, modelrules.cc:651-687).
@@ -431,11 +436,12 @@ impl ModelRule {
     /// Port of `ModelRule::decode` (modelrules.cc:1820-1853) for the forms above: the filter,
     /// the action, then side effects.
     fn decode(el: &Element, list: &ParamList) -> Result<ModelRule> {
-        // the filter, then the qualifiers (QualifierFilter::decodeFilter: read over), the action
+        // the filter, then the qualifiers (QualifierFilter::decodeFilter), the action
         // and the side effects (AssignAction::decodeSideeffect)
         let Some((filter, rest)) = el.kids.split_first() else { return err("<rule>: no data-type filter") };
-        let qualifiers = rest.iter().take_while(|k| matches!(k.name.as_str(), "varargs" | "position" | "datatype_at"));
-        let Some((action, effects)) = rest[qualifiers.count()..].split_first() else {
+        let is_qualifier = |k: &&Element| matches!(k.name.as_str(), "varargs" | "position" | "datatype_at");
+        let qualifiers = rest.iter().take_while(is_qualifier).count();
+        let Some((action, effects)) = rest[qualifiers..].split_first() else {
             return err("<rule>: no action");
         };
         if filter.name != "datatype" {
@@ -443,16 +449,13 @@ impl ModelRule {
         }
         // DatatypeFilter::decodeFilter: `any` filters on the size alone (SizeRestrictedFilter), a
         // meta-type name on the meta-type too (MetaTypeFilter), `homogeneous-float-aggregate` on
-        // the members (HomogeneousAggregate). The kind is kept, not evaluated: storage is never
-        // assigned by a rule (`locked.rs` refuses a locked prototype of a model with rules) and
-        // `fillinOutputMap` reads the action alone
+        // the members (HomogeneousAggregate: not evaluated, see `locked.rs`)
         let meta = match filter.attr("name") {
             Some("any") => None,
             Some(n @ ("float" | "struct" | "union" | "homogeneous-float-aggregate")) => Some(n.to_string()),
             n => return err(format!("<rule>: the data-type filter {n:?} is not supported")),
         };
-        // AssignAction::decodeSideeffect: a side effect uses up resources where storage is
-        // assigned, so only its decoding is ported (ConsumeExtra::initializeEntries)
+        // AssignAction::decodeSideeffect: only the decoding is ported (ConsumeExtra::initializeEntries)
         for e in effects {
             match e.name.as_str() {
                 "consume_extra" => {
@@ -461,7 +464,7 @@ impl ModelRule {
                         return err("Could not find matching resources for action: consume_extra");
                     }
                 }
-                // ExtraStack, ConsumeRemaining (ARM.cspec): decoded only, as above
+                // ExtraStack, ConsumeRemaining (ARM.cspec)
                 "extra_stack" | "consume_remaining" => {}
                 n => return err(format!("<rule>: the side effect <{n}> is not supported")),
             }
@@ -479,6 +482,10 @@ impl ModelRule {
             }
             (minsize, maxsize) = (first, last);
         }
+        if maxsize == 0 {
+            maxsize = i32::MAX as u32; // no upper bound
+        }
+        let action_el = action;
         let action = match action.name.as_str() {
             // GotoStack::initializeEntry (modelrules.cc:755-761)
             "goto_stack" if list.has_stack() => AssignAction::GotoStack,
@@ -560,7 +567,13 @@ impl ModelRule {
             "consume" => AssignAction::Consume { class: TypeClass::parse(action.req("storage")?)? },
             n => return err(format!("<rule>: the action <{n}> is not supported")),
         };
-        Ok(ModelRule { minsize, maxsize, sizes, meta, action })
+        // the first part the assignment would come to: qualifiers, action, side effects
+        let unported = rest[..qualifiers]
+            .first()
+            .or(action.affects_fillin_output().then_some(action_el))
+            .or(effects.first())
+            .map(|k| format!("<{}>", k.name));
+        Ok(ModelRule { minsize, maxsize, sizes, meta, action, unported })
     }
 }
 
@@ -601,10 +614,11 @@ impl ParamList {
             let minsize = u32::try_from(pointermax + 1).map_err(|_| LowlevelError("pointermax out of range".into()))?;
             list.rules.push(ModelRule {
                 minsize,
-                maxsize: 0,
+                maxsize: i32::MAX as u32,
                 sizes: Vec::new(),
                 meta: None,
                 action: AssignAction::ConvertToPointer,
+                unported: None,
             });
         }
         Ok(list)
@@ -746,6 +760,11 @@ pub(crate) struct ProtoModel {
 }
 
 impl ProtoModel {
+    /// `hasThisPointer` (`ProtoModel::decode`: the model named `__thiscall`)
+    pub(crate) fn has_this(&self) -> bool {
+        self.name == "__thiscall"
+    }
+
     /// Port of `ProtoModel::decode` for a `<prototype>`. `retaddr` is the architecture's
     /// `<returnaddress>`, the model's return-address effect when it declares none.
     pub(crate) fn decode(el: &Element, regs: &SleighNames, retaddr: Option<&Storage>) -> Result<ProtoModel> {
@@ -2472,6 +2491,7 @@ mod tests {
             groups: Vec::new(),
             grouped: false,
             overlapping: false,
+            float_ext: false,
             extracheck: (false, false),
         }
     }
@@ -2578,6 +2598,9 @@ mod tests {
         let r = &spec.models.get(spec.models.default).input.rules[0];
         assert_eq!((r.minsize, r.maxsize, &r.sizes[..]), (3, 7, &[3, 5, 6, 7][..]));
         assert_eq!((r.meta.as_deref(), r.action), (Some("struct"), AssignAction::ConvertToPointer));
+        // `pointermax="8"`: a rule for 9 bytes and more
+        let r = &spec.models.get(spec.models.default).input.rules[1];
+        assert_eq!((r.minsize, r.maxsize, r.meta.as_deref()), (9, i32::MAX as u32, None));
     }
 
     /// The same trials of a sub-function call (`recoversubcall`): the unreferenced first stack

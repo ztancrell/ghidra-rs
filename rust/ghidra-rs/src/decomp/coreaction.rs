@@ -2786,8 +2786,8 @@ pub(crate) fn input_prototype(fd: &mut Funcdata, arch: &Arch) -> Result<i32> {
             let sym = fd.symtab.add_symbol(LOCAL, "", Some(ty), None, Some(entry))?;
             fd.symtab.set_category(sym, 0, count as u32);
         }
-        // updateThisPointer (no ported path makes a hidden return parameter)
-        if models.get(model).name == "__thiscall" {
+        // updateThisPointer (a recovered prototype has no hidden return parameter)
+        if models.get(model).has_this() {
             if let Some(&first) = fd.symtab.category(LOCAL, 0).first() {
                 fd.symtab.set_this_pointer(first);
             }
