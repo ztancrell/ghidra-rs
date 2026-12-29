@@ -100,7 +100,10 @@ No prototype matches before, because Java's Decompiler Parameter ID is not porte
 **Damaged files**: 15,000 variants of 2 PDBs (cut short, or a byte changed), read and applied: no
 panic, the longest 14 ms. `cargo test` runs 1,000 (`PDB_DAMAGE=<n>` for more).
 
-**Without a PDB**: MERCS2
+**Without a PDB** nothing changes: mercs2 (`analyze --gdt windows_vs12_32.gdt`) gives the same 23,335
+functions, 227,849 references and 647,135 lines of facts as master `0f7747edaf`, and so do the four samples
+without theirs. Of 100 mercs2 functions printed with those facts by both binaries, 95 print the same C, 4
+fail in the same way, and 1 that failed on master prints.
 
 ## Not ported
 
