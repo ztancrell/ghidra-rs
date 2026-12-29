@@ -11,7 +11,7 @@ use super::fspec::ParamTrial;
 use super::op::{OpFlags, OpId, SeqNum};
 use super::opcode::{Opcode, RawForm, Sizes};
 use super::varnode::{Space, VarnodeId};
-use super::{err, Arch, Funcdata, Result};
+use super::{err, raw_addr, Arch, Funcdata, Result};
 use std::fmt::Write as _;
 
 /// The output text and the stream's current base.
@@ -33,10 +33,10 @@ impl Out {
         self.hex = false;
         self.num(n);
     }
-    /// `AddrSpace::printRaw` for a 4-byte space: `0x` and eight hex digits, leaving hex on.
+    /// `AddrSpace::printRaw` ([`raw_addr`]), leaving hex on.
     fn addr(&mut self, a: u64) {
         self.hex = true;
-        let _ = write!(self.s, "0x{a:08x}");
+        self.s.push_str(&raw_addr(a));
     }
     /// `operator<<(SeqNum)`
     fn seq(&mut self, seq: SeqNum) {
@@ -189,7 +189,7 @@ impl<'a> Printer<'a> {
                 0
             }
             Space::Stack => {
-                self.out.str(&format!("s0x{:08x}", v.offset));
+                self.out.str(&format!("s{}", raw_addr(v.offset)));
                 self.arch.pointer_size()
             }
         };

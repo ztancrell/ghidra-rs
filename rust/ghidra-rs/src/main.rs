@@ -1160,7 +1160,7 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
         // a function by its export, or by its address
         let names: std::collections::HashMap<u64, &str> = img.exports.iter().map(|(a, n)| (*a, n.as_str())).collect();
         let name = |f: u64| match names.get(&f) {
-            Some(n) => scripts::demangle(n).unwrap_or_else(|_| n.to_string()),
+            Some(n) => scripts::demangle(n, 8 * img.ptr_size()).unwrap_or_else(|_| n.to_string()),
             None => format!("FUN_{f:08x}"),
         };
         let text = analysis::classes::write(&img, &an.rtti, &name);

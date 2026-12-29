@@ -10,7 +10,7 @@ use super::op::{OpFlags, OpId, PcodeOp, SeqNum};
 use super::opcode::Opcode;
 use super::transform::LanedRegister;
 use super::varnode::{LocKey, Space, Varnode, VarnodeId, VnFlags, CONST_SPACE};
-use super::{err, flow, stdsort, Arch, LowlevelError, Result};
+use super::{err, flow, raw_addr, stdsort, Arch, LowlevelError, Result};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -664,10 +664,10 @@ impl Funcdata {
     fn set_def(&mut self, vn: VarnodeId, op: OpId) -> Result<()> {
         // Varnode::setDef
         if self.vn(vn).is_constant() {
-            return err(format!("Assignment to constant at r0x{:08x}", self.op(op).seq.addr));
+            return err(format!("Assignment to constant at r{}", raw_addr(self.op(op).seq.addr)));
         }
         if !self.vn(vn).is_free() {
-            return err(format!("Defining varnode which is not free at 0x{:08x}", self.op(op).seq.addr));
+            return err(format!("Defining varnode which is not free at {}", raw_addr(self.op(op).seq.addr)));
         }
         self.loc_del(vn);
         self.vn_mut(vn).def = Some(op);

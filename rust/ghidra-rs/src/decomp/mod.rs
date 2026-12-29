@@ -77,6 +77,7 @@ pub(crate) use inject::callfixup_pcode;
 pub use print::print_raw;
 pub(crate) use printc::is_string;
 pub use printc::print_c;
+pub(crate) use printc::raw_addr;
 
 /// The jump tables the decompiler recovers in the function at `entry` (`Funcdata::followFlow`
 /// with its jump-table recovery): the address of each indirect jump and the addresses its
@@ -84,7 +85,7 @@ pub use printc::print_c;
 /// (DecompilerSwitchAnalysisCmd, `HighFunction.getJumpTables`).
 pub fn jump_tables(arch: &mut Arch, entry: u64) -> Result<Vec<(u64, Vec<u64>)>> {
     if !arch.functions.contains_key(&entry) {
-        arch.add_function(entry, format!("func_0x{entry:08x}"));
+        arch.add_function(entry, format!("func_{}", raw_addr(entry)));
     }
     let mut fd = Funcdata::new(entry);
     fd.types = arch.types.clone();
@@ -319,6 +320,7 @@ impl Arch {
         if let Some(m) = &spec.align_map {
             type_factory.align_map = m.clone();
         }
+        (type_factory.size_of_int, type_factory.size_of_long) = (spec.int_size, spec.long_size);
         let incidental = sleigh.incidental.iter().map(|n| names.register(n)).collect::<Result<_>>()?;
         // SleighArchitecture::buildSymbols (sleigh_arch.cc:265-319): each `<symbol>` of the
         // processor spec's `<default_symbols>` is a symbol of the global scope, at its address

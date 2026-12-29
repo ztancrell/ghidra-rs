@@ -172,7 +172,8 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
 - `ghidra-rs/src/strings.rs`: Ghidra's ASCII Strings analyzer (the string search and the
   trigram model's score), for `analyze --facts` (stage S10, slice 3).
 - `ghidra-rs/src/fid.rs`: Function ID: the FID hasher, a reader for Ghidra's `.fidbf`
-  databases, and FID's matching and naming.
+  databases, and FID's matching and naming, for 32-bit and 64-bit Windows programs
+  (`../docs/ports/fid64.md`).
 - `ghidra-rs/tests/fid.rs`: the FID hash of a known CRT function, and its record in Ghidra's
   databases (skipped when they are not installed).
 - `ghidra-rs/src/mdmang.rs`: Ghidra's Microsoft demangler (`MDMang`) and the name parts of
@@ -244,6 +245,8 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
 - `tools/decomp-diff.sh`: runs a corpus on both decompilers and compares; `tools/decomp-show.sh`,
   `tools/decomp-rank.sh`, `tools/decomp-bisect.sh`: the S2 debugging tools (verbose diff,
   easy-first order, first differing step; see "Debugging tools").
+- `tools/prelude-addr.awk`: the name `load function` takes for an address of a prelude, for `decomp-diff.sh`,
+  `decomp-status.sh` and `ghidra-diff.sh`; the addresses of a corpus file, for `breadth.sh draw`.
 - `tools/mac/run.sh <worktree>`: fmt, clippy and all tests of a worktree's HEAD on the MacBook, about 2 minutes
   (`check.sh` and `one.sh` beside it run there). Java runs, comparisons and timings stay on the desktop.
 - `tools/hatred-java-run.sh`: Java 12.3 on Hatred in one headless run, the facts and the C of a
@@ -495,10 +498,11 @@ analyzed; `--abi-callers`, `--store`, `--facts` and `--decomp-prelude` do not ta
 ([docs/ports/macho.md](../docs/ports/macho.md)).
 
 A 64-bit PE of x86-64 (PE32+) is loaded as Java's import loads it, with the compiler spec Java
-gives it by its compiler and the functions of its exception directory, and analyzed. `edit`,
-`export`, `--store` and `--abi-callers` take a 32-bit PE only; `--facts` takes a PE32+ of the
-`windows` and `clangwindows` compiler specs, not MinGW's (Superseded: "`--facts` takes a 32-bit PE
-only"); `--decomp-prelude` does not take a PE32+ of the `windows` compiler spec. An i386 ELF is loaded with its dynamic
+gives it by its compiler and the functions of its exception directory, and analyzed.
+`--decomp-prelude` and `decompile` take one too. `--facts` takes a PE32+ of the `windows` and
+`clangwindows` compiler specs, not MinGW's. `edit`, `export`, `--store` and `--abi-callers` take a
+32-bit PE only. Superseded: "`--facts` takes a 32-bit PE only", "`--decomp-prelude` does not take a
+PE32+ of the `windows` compiler spec". An i386 ELF is loaded with its dynamic
 relocations and analyzed, no more ([docs/ports/pe64.md](../docs/ports/pe64.md)). Superseded:
 "`analyze <pe32|elf64|...>`" without `pe64` and `i386-elf`.
 
@@ -666,6 +670,11 @@ and writes its results to the `fid` and `name` columns (`ghidra-rs/src/fid.rs`):
 
 - Databases: every `*_x86.fidbf` (vs2012, vs2015, vs2017, vs2019, vsOlder) in
   `/opt/ghidra/Ghidra/Features/FunctionID/data`, or in the directory `GHIDRA_RS_FID` names.
+  Superseded (2026-12-29): "every `*_x86.fidbf`". The databases are the ones Java opens for
+  the program: those with a library of its language and compiler spec (`FidFilter`). A 32-bit
+  PE of Visual Studio takes the same five; a 64-bit one takes the five `*_x64.fidbf`
+  (`../docs/ports/fid64.md`, which also has the rules of the hash, the relations and the names
+  that were added for both sizes).
   They are read in place: a `.fidbf` is a Ghidra buffer file (`LocalBufferFile`: a header
   block, then 16 KB blocks with a 5-byte prefix) holding Ghidra DB tables (`DBParms` gives the
   master table, whose records give each table's B-tree root; long-key interior, fixed- and
@@ -3774,7 +3783,8 @@ Merged with `m3-cast` on `m3-s9` (2026-11-15): M8 the 51 checks other than `pc-r
   fails loudly on any type that `needsResolution`, not only a union (`getTypeReadFacing`).
 - `print C` prints the `U` of a constant `setcasts` marks `isUnsignedPrint` (cleared when
   printed signed, as `pushConstant`); a constant marked `isLongPrint` fails loudly (the suffix
-  depends on the data organization's long size, not ported); a CAST op fails loudly. (Superseded: printed since slice 2.)
+  depends on the data organization's long size, not ported); a CAST op fails loudly. (Superseded: printed since slice 2.
+  Superseded (2026-12-29): `isLongPrint` prints `L`, or `LL` where `long` is as big as `int`, by the `.cspec`'s sizes.)
 - Checks `pcc-r`, `pcc-t` (`bars.sh`): `pc-r`, `pc-t` with `setcasts` on.
 
 Numbers (functions the reference finishes): M8 all 51 checks before `pc-*` identical, `pc-*`
@@ -6901,7 +6911,8 @@ Analysis on x86-64 (`Analysis::run` with `Image::elf64`):
 - not run: the RTTI analyzer (MSVC's: RttiAnalyzer.canAnalyze takes Visual Studio and clang PE
   files only; Java 12.3 has no analyzer for GCC's RTTI or vtables, its
   RecoverClassesFromRTTIScript is a script, not auto-analysis), X86 Function Callee Purge (Java's `canAnalyze` refuses 64-bit), Function ID (the
-  databases are x86:LE:32's). Not ported: purges from data-type archives, DWARF, the
+  databases are x86:LE:32's; Superseded, 2026-12-29: five are x86:LE:64's, made for the compiler
+  spec `windows`, so none is opened for gcc's: `../docs/ports/fid64.md`). Not ported: purges from data-type archives, DWARF, the
   relocation guide of Create Address Tables (AddressTable.getEntry takes only relocated words
   where the program has relocations), the Disassembler's thunk-aware no-return test
   (isNoReturnCall reads Function.hasNoReturn, which follows a thunk, FunctionDB.java:1217-1222;
@@ -7256,7 +7267,8 @@ every function. What it needed:
   `goto_stack`, `join_dual_class`, `hidden_return`, `convert_to_ptr`; return recovery goes
   through `ParamListStandardOut::fillinMap`'s rule path. Storage assigned by a rule
   (`ModelRule::assignAddress`, so locked prototypes) fails loudly; a model using what is not
-  ported (MSABI: `<group>`, `pointermax`) fails when chosen;
+  ported (MSABI: `<group>`, `pointermax`) fails when chosen. Superseded (2026-12-29): `<group>`
+  and `pointermax` are read, so MSABI is; a locked prototype of it still fails loudly;
 - `goto [..]`, `call [..]`, `return [..]` in p-code snippets (the `x86_*_thunk` callfixups);
 - `print raw` and heritage's SUBPIECE offsets sized by the address size (8), not 4.
 

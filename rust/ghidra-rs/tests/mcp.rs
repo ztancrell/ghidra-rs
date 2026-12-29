@@ -147,3 +147,47 @@ fn an_edit_whose_decompile_fails_is_undone() {
     let r = session(&[("open", format!("{{\"path\":\"{}\"}}", exe.display())), retype]);
     assert!(!failed(&r[1]) && r[1].contains("uint4 param_1"), "{}", r[1]);
 }
+
+/// An ELF64 of one function above 4 GB, `CALL $+5; RET` at its entry 0x140001280: the list prints
+/// the address in 9 digits, the name `func_0x000140001280` has 12, and the printed one finds it.
+#[test]
+fn functions_filter_takes_the_printed_address() {
+    let mut b = vec![0u8; 0x1000];
+    let mut put = |at: usize, bytes: &[u8]| b[at..at + bytes.len()].copy_from_slice(bytes);
+    put(0, b"\x7fELF\x02\x01\x01"); // 64-bit, little endian
+    put(0x10, &[2, 0, 0x3e, 0, 1]); // ET_EXEC, x86-64
+    put(0x18, &0x1_4000_1280u64.to_le_bytes()); // entry point
+    put(0x20, &[0x40]); // program headers
+    put(0x34, &[0x40, 0, 0x38, 0, 1, 0, 0x40]); // header sizes, one program header
+    put(0x40, &[1, 0, 0, 0, 5]); // PT_LOAD, read and execute, from file offset 0
+    put(0x50, &0x1_4000_1000u64.to_le_bytes());
+    put(0x58, &0x1_4000_1000u64.to_le_bytes());
+    put(0x60, &0x1000u64.to_le_bytes());
+    put(0x68, &0x1000u64.to_le_bytes());
+    put(0x70, &0x1000u64.to_le_bytes());
+    put(0x280, &[0xe8, 0, 0, 0, 0, 0xc3]);
+    // the section headers: none, .text, .shstrtab
+    put(0x28, &0x300u64.to_le_bytes());
+    put(0x3c, &[3, 0, 2]);
+    put(0x2c0, b"\0.text\0.shstrtab\0");
+    put(0x340, &[1, 0, 0, 0, 1, 0, 0, 0, 6]); // PROGBITS, allocated and executable
+    put(0x350, &0x1_4000_1280u64.to_le_bytes());
+    put(0x358, &0x280u64.to_le_bytes());
+    put(0x360, &6u64.to_le_bytes());
+    put(0x380, &[7, 0, 0, 0, 3]); // STRTAB
+    put(0x398, &0x2c0u64.to_le_bytes());
+    put(0x3a0, &17u64.to_le_bytes());
+    let exe = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mcp-high.elf");
+    std::fs::write(&exe, b).unwrap();
+    let list = |filter: &str| ("functions", format!("{{\"filter\":\"{filter}\"}}"));
+    let r = session(&[
+        ("open", format!("{{\"path\":\"{}\"}}", exe.display())),
+        list("0x140001280"),
+        list("0X140001280"),
+        list("0x140001281"),
+        list("140001281"),
+    ]);
+    assert!(!failed(&r[0]), "{}", r[0]);
+    assert!(r[1].contains("0x140001280 ") && r[2].contains("0x140001280 "), "{r:?}");
+    assert!(r[3].contains("no functions match") && r[4].contains("no functions match"), "{r:?}");
+}

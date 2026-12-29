@@ -125,6 +125,16 @@ pub(crate) struct ParamEntry {
     /// `maxsize`: the size of the slot
     pub(crate) size: i32,
     pub(crate) align: i32,
+    /// `groupSet`: the resource groups the entry uses up, sorted. The entries of a `<group>`
+    /// share one; an entry over earlier ones (a join, an overlap) has all of theirs
+    pub(crate) groups: Vec<usize>,
+    /// `is_grouped`: the entry is in a `<group>`
+    grouped: bool,
+    /// `overlapping`: the groups are those of earlier entries
+    overlapping: bool,
+    /// `extracheck_low`, `extracheck_high`: the least, the most significant part needs a check,
+    /// as the other part is an earlier entry
+    extracheck: (bool, bool),
 }
 
 /// `type_class` (`string2typeclass`): which data types a parameter entry takes.
@@ -190,7 +200,110 @@ impl ParamEntry {
             size,
             // ParamEntry::decode: an alignment equal to the size means none
             align: if align == size { 0 } else { align },
+            groups: Vec::new(),
+            grouped: false,
+            overlapping: false,
+            extracheck: (false, false),
         })
+    }
+
+    /// `isExclusion`: the entry holds one parameter at a time (no alignment).
+    fn is_exclusion(&self) -> bool {
+        self.align == 0
+    }
+
+    /// The class the resource sections go by (`parsePentry`): an entry of a `<group>` counts as
+    /// general.
+    fn section_class(&self) -> TypeClass {
+        if self.grouped {
+            TypeClass::General
+        } else {
+            self.class
+        }
+    }
+
+    /// Port of the group part of the constructor, `ParamEntry::resolveJoin` and
+    /// `resolveOverlap` (fspec.cc:97-155): the entry's group is `group`, unless it lies over some of
+    /// the `earlier` entries, whose groups it then has.
+    fn resolve_groups(&mut self, group: usize, earlier: &[ParamEntry], big_endian: bool) -> Result<()> {
+        let mut set = Vec::new();
+        let (mut low, mut high) = (false, false);
+        if let Storage::Join(pieces) = &self.storage {
+            for (i, &(s, o, z)) in pieces.iter().enumerate() {
+                // findEntryByStorage: the last entry with the piece's address and size
+                let found = earlier.iter().rev().find(|e| {
+                    matches!(e.storage, Storage::Space { space, offset, .. } if (space, offset) == (s, o))
+                        && e.size as u32 == z
+                });
+                let Some(e) = found else { continue };
+                set.extend_from_slice(&e.groups);
+                *(if i == 0 { &mut low } else { &mut high }) = true;
+            }
+            if set.is_empty() {
+                return err("<pentry> join must overlap at least one previous entry");
+            }
+        } else {
+            let (_, base, size) = self.range();
+            let last = base.wrapping_add(size).wrapping_sub(1);
+            for e in earlier.iter().filter(|e| e.intersects(self)) {
+                let (_, ebase, esize) = e.range();
+                let elast = ebase.wrapping_add(esize).wrapping_sub(1);
+                if matches!(e.storage, Storage::Join(_)) || ebase < base || elast > last {
+                    return err("Illegal overlap of <pentry> in compiler spec");
+                }
+                if e.overlapping {
+                    continue; // its groups are those of entries seen already
+                }
+                set.extend_from_slice(&e.groups);
+                *(if (base == ebase) == big_endian { &mut low } else { &mut high }) = true;
+            }
+        }
+        set.sort_unstable();
+        self.overlapping = !set.is_empty();
+        self.groups = if set.is_empty() { vec![group] } else { set };
+        self.extracheck = (low, high);
+        Ok(())
+    }
+
+    /// Port of `ParamEntry::intersects` for the range of `other`, no join. As there, two ranges
+    /// that overlap in part do not count.
+    fn intersects(&self, other: &ParamEntry) -> bool {
+        let (_, off, size) = other.range();
+        let last = off.wrapping_add(size).wrapping_sub(1);
+        let meets = |base: u64, size: u64| {
+            let end = base.wrapping_add(size).wrapping_sub(1);
+            !(off < base && last < end || off > base && last > end)
+        };
+        match (&self.storage, &other.storage) {
+            (Storage::Join(pieces), Storage::Space { space, .. }) => {
+                pieces.iter().any(|&(s, o, z)| s == *space && meets(o, u64::from(z)))
+            }
+            (Storage::Space { space: a, offset, .. }, Storage::Space { space: b, .. }) => {
+                a == b && meets(*offset, self.size as u64)
+            }
+            (Storage::Stack { offset, .. }, Storage::Stack { .. }) => meets(*offset, self.size as u64),
+            _ => false,
+        }
+    }
+
+    /// Port of `ParamEntry::groupOverlap`: the two entries share a group.
+    fn group_overlap(&self, other: &ParamEntry) -> bool {
+        self.groups.iter().any(|g| other.groups.contains(g))
+    }
+
+    /// Port of `ParamEntry::orderWithinGroup`: two entries of a `<group>` differ in size or in
+    /// class, the general class last.
+    fn order_within_group(&self, later: &ParamEntry) -> Result<()> {
+        if later.minsize > self.size || self.minsize > later.size {
+            return Ok(());
+        }
+        if self.class == later.class {
+            return err("<pentry> tags within a group must be distinguished by size or type");
+        }
+        if self.class == TypeClass::General {
+            return err("<pentry> tags with a specific type must come before the general type");
+        }
+        Ok(())
     }
 
     /// `isStackSpill`: a stack entry with an alignment (it holds several slots).
@@ -238,6 +351,10 @@ pub(crate) struct ParamList {
     pub(crate) big_endian: bool,
     /// `killedbycall="true"`: a possible output is killed by the call (`autoKilledByCall`)
     pub(crate) killed_by_call: bool,
+    /// `thisbeforeretpointer="true"`: `this` comes before a hidden return pointer
+    /// (`isThisBeforeRetPointer`; only the assignment of storage by a rule reads it)
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by the storage of known prototypes, slice W64-2"))]
+    pub(crate) this_before_ret: bool,
     /// the `<rule>`s after the entries (`modelRules`), in order
     pub(crate) rules: Vec<ModelRule>,
 }
@@ -253,6 +370,8 @@ pub(crate) struct ModelRule {
     pub(crate) minsize: u32,
     /// 0: no size filtering (`SizeRestrictedFilter::filterOnSize`)
     pub(crate) maxsize: u32,
+    /// `sizes="3,5,6,7"`: the only sizes taken, ascending; empty without the attribute
+    pub(crate) sizes: Vec<u32>,
     /// the kind of the filter: a meta-type of a `MetaTypeFilter` (`float`, `struct`, `union`) or
     /// `homogeneous-float-aggregate`; None: any data-type
     pub(crate) meta: Option<String>,
@@ -289,6 +408,23 @@ impl AssignAction {
     fn affects_fillin_output(self) -> bool {
         !matches!(self, AssignAction::ConvertToPointer | AssignAction::HiddenReturn { .. })
     }
+}
+
+/// Port of `SizeRestrictedFilter::initFromSizeList` (modelrules.cc:294-319): a list of sizes
+/// with commas or blanks between them, sorted, each once.
+fn parse_size_list(text: &str) -> Result<Vec<u32>> {
+    let mut sizes = std::collections::BTreeSet::new();
+    let mut rest = text.trim_start();
+    while !rest.is_empty() {
+        rest = rest.strip_prefix(',').unwrap_or(rest).trim_start();
+        let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+        match rest[..digits].parse::<i32>() {
+            Ok(n) if n > 0 => sizes.insert(n as u32),
+            _ => return err("Bad filter size"),
+        };
+        rest = rest[digits..].trim_start();
+    }
+    Ok(sizes.into_iter().collect())
 }
 
 impl ModelRule {
@@ -330,15 +466,19 @@ impl ModelRule {
                 n => return err(format!("<rule>: the side effect <{n}> is not supported")),
             }
         }
-        if filter.attr("sizes").is_some() {
-            return err("<rule>: <datatype sizes=...> is not supported");
-        }
         let size = |n: &str| -> Result<u32> {
             filter.attr(n).map_or(Ok(0), |_| {
                 u32::try_from(filter.int(n)?).map_err(|_| LowlevelError(format!("<datatype>: {n} out of range")))
             })
         };
-        let (minsize, maxsize) = (size("minsize")?, size("maxsize")?);
+        let (mut minsize, mut maxsize) = (size("minsize")?, size("maxsize")?);
+        let sizes = filter.attr("sizes").map_or(Ok(Vec::new()), parse_size_list)?;
+        if let (Some(&first), Some(&last)) = (sizes.first(), sizes.last()) {
+            if (minsize, maxsize) != (0, 0) {
+                return err("Mixing \"sizes\" with \"minsize\" and \"maxsize\"");
+            }
+            (minsize, maxsize) = (first, last);
+        }
         let action = match action.name.as_str() {
             // GotoStack::initializeEntry (modelrules.cc:755-761)
             "goto_stack" if list.has_stack() => AssignAction::GotoStack,
@@ -420,13 +560,13 @@ impl ModelRule {
             "consume" => AssignAction::Consume { class: TypeClass::parse(action.req("storage")?)? },
             n => return err(format!("<rule>: the action <{n}> is not supported")),
         };
-        Ok(ModelRule { minsize, maxsize, meta, action })
+        Ok(ModelRule { minsize, maxsize, sizes, meta, action })
     }
 }
 
 impl ParamList {
-    /// Port of `ParamListStandard::decode`: the `<pentry>`s of `<input>`/`<output>`; with
-    /// `killedbycall="true"` each entry is also a killed-by-call effect.
+    /// Port of `ParamListStandard::decode`: the `<pentry>`s and `<group>`s of
+    /// `<input>`/`<output>`, then the `<rule>`s.
     fn decode(el: &Element, regs: &SleighNames, effects: &mut Vec<Effect>) -> Result<ParamList> {
         // `separatefloat="false"` puts every entry in one resource section; not ported
         if el.attr("separatefloat").is_some() && !el.flag("separatefloat") {
@@ -434,35 +574,24 @@ impl ParamList {
         }
         // the `<rule>`s come after every `<pentry>` (fspec.cc:1470-1494)
         let n = el.kids.iter().position(|k| k.name == "rule").unwrap_or(el.kids.len());
-        let entries = el.kids[..n]
-            .iter()
-            .map(|k| match k.name.as_str() {
-                "pentry" => ParamEntry::decode(k, regs),
-                n => err(format!("<{}>: <{n}> is not supported", el.name)),
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let mut list = ParamList {
+            entries: Vec::new(),
+            big_endian: regs.big_endian(),
+            killed_by_call: el.flag("killedbycall"),
+            this_before_ret: el.flag("thisbeforeretpointer"),
+            rules: Vec::new(),
+        };
+        for k in &el.kids[..n] {
+            match k.name.as_str() {
+                "pentry" => list.parse_pentry(k, regs, list.num_groups(), false, effects)?,
+                "group" => list.parse_group(k, regs, effects)?,
+                n => return err(format!("<{}>: <{n}> is not supported", el.name)),
+            }
+        }
         if el.kids[n..].iter().any(|k| k.name != "rule") {
             return err("<pentry> and <group> elements must come before any <modelrule>");
         }
         let pointermax = el.attr("pointermax").map_or(Ok(0), |_| el.int("pointermax"))?;
-        // parsePentry: the storage classes only go down, each change starting a resource section
-        let mut last = TypeClass::Class(4);
-        for e in &entries {
-            if last.rank() < e.class.rank() {
-                return err("parameter list entries must be ordered by storage class");
-            }
-            last = e.class;
-        }
-        if el.flag("killedbycall") {
-            effects
-                .extend(entries.iter().map(|e| Effect { storage: e.storage.clone(), kind: EffectKind::KilledByCall }));
-        }
-        let mut list = ParamList {
-            entries,
-            big_endian: regs.big_endian(),
-            killed_by_call: el.flag("killedbycall"),
-            rules: Vec::new(),
-        };
         for k in &el.kids[n..] {
             let rule = ModelRule::decode(k, &list)?;
             list.rules.push(rule);
@@ -470,17 +599,77 @@ impl ParamList {
         if pointermax > 0 {
             // a rule at the end converts a data-type too big to a pointer (fspec.cc:1497-1501)
             let minsize = u32::try_from(pointermax + 1).map_err(|_| LowlevelError("pointermax out of range".into()))?;
-            list.rules.push(ModelRule { minsize, maxsize: 0, meta: None, action: AssignAction::ConvertToPointer });
+            list.rules.push(ModelRule {
+                minsize,
+                maxsize: 0,
+                sizes: Vec::new(),
+                meta: None,
+                action: AssignAction::ConvertToPointer,
+            });
         }
         Ok(list)
     }
 
-    /// Port of `ParamListStandard::extractTiles`: the single-group entries of class `class`
-    /// (no `<group>` in the lists read here, so every non-join entry is an exclusion).
+    /// `numgroup`: the groups of the entries so far.
+    pub(crate) fn num_groups(&self) -> usize {
+        self.entries.iter().filter_map(|e| e.groups.last()).max().map_or(0, |g| g + 1)
+    }
+
+    /// Port of `ParamListStandard::parsePentry` (fspec.cc:1212-1239): one entry of the group
+    /// `group`. The storage classes only go down (an entry of a `<group>` is general); with
+    /// `killedbycall="true"` an entry is also a killed-by-call effect.
+    fn parse_pentry(
+        &mut self,
+        el: &Element,
+        regs: &SleighNames,
+        group: usize,
+        grouped: bool,
+        effects: &mut Vec<Effect>,
+    ) -> Result<()> {
+        let last = self.entries.last().map_or(TypeClass::Class(4), ParamEntry::section_class);
+        let mut e = ParamEntry::decode(el, regs)?;
+        e.grouped = grouped;
+        e.resolve_groups(group, &self.entries, self.big_endian)?;
+        if last.rank() < e.section_class().rank() {
+            return err("parameter list entries must be ordered by storage class");
+        }
+        if self.killed_by_call {
+            effects.push(Effect { storage: e.storage.clone(), kind: EffectKind::KilledByCall });
+        }
+        self.entries.push(e);
+        Ok(())
+    }
+
+    /// Port of `ParamListStandard::parseGroup` (fspec.cc:1245-1269): the entries of a `<group>`
+    /// share one group, so a parameter in one of them uses up the others.
+    fn parse_group(&mut self, el: &Element, regs: &SleighNames, effects: &mut Vec<Effect>) -> Result<()> {
+        let (group, start) = (self.num_groups(), self.entries.len());
+        for k in &el.kids {
+            if k.name != "pentry" {
+                return err(format!("<group>: expected a <pentry>, found <{}>", k.name));
+            }
+            self.parse_pentry(k, regs, group, true, effects)?;
+            let Some((e, earlier)) = self.entries[start..].split_last() else { continue };
+            if matches!(e.storage, Storage::Join(_)) {
+                return err("<pentry> in the join space not allowed in <group> tag");
+            }
+            // the C++ compares with the two entries before
+            earlier.iter().rev().take(2).try_for_each(|p| p.order_within_group(e))?;
+        }
+        Ok(())
+    }
+
+    /// Port of `ParamListStandard::extractTiles`: the exclusive, single-group entries of class
+    /// `class`.
     fn tiles(&self, class: TypeClass) -> Vec<usize> {
-        (0..self.entries.len())
-            .filter(|&i| self.entries[i].class == class && !matches!(self.entries[i].storage, Storage::Join(_)))
-            .collect()
+        let tile = |e: &ParamEntry| e.is_exclusion() && e.class == class && e.groups.len() == 1;
+        (0..self.entries.len()).filter(|&i| tile(&self.entries[i])).collect()
+    }
+
+    /// `useFillinFallback` negated (`ParamListStandardOut::initialize`): a rule can decide which
+    /// trials are the return value.
+    fn rules_fillin_output(&self) -> bool {
+        self.rules.iter().any(|r| r.action.affects_fillin_output())
     }
 
     /// `ParamEntry::isFirstInClass` (`resolveFirst`, fspec.cc:77-90): the first entry, or one of
@@ -580,7 +769,12 @@ impl ProtoModel {
             };
             match k.name.as_str() {
                 "input" => input = ParamList::decode(k, regs, &mut effects)?,
-                "output" => output = ParamList::decode(k, regs, &mut effects)?,
+                "output" => {
+                    output = ParamList::decode(k, regs, &mut effects)?;
+                    // ParamListStandardOut::initialize (fspec.cc:1605-1618), after the entries,
+                    // so it adds no effect
+                    output.killed_by_call |= !output.rules_fillin_output();
+                }
                 "unaffected" => add(EffectKind::Unaffected)?,
                 "killedbycall" => add(EffectKind::KilledByCall)?,
                 "returnaddress" => {
@@ -674,6 +868,8 @@ pub(crate) struct Models {
     pub(crate) unported: Vec<(String, String)>,
     /// the `UnknownProtoModel`s `createUnknownModel` made: copies of the default model
     pub(crate) unknown: Vec<ModelId>,
+    /// `<modelalias>`: each copy and the model it is a copy of (`getAliasParent`)
+    pub(crate) aliases: Vec<(ModelId, ModelId)>,
 }
 
 impl Models {
@@ -692,11 +888,15 @@ impl Models {
     }
 
     /// Port of `ProtoModel::isCompatible`: the same model, or one is the copy of the other
-    /// (`compatModel`). The only copies here are the facts' unknown models
-    /// (`createUnknownModel`, an `UnknownProtoModel` of the default model); the x86 cspec has no
-    /// `<modelalias>`.
+    /// (`compatModel`). The copies are the `<modelalias>`es of the spec and the facts' unknown
+    /// models (`createUnknownModel`, an `UnknownProtoModel` of the default model).
+    /// Superseded: "the x86 cspec has no `<modelalias>`": x86-64-win.cspec has two.
     pub(crate) fn is_compatible(&self, a: ModelId, b: ModelId) -> bool {
-        let copy_of = |m: ModelId| (self.unknown.contains(&m) && m != self.default).then_some(self.default);
+        let copy_of = |m: ModelId| {
+            let unknown = self.unknown.contains(&m) && m != self.default;
+            let alias = self.aliases.iter().find(|x| x.0 == m).map(|x| x.1);
+            unknown.then_some(self.default).or(alias)
+        };
         a == b || copy_of(a) == Some(b) || copy_of(b) == Some(a)
     }
 }
@@ -1225,36 +1425,10 @@ fn trial_order(list: &ParamList, a: &ParamTrial, b: &ParamTrial) -> std::cmp::Or
 }
 
 impl ParamList {
-    /// `ParamEntry::getGroup`: an entry's resource group (a join takes the group of the first
-    /// earlier entry among its pieces).
+    /// `ParamEntry::getGroup`: the (first) resource group of an entry. Superseded: the entry's
+    /// index, which is its group only without a `<group>` and without entries over others.
     pub(crate) fn group(&self, i: usize) -> usize {
-        if let Storage::Join(pieces) = &self.entries[i].storage {
-            for &(s, o, z) in pieces {
-                if let Some(j) =
-                    self.entries[..i].iter().position(|e| e.storage == Storage::Space { space: s, offset: o, size: z })
-                {
-                    return self.group(j);
-                }
-            }
-        }
-        i
-    }
-
-    /// `isParamCheckLow`/`isParamCheckHigh` of a join entry: which pieces have an entry of
-    /// their own (piece 0, the most significant, sets `extracheck_low`).
-    fn param_check(&self, i: usize) -> (bool, bool) {
-        let Storage::Join(pieces) = &self.entries[i].storage else { return (false, false) };
-        let (mut low, mut high) = (false, false);
-        for (k, &(s, o, z)) in pieces.iter().enumerate() {
-            if self.entries[..i].iter().any(|e| e.storage == Storage::Space { space: s, offset: o, size: z }) {
-                if k == 0 {
-                    low = true;
-                } else {
-                    high = true;
-                }
-            }
-        }
-        (low, high)
+        self.entries[i].groups[0]
     }
 
     /// Port of `ParamEntry::getContainer` (fspec.cc:296-331, little endian) for a range entry
@@ -1342,7 +1516,7 @@ impl ParamList {
         if active.trials.is_empty() {
             return;
         }
-        if !self.rules.iter().any(|r| r.action.affects_fillin_output()) {
+        if !self.rules_fillin_output() {
             return self.fillin_map_fallback(active, false);
         }
         for t in &mut active.trials {
@@ -1526,7 +1700,8 @@ impl ParamList {
         let (mut bestcover, mut bestclass) = (0, TypeClass::Ptr.rank());
         for e in 0..self.entries.len() {
             // not the first entry of its storage class (exclusion, one group)
-            if first_only && !self.first_in_class(e) && !matches!(self.entries[e].storage, Storage::Join(_)) {
+            let entry = &self.entries[e];
+            if first_only && !self.first_in_class(e) && entry.is_exclusion() && entry.groups.len() == 1 {
                 continue;
             }
             let mut putative = false;
@@ -1545,7 +1720,7 @@ impl ParamList {
                 continue;
             }
             active.sort_trials(self);
-            let (low, high) = self.param_check(e);
+            let (low, high) = self.entries[e].extracheck;
             let mut offmatch = 0;
             let mut k = 0;
             while k < active.trials.len() {
@@ -1825,6 +2000,8 @@ impl ParamList {
         if e.align != 0 {
             let base = self.base_in(i, space).unwrap_or(0);
             res += (off.wrapping_add(u64::from(skip)).wrapping_sub(base) as i32) / e.align;
+        } else if skip != 0 {
+            res = e.groups.last().map_or(res, |&g| g as i32);
         }
         res
     }
@@ -1833,22 +2010,24 @@ impl ParamList {
     fn possible_param_with_slot(&self, space: Space, off: u64, size: u32) -> Option<(i32, i32)> {
         let i = self.find_entry(space, off, size)?;
         let e = &self.entries[i];
-        let slotsize = if e.align == 0 { 1 } else { (size as i32 - 1) / e.align + 1 };
+        let slotsize = if e.is_exclusion() { e.groups.len() as i32 } else { (size as i32 - 1) / e.align + 1 };
         Some((self.get_slot(i, space, off, 0), slotsize))
     }
 
-    /// `resourceStart` (`parsePentry`): the first group of each run of entries of one storage
-    /// class, then the number of groups.
+    /// `resourceStart` (`parsePentry`): the number of groups before each run of entries of one
+    /// storage class (an entry of a `<group>` is general), then the number of all groups.
     fn resource_start(&self) -> Vec<usize> {
         let mut res = Vec::new();
-        let mut last = None;
-        for (i, e) in self.entries.iter().enumerate() {
-            if last != Some(e.class) {
-                res.push(self.group(i));
-                last = Some(e.class);
+        let mut last = TypeClass::Class(4);
+        let mut groups = 0;
+        for e in &self.entries {
+            if last != e.section_class() {
+                res.push(groups);
+                last = e.section_class();
             }
+            groups = groups.max(e.groups.last().map_or(0, |g| g + 1));
         }
-        res.push((0..self.entries.len()).map(|i| self.group(i) + 1).max().unwrap_or(0)); // numgroup
+        res.push(groups);
         res
     }
 
@@ -1962,14 +2141,15 @@ impl ParamList {
         Ok(res)
     }
 
-    /// Port of `ParamListStandard::markGroupNoUse` (an entry has one group here).
+    /// Port of `ParamListStandard::markGroupNoUse`: the other trials whose entries share a group
+    /// with the one of `keep` are no parameters.
     fn mark_group_no_use(&self, active: &mut ParamActive, keep: usize, start: usize) {
-        let Some(grp) = active.trials[keep].entry.map(|e| self.group(e)) else { return };
+        let Some(kept) = active.trials[keep].entry else { return };
         for i in start..active.trials.len() {
             if i == keep || active.trials[i].is_def_no_use() {
                 continue;
             }
-            if active.trials[i].entry.map(|e| self.group(e)) != Some(grp) {
+            if !active.trials[i].entry.is_some_and(|e| self.entries[e].group_overlap(&self.entries[kept])) {
                 break;
             }
             active.trials[i].mark_no_use();
@@ -1988,6 +2168,10 @@ impl ParamList {
             let Some(e) = t.entry else { break };
             if self.group(e) != group {
                 break;
+            }
+            // an entry over several groups is never the best
+            if self.entries[e].groups.len() > 1 {
+                continue;
             }
             let mut score = 0;
             if t.has(ParamTrial::ANCESTOR_REALISTIC) {
@@ -2285,19 +2469,18 @@ mod tests {
             minsize: 1,
             size: 4,
             align: 0,
+            groups: Vec::new(),
+            grouped: false,
+            overlapping: false,
+            extracheck: (false, false),
         }
     }
     fn stack() -> ParamEntry {
-        ParamEntry {
-            storage: Storage::Stack { offset: 4, size: 500 },
-            class: TypeClass::General,
-            minsize: 1,
-            size: 500,
-            align: 4,
-        }
+        ParamEntry { storage: Storage::Stack { offset: 4, size: 500 }, size: 500, align: 4, ..reg(0) }
     }
-    fn list(entries: Vec<ParamEntry>) -> ParamList {
-        ParamList { entries, big_endian: false, killed_by_call: false, rules: Vec::new() }
+    fn list(mut entries: Vec<ParamEntry>) -> ParamList {
+        entries.iter_mut().enumerate().for_each(|(i, e)| e.groups = vec![i]);
+        ParamList { entries, ..ParamList::default() }
     }
     fn trials(active: &[(Space, u64)]) -> ParamActive {
         let mut a = ParamActive::new(0);
@@ -2343,6 +2526,58 @@ mod tests {
                 (Space::Stack, 8, true, false),
             ]
         );
+    }
+
+    /// x86-64-win.cspec: a position is a general or a floating-point register. Reads of RCX,
+    /// XMM1, R8 and XMM3 are the parameters `(int, double, int, double)`; with RDX read too, but
+    /// not as a parameter, position 2 stays XMM1. Of RCX and XMM0, both read, one is a parameter.
+    /// Reads of XMM1 and XMM3 alone fill positions 1 and 3 with XMM0 and XMM2, as more are floats.
+    #[test]
+    fn a_windows_parameter_takes_one_register_of_its_position() {
+        let (spec, names) = super::super::cspec::tests::windows_spec();
+        let l = &spec.models.get(spec.models.default).input;
+        assert_eq!((0..9).map(|i| l.group(i)).collect::<Vec<_>>(), [0, 0, 1, 1, 2, 2, 3, 3, 4]);
+        assert_eq!(l.resource_start(), [0, 5]);
+        let run = |active: &[&str], inactive: &[&str]| {
+            let mut a = ParamActive::new(0);
+            for (n, on) in active.iter().map(|n| (n, true)).chain(inactive.iter().map(|n| (n, false))) {
+                let (space, off, size) = names[*n];
+                a.register_trial(Space::Sleigh(space), off, size);
+                if on {
+                    a.trials.last_mut().unwrap().mark_active();
+                }
+            }
+            l.fillin_map_input(&mut a).unwrap();
+            let name = |t: &ParamTrial| {
+                names
+                    .iter()
+                    .find(|(_, r)| (Space::Sleigh(r.0), r.1, r.2) == (t.space, t.off, t.size))
+                    .unwrap()
+                    .0
+                    .clone()
+            };
+            a.trials.iter().filter(|t| t.is_used()).map(name).collect::<Vec<_>>()
+        };
+        assert_eq!(run(&["RCX", "XMM1_Qa", "R8", "XMM3_Qa"], &[]), ["RCX", "XMM1_Qa", "R8", "XMM3_Qa"]);
+        assert_eq!(run(&["XMM3_Qa", "R8", "XMM1_Qa", "RCX"], &["RDX"]), ["RCX", "XMM1_Qa", "R8", "XMM3_Qa"]);
+        assert_eq!(run(&["RCX", "XMM0_Qa"], &[]), ["RCX"]);
+        assert_eq!(run(&["XMM1_Qa", "XMM3_Qa"], &[]), ["XMM0_Qa", "XMM1_Qa", "XMM2_Qa", "XMM3_Qa"]);
+    }
+
+    /// `initFromSizeList`: commas and blanks separate, the sizes come out sorted; a size of 0, a
+    /// comma without a size after it and other text are refused.
+    #[test]
+    fn the_size_list_of_a_filter() {
+        assert_eq!(parse_size_list("3,5,6,7").unwrap(), [3, 5, 6, 7]);
+        assert_eq!(parse_size_list(" 7 3 , 5,3 ").unwrap(), [3, 5, 7]);
+        assert_eq!(parse_size_list("").unwrap(), [0u32; 0]);
+        for bad in ["0", "3,", "3,,5", "3;5", "x"] {
+            assert!(parse_size_list(bad).is_err(), "{bad}");
+        }
+        let (spec, _) = super::super::cspec::tests::windows_spec();
+        let r = &spec.models.get(spec.models.default).input.rules[0];
+        assert_eq!((r.minsize, r.maxsize, &r.sizes[..]), (3, 7, &[3, 5, 6, 7][..]));
+        assert_eq!((r.meta.as_deref(), r.action), (Some("struct"), AssignAction::ConvertToPointer));
     }
 
     /// The same trials of a sub-function call (`recoversubcall`): the unreferenced first stack

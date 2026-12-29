@@ -48,7 +48,7 @@ draw)
         prelude
         src=$OUT/$name.prelude from="the functions its prelude maps with code"
     fi
-    all=$(awk '/^map function/ { if ($0 !~ /nocode/) print $3; next } /^0x/ { print $1 }' "$src")
+    all=$(awk -v list=1 -f "$rust/tools/prelude-addr.awk" "$src")
     pick=$(shuf -n "$n" --random-source=<(yes "${SEED:-20261205}") <<<"$all" | sort)
     {
         echo "# breadth-$name: $(basename "$bin") ($(wc -c < "$bin" | tr -d ' ') bytes, cksum $(cksum < "$bin" | cut -d' ' -f1)), $(wc -l <<<"$pick" | tr -d " ") of $(wc -l <<<"$all" | tr -d ' '):"

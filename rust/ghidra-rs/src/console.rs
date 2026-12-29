@@ -11,7 +11,7 @@
 
 use crate::analysis::{Analysis, Image, Section};
 use crate::decomp::action::{self, ActionTree, Outcome};
-use crate::decomp::{Arch, Funcdata, LowlevelError};
+use crate::decomp::{raw_addr, Arch, Funcdata, LowlevelError};
 use crate::lang::Language;
 use crate::sleigh::Sleigh;
 use std::collections::BTreeMap;
@@ -50,21 +50,22 @@ pub fn prelude(img: &Image, an: &Analysis, fid: &BTreeMap<u64, crate::fid::Appli
         false => sec.name == ".rdata",
     };
     for sec in img.sections.iter().filter(|s| marked(s)) {
-        let _ = writeln!(s, "readonly 0x{:08x}:{}", sec.addr, sec.data.len());
+        let _ = writeln!(s, "readonly {}:{}", raw_addr(sec.addr), sec.data.len());
     }
     let mut imports: Vec<_> = img.imports.iter().collect();
     imports.sort();
     for (slot, (_, name)) in imports {
-        let name = token(name);
-        let _ = writeln!(s, "map function 0x{slot:08x} {name} nocode");
-        let _ = writeln!(s, "map externalref 0x{slot:08x} 0x{slot:08x} {name}");
+        let (slot, name) = (raw_addr(*slot), token(name));
+        let _ = writeln!(s, "map function {slot} {name} nocode");
+        let _ = writeln!(s, "map externalref {slot} {slot} {name}");
     }
     let exports: BTreeMap<u64, &str> = img.exports.iter().map(|(a, n)| (*a, n.as_str())).collect();
     let overrides = crate::factsout::call_returns(img, an, fid);
     for &f in &an.funcs {
         let debug = crate::factsout::pdb_function_name(img, f);
         let name = debug.as_deref().or(fid.get(&f).map(|a| a.name.as_str())).or(exports.get(&f).copied());
-        let _ = writeln!(s, "map function 0x{f:08x}{}", name.map(|n| format!(" {}", token(n))).unwrap_or_default());
+        let _ =
+            writeln!(s, "map function {}{}", raw_addr(f), name.map(|n| format!(" {}", token(n))).unwrap_or_default());
         for a in an.bodies.get(&f).into_iter().flatten().filter(|a| overrides.contains(a)) {
             let _ = writeln!(s, "override flow 0x{a:x} callreturn");
         }
@@ -175,7 +176,7 @@ pub fn image_prelude(img: &Image, an: &Analysis, sl: &Sleigh) -> String {
     }
     for &f in &an.funcs {
         let name = an.ext_thunks.get(&f).and_then(|slot| img.imports.get(slot)).map(|(_, n)| format!(" {}", token(n)));
-        let _ = writeln!(s, "map function 0x{f:08x}{}", name.unwrap_or_default());
+        let _ = writeln!(s, "map function {}{}", raw_addr(f), name.unwrap_or_default());
         // a jump to another function is a call that returns (Java's CALL_RETURN override of
         // Shared Return Calls, `Analysis::call_return`), so flow stops there
         for a in an.bodies.get(&f).into_iter().flatten() {
@@ -188,7 +189,7 @@ pub fn image_prelude(img: &Image, an: &Analysis, sl: &Sleigh) -> String {
     // functions without code, after the thunks of the same name (`load function` finds the
     // first), so a jump there is no flow into unmapped bytes. A data import is left unmapped
     for x in img.externals.iter().filter(|x| x.func) {
-        let _ = writeln!(s, "map function 0x{:08x} {} nocode", x.addr, token(&x.name));
+        let _ = writeln!(s, "map function {} {} nocode", raw_addr(x.addr), token(&x.name));
     }
     s
 }
@@ -521,8 +522,8 @@ impl Console {
                     .stored_name(a)
                     .or(rest.get(1).map(|n| n.to_string()))
                     .or(listed.map(String::from))
-                    .unwrap_or_else(|| format!("func_0x{a:08x}"));
-                writeln!(out, "Function {name}: 0x{a:08x}").map_err(io)?;
+                    .unwrap_or_else(|| format!("func_{}", raw_addr(a)));
+                writeln!(out, "Function {name}: {}", raw_addr(a)).map_err(io)?;
                 // `IfcAddrrangeLoad`: the function joins the global scope (`addFunction`), where
                 // constants and variables at its address find it. One already mapped there stays
                 // (the C++ warns of the overlap and adds a second symbol; not ported)
@@ -538,7 +539,7 @@ impl Console {
                 let given = rest
                     .first()
                     .filter(|n| **n != "nocode")
-                    .map_or_else(|| format!("func_0x{a:08x}"), |n| n.to_string());
+                    .map_or_else(|| format!("func_{}", raw_addr(a)), |n| n.to_string());
                 // a name in the store wins; `load function` still finds the given one
                 let name = self.stored_name(a).unwrap_or_else(|| given.clone());
                 let arch = self.arch.as_mut().ok_or("map function: no program loaded")?;
@@ -555,7 +556,7 @@ impl Console {
             ["load", "function", name] if self.arch.is_some() => {
                 let a = *self.functions.get(*name).ok_or(format!("Unknown function name: {name}"))?;
                 let name = self.stored_name(a).unwrap_or_else(|| name.to_string());
-                writeln!(out, "Function {name}: 0x{a:08x}").map_err(io)?;
+                writeln!(out, "Function {name}: {}", raw_addr(a)).map_err(io)?;
                 self.flowed.insert(a);
                 self.select(a, name);
             }
@@ -859,7 +860,7 @@ impl Console {
                 };
                 store.comments.insert(at, text.join(" "));
                 self.save_store()?;
-                writeln!(out, "Comment set at 0x{at:08x}").map_err(io)?;
+                writeln!(out, "Comment set at {}", raw_addr(at)).map_err(io)?;
             }
             // `IfcMapaddress` on a stack address with a current function: a name- and
             // type-locked symbol of its local scope (`map address s0xffffffec int4 count`).

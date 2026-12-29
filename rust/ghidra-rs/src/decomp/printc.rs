@@ -140,6 +140,12 @@ pub(crate) fn raw_offset(size: u32, off: u64) -> String {
     format!("0x{off:0w$x}", w = 2 * sz as usize)
 }
 
+/// An address of the code space as `AddrSpace::printRaw` writes it: 8 hex digits below 4 GB, then
+/// 12, from 1 << 48 on 16. A 4-byte space has no address above 4 GB, so it needs no size.
+pub(crate) fn raw_addr(a: u64) -> String {
+    raw_offset(8, a)
+}
+
 /// `calc_mask`
 fn calc_mask(size: u32) -> u64 {
     if size >= 8 {
@@ -1766,10 +1772,7 @@ impl PrintC<'_> {
         // isUnsignedPrint and isLongPrint, set by setcasts (markExplicitUnsigned, markExplicitLongSize)
         let flags = vn.filter(|&v| !self.fd.vn(v).is_annotation()).map(|v| self.fd.vn(v));
         let mut force_unsigned = flags.is_some_and(|v| v.has(VnFlags::UNSIGNED_PRINT));
-        if flags.is_some_and(|v| v.has(VnFlags::LONG_PRINT)) {
-            // sizeSuffix comes from the data organization's long size, not ported
-            return err("print C: the long suffix of a constant (isLongPrint, sizeSuffix) is not ported");
-        }
+        let force_sized = flags.is_some_and(|v| v.has(VnFlags::LONG_PRINT));
         let mut negsign = false;
         if sign {
             let mask = calc_mask(size);
@@ -1794,6 +1797,10 @@ impl PrintC<'_> {
         t += &if hex { format!("0x{val:x}") } else { format!("{val}") };
         if force_unsigned {
             t.push('U');
+        }
+        if force_sized {
+            // `sizeSuffix` (PrintC::initializeFromArchitecture)
+            t.push_str(if self.fd.types.size_of_long == self.fd.types.size_of_int { "LL" } else { "L" });
         }
         self.push_atom(Atom::Text(t))
     }
@@ -2417,6 +2424,11 @@ mod tests {
         assert_eq!(raw_offset(8, 0x401000), "0x00401000");
         assert_eq!(raw_offset(8, 0x1_0000_0000), "0x000100000000");
         assert_eq!(raw_offset(8, 0x1_0000_0000_0000), "0x0001000000000000");
+        assert_eq!(raw_addr(0x401000), "0x00401000");
+        assert_eq!(raw_addr(0xffff_ffff), "0xffffffff");
+        assert_eq!(raw_addr(0x1_0000_0000), "0x000100000000");
+        assert_eq!(raw_addr(0x1_4000_1280), "0x000140001280");
+        assert_eq!(raw_addr(0xffff_ffff_ffff), "0xffffffffffff");
     }
 
     /// The tokens of the C++ `printDecimal` (libstdc++ `ostream << double`), printed by a

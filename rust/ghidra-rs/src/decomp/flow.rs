@@ -14,7 +14,7 @@ use super::jumptable::{self, Fail};
 use super::op::{Halt, OpFlags, OpId, SeqNum};
 use super::opcode::Opcode;
 use super::varnode::{Space, VarnodeId};
-use super::{action, err, Arch, LowlevelError, Result};
+use super::{action, err, raw_addr, Arch, LowlevelError, Result};
 use crate::sleigh::{Parse, PcodeError};
 use std::collections::BTreeMap;
 use std::collections::HashSet;
@@ -165,7 +165,7 @@ fn stack_loads(p: &Funcdata, flow: &HashSet<VarnodeId>, on_sp: impl Fn(&VarnodeI
 }
 
 fn ram_addr(a: u64) -> String {
-    format!("(ram,0x{a:08x})")
+    format!("(ram,{})", raw_addr(a))
 }
 
 /// The flow override `kind` of an instruction of the facts (stage S10) on its p-code, as Java
@@ -497,9 +497,9 @@ impl Flow<'_> {
             // there and answers nothing, a BadDataError in GhidraTranslate::oneInstruction, so
             // the flow is truncated there and the function goes on
             if self.arch.image.external_block.is_some_and(|(lo, hi)| (lo..=hi).contains(&addr)) {
-                return EmitError::BadData(format!("No pcode could be generated at address: r0x{addr:08x}"));
+                return EmitError::BadData(format!("No pcode could be generated at address: r{}", raw_addr(addr)));
             }
-            EmitError::Fatal(LowlevelError(format!("Unable to load 512 bytes at r0x{addr:08x}")))
+            EmitError::Fatal(LowlevelError(format!("Unable to load 512 bytes at r{}", raw_addr(addr))))
         })?;
         sl.decode(&mut self.parse, addr, bytes).map_err(EmitError::BadData)?;
         // oneInstruction's return value: the length with the delay slot instructions
@@ -511,7 +511,7 @@ impl Flow<'_> {
         if let Some(facts) = &self.arch.facts {
             for kind in facts.overrides(addr) {
                 call_return_override(&mut ops, kind, sl.spaces.get(sl.code_space() as usize).map_or(4, |s| s.size))
-                    .map_err(|e| EmitError::Fatal(LowlevelError(format!("{e} at r0x{addr:08x}"))))?;
+                    .map_err(|e| EmitError::Fatal(LowlevelError(format!("{e} at r{}", raw_addr(addr)))))?;
             }
         }
         self.fd.emit_pcode(addr, &ops).map_err(EmitError::Fatal)?;
@@ -1020,8 +1020,7 @@ impl Flow<'_> {
                 self.fd.warning("Call to offcut address within same function", opaddr);
                 continue;
             }
-            // `printRaw` of a 4-byte ram address
-            let pic = format!("Possible PIC construction at 0x{opaddr:08x}: Changing call to branch");
+            let pic = format!("Possible PIC construction at {}: Changing call to branch", raw_addr(opaddr));
             self.fd.warning_header(pic);
             self.fd.op_set_opcode(op, Opcode::Branch);
             let targ = self.target(addr)?;
