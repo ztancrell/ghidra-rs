@@ -11,6 +11,7 @@
 
 use super::*;
 use crate::decomp::infertypes::{array_nearest, sub_type, vn_type};
+use crate::decomp::raw_addr;
 use crate::decomp::types::{Kind, Meta, TypeId};
 
 /// `RulePtrsubUndo::MAX_TERMS`.
@@ -529,7 +530,7 @@ impl AddTree {
         }
         if !self.valid {
             let addr = op_addr(fd, self.base_op);
-            fd.warning_header(format!("Problems distributing in pointer arithmetic at 0x{addr:08x}"));
+            fd.warning_header(format!("Problems distributing in pointer arithmetic at {}", raw_addr(addr)));
             return Ok(true);
         }
         self.build_tree(fd)?;

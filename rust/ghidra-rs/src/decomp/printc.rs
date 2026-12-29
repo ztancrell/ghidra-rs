@@ -140,6 +140,12 @@ pub(crate) fn raw_offset(size: u32, off: u64) -> String {
     format!("0x{off:0w$x}", w = 2 * sz as usize)
 }
 
+/// An address of the code space as `AddrSpace::printRaw` writes it: 8 hex digits below 4 GB, then
+/// 12, from 1 << 48 on 16. A 4-byte space has no address above 4 GB, so it needs no size.
+pub(crate) fn raw_addr(a: u64) -> String {
+    raw_offset(8, a)
+}
+
 /// `calc_mask`
 fn calc_mask(size: u32) -> u64 {
     if size >= 8 {
@@ -2417,6 +2423,11 @@ mod tests {
         assert_eq!(raw_offset(8, 0x401000), "0x00401000");
         assert_eq!(raw_offset(8, 0x1_0000_0000), "0x000100000000");
         assert_eq!(raw_offset(8, 0x1_0000_0000_0000), "0x0001000000000000");
+        assert_eq!(raw_addr(0x401000), "0x00401000");
+        assert_eq!(raw_addr(0xffff_ffff), "0xffffffff");
+        assert_eq!(raw_addr(0x1_0000_0000), "0x000100000000");
+        assert_eq!(raw_addr(0x1_4000_1280), "0x000140001280");
+        assert_eq!(raw_addr(0xffff_ffff_ffff), "0xffffffffffff");
     }
 
     /// The tokens of the C++ `printDecimal` (libstdc++ `ostream << double`), printed by a

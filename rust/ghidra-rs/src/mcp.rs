@@ -11,6 +11,7 @@
 
 use crate::analysis::{Analysis, Flow};
 use crate::console::Console;
+use crate::decomp::raw_addr;
 use crate::json::{self, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -24,7 +25,7 @@ const PROTOCOL: &str = "2025-06-18";
 /// The tool schemas of `tools/list`, kept small (agents pay for them on every turn).
 const TOOLS: &str = r#"[
 {"name":"open","description":"Load and analyze a binary (PE32, ELF x86-64, PSP PRX). Replaces the open one. Edits go to the store file (made if missing), else last the session.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"store":{"type":"string"}},"required":["path"]}},
-{"name":"functions","description":"List functions: address, name, size in bytes. Optional name substring filter.","inputSchema":{"type":"object","properties":{"filter":{"type":"string"}}}},
+{"name":"functions","description":"List functions: address, name, size in bytes. Optional filter: part of a name, or the start of an address as listed (0x...).","inputSchema":{"type":"object","properties":{"filter":{"type":"string"}}}},
 {"name":"decompile","description":"C of the function at addr (hex).","inputSchema":{"type":"object","properties":{"addr":{"type":"string"}},"required":["addr"]}},
 {"name":"disasm","description":"n instructions from addr (hex); n defaults to 20.","inputSchema":{"type":"object","properties":{"addr":{"type":"string"},"n":{"type":"integer"}},"required":["addr"]}},
 {"name":"xrefs","description":"References to and from addr (hex); from a function entry, those of its body.","inputSchema":{"type":"object","properties":{"addr":{"type":"string"}},"required":["addr"]}},
@@ -231,7 +232,7 @@ impl Program {
     /// The function's name as the prelude mapped it.
     fn name(&self, f: u64) -> String {
         let named = self.console.arch().and_then(|a| a.function_name(f));
-        named.map_or_else(|| format!("func_0x{f:08x}"), String::from)
+        named.map_or_else(|| format!("func_{}", raw_addr(f)), String::from)
     }
 
     /// Bytes of a function's body instructions.
@@ -242,8 +243,10 @@ impl Program {
 
     fn functions(&self, filter: &str) -> String {
         let filter = filter.to_lowercase();
+        // a filter `0x...` also matches the address as the list prints it, from its start
+        let at = |f: u64| filter.starts_with("0x") && format!("0x{f:08x}").starts_with(&filter);
         let hits: Vec<(u64, String)> = (self.an.funcs.iter().map(|&f| (f, self.name(f))))
-            .filter(|(_, n)| n.to_lowercase().contains(&filter))
+            .filter(|(f, n)| at(*f) || n.to_lowercase().contains(&filter))
             .collect();
         let mut s = String::new();
         for (f, n) in hits.iter().take(MAX_LINES) {
