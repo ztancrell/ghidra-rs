@@ -15,9 +15,9 @@ export BIN PRELUDE TIMEOUT=${TIMEOUT:-120}
 export out=${OUT:?OUT}
 rm -rf "$out"
 mkdir -p "$out/c"
-grep '^map function' "$PRELUDE" | awk '{ print $3, ($4 == "" || $4 == "nocode") ? "func_" $3 : $4 }' > "$out/names"
+export prelude_addr=$rust/tools/prelude-addr.awk
 one() {
-    n=$(awk -v a="$1" '$1 == a { print $2; exit }' "$out/names")
+    n=$(awk -v a="$1" -f "$prelude_addr" "$PRELUDE")
     s=$(printf 'load file %s\nsource %s\nload function %s\ndecompile\nprint C\nquit\n' "$BIN" "$PRELUDE" "$n")
     timeout "$TIMEOUT" "$GHIDRA_RS" decompile -i <(echo "$s") </dev/null 2>&1 |
         sed -n -e '/^init> load function/,$p' -e '/^init> load function/,$!{/panicked at\|has overflowed its stack/p}' > "$out/c/$1"

@@ -56,6 +56,7 @@ fi
 export SLEIGHHOME=$root TIMEOUT=${TIMEOUT:-120}
 export BIN=${BIN:-$HOME/projects/mercs/mercs2-decomp/orig/Mercenaries2.analysis.exe}
 export PRELUDE=${PRELUDE:-$rust/target/decomp-check/mercs2.prelude}
+export prelude_addr=$rust/tools/prelude-addr.awk
 export out=${OUT:-$rust/target/ghidra-diff/$name}
 if [ "$ENGINE" = ref ]; then eng="$rust/target/decomp-build/decomp_dbg"; else eng="${GHIDRA_RS:-$rust/target/release/ghidra-rs} decompile"; fi
 export eng DECOMP_SKIP_ACTIONS=$SKIP
@@ -94,7 +95,8 @@ one() {
             echo "load addr $a"
         else
             echo "source $PRELUDE"
-            awk -v a="$(printf "0x%08x" "$a")" '$1 == "map" && $2 == "function" && $3 == a { n = ($4 == "" || $4 == "nocode") ? "func_" a : $4 } END { print (n == "" ? "load addr " a : "load function " n) }' "$PRELUDE"
+            n=$(awk -v a="$a" -f "$prelude_addr" "$PRELUDE")
+            if [ -n "$n" ]; then echo "load function $n"; else echo "load addr $(printf "0x%08x" "$a")"; fi
         fi
         printf 'decompile\nprint C\nquit\n'
     } > "$out/con/$a.script"
@@ -111,7 +113,8 @@ classify() {
         echo "load file $BIN"
         echo "source $PRELUDE"
         echo "option readonly off"
-        awk -v a="$(printf "0x%08x" "$a")" '$1 == "map" && $2 == "function" && $3 == a { n = ($4 == "" || $4 == "nocode") ? "func_" a : $4 } END { print (n == "" ? "load addr " a : "load function " n) }' "$PRELUDE"
+        n=$(awk -v a="$a" -f "$prelude_addr" "$PRELUDE")
+        if [ -n "$n" ]; then echo "load function $n"; else echo "load addr $(printf "0x%08x" "$a")"; fi
         printf 'decompile\nprint C\nquit\n'
     } > "$out/cls/$a.script"
     dbg=$rust/target/decomp-build/decomp_dbg

@@ -737,13 +737,13 @@ pub(crate) fn print_map(fd: &super::Funcdata, arch: &super::Arch, name: &str) ->
     }
     let space = |sp: Space| space_info(arch, sp);
     let space_name = |sp: Space| space(sp).map(|(n, _)| n);
-    // `Address::getShortcut` and `AddrSpace::printRaw`: the offset padded to the address size
+    // `Address::getShortcut` and `AddrSpace::printRaw`
     let addr = |sp: Space, off: u64| {
         if sp == Space::Join {
             return super::print::join_raw(fd, arch, off); // JoinSpace::printRaw
         }
         let (n, size) = space(sp)?;
-        Ok(format!("{}0x{off:0w$x}", super::print::shortcut(&n), w = 2 * size as usize))
+        Ok(format!("{}{}", super::print::shortcut(&n), super::printc::raw_offset(size, off)))
     };
     let ty =
         |t: Option<super::types::TypeId>| t.map_or((0, "?".to_string()), |t| (fd.types.size(t), fd.types.print_raw(t)));

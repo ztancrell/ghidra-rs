@@ -35,8 +35,8 @@
 #              that refbad (below) accepts is stored, never a timeout, error or crash; a stored run
 #              is reused only when it took less than TIMEOUT. ghidra-rs always runs
 # Each function is selected with `load function <name>`, its name taken from the prelude (which maps
-# every function, FID names included; `load addr` for one it lacks). Outputs are compared from that
-# line on: everything before it is the shared prelude.
+# every function, FID names included; `load addr` for one it lacks; prelude-addr.awk). Outputs are
+# compared from that line on: everything before it is the shared prelude.
 # Corpus d runs the upstream datatests through `ghidra-rs datatest`, on the reference and on ghidra-rs.
 set -e
 rust=$(cd "$(dirname "$0")/.." && pwd)
@@ -84,6 +84,7 @@ if [ "$ORDER" = easy ]; then
     [ -f "$ranked" ] || "$rust/tools/decomp-rank.sh" "$corpus" >/dev/null
     list=$(awk '!/^#/ && NF { print $1 }' "$ranked")
 fi
+export prelude_addr=$rust/tools/prelude-addr.awk
 export out=${OUT:-$rust/target/decomp-check/$name}
 rm -rf "$out"
 mkdir -p "$out"/scripts "$out"/ref "$out"/rust
@@ -101,12 +102,13 @@ one() {
         if [ -n "$OPTIONS" ] && [ -n "$OPTIONS_SKIP_SELF" ]; then
             # leave out the lines declaring the decompiled function (`parse line extern ... name(`),
             # so only its callees get a locked prototype
-            self=$(awk -v a="$(printf "0x%08x" "$a")" '$1 == "map" && $2 == "function" && $3 == a { n = ($4 == "" || $4 == "nocode") ? "func_" a : $4 } END { print n }' "$PRELUDE")
+            self=$(awk -v a="$a" -f "$prelude_addr" "$PRELUDE")
             grep -v -F " $self(" "$OPTIONS"
         elif [ -n "$OPTIONS" ]; then
             cat "$OPTIONS"
         fi
-        awk -v a="$(printf "0x%08x" "$a")" '$1 == "map" && $2 == "function" && $3 == a { n = ($4 == "" || $4 == "nocode") ? "func_" a : $4 } END { print (n == "" ? "load addr " a : "load function " n) }' "$PRELUDE"
+        n=$(awk -v a="$a" -f "$prelude_addr" "$PRELUDE")
+        if [ -n "$n" ]; then echo "load function $n"; else echo "load addr $(printf "0x%08x" "$a")"; fi
         [ -n "$BREAK" ] && echo "break start $BREAK"
         echo decompile
         echo "$PRINT"

@@ -11,7 +11,7 @@ use super::funcdata::CallId;
 use super::op::{OpFlags, OpId};
 use super::opcode::Opcode;
 use super::varnode::{Space, VarnodeId, VnFlags};
-use super::{err, Arch, Funcdata, LowlevelError, Result};
+use super::{err, raw_addr, Arch, Funcdata, LowlevelError, Result};
 use std::collections::HashSet;
 
 /// `Architecture::trim_recurse_max`.
@@ -49,7 +49,7 @@ pub(crate) fn segmentize(fd: &mut Funcdata, arch: &Arch) -> Result<i32> {
                 continue;
             }
             if ins.len() != 3 {
-                return err(format!("Segment op in wrong form at 0x{:08x}", fd.op(segroot).seq.addr));
+                return err(format!("Segment op in wrong form at {}", raw_addr(fd.op(segroot).seq.addr)));
             }
             // a constant input takes the size the op declares
             let sized = |fd: &mut Funcdata, vn: VarnodeId, size: u32| match fd.vn(vn).is_constant() {
@@ -1161,7 +1161,7 @@ fn propagate_consumed(fd: &mut Funcdata, worklist: &mut Vec<VarnodeId>) -> Resul
             push(fd, outc, 0);
             if let Some(indop) = fd.iop_target(ins[1]) {
                 if fd.op(indop).is_dead() {
-                    return err(format!("Hanging INDIRECT at 0x{:08x}", fd.op(op).seq.addr));
+                    return err(format!("Hanging INDIRECT at {}", raw_addr(fd.op(op).seq.addr)));
                 }
                 if fd.op(indop).opc == Opcode::Copy {
                     let iout = fd.op(indop).out.unwrap();
@@ -2071,7 +2071,7 @@ pub(crate) fn unreachable(fd: &mut Funcdata, arch: &Arch) -> Result<i32> {
     let dead: Vec<BlockId> = list.into_iter().filter(|b| !seen.contains(b)).collect();
     for &bb in &dead {
         let start = fd.blocks.block(bb).start;
-        fd.warning_header(format!("Removing unreachable block (ram,0x{start:08x})"));
+        fd.warning_header(format!("Removing unreachable block (ram,{})", raw_addr(start)));
     }
     for &bb in &dead {
         while !fd.blocks.block(bb).outs.is_empty() {

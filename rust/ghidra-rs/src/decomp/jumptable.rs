@@ -44,7 +44,7 @@ use super::op::{OpFlags, OpId};
 use super::opcode::{is_bool_output, Opcode};
 use super::rangeutil::{self, calc_mask, mostsigbit_set, pcode_left, pcode_right, CircleRange};
 use super::varnode::{Space, VarnodeId};
-use super::{err, Arch, Funcdata, LowlevelError, Result};
+use super::{err, raw_addr, Arch, Funcdata, LowlevelError, Result};
 use std::collections::HashSet;
 
 /// `Architecture::max_jumptable_size`
@@ -1194,7 +1194,7 @@ impl<'a> JumpBasic<'a> {
             i -= 1;
             emu.execute(cur).map_err(|e| match e {
                 EmuError::DataUnavail => {
-                    format!("Could not emulate address calculation at 0x{:08x}", fd.op(cur).seq.addr)
+                    format!("Could not emulate address calculation at {}", raw_addr(fd.op(cur).seq.addr))
                 }
                 EmuError::Other(m) => m,
             })?;
@@ -1332,12 +1332,12 @@ pub(crate) fn recover_addresses(
         let orig = basic.path.clone();
         let mut b2 = JumpBasic::new(fd, arch, indop);
         if !b2.recover_model2(orig) {
-            return Err(Fail::Normal(format!("Could not recover jumptable at 0x{addr:08x}. Too many branches")));
+            return Err(Fail::Normal(format!("Could not recover jumptable at {}. Too many branches", raw_addr(addr))));
         }
         b2
     };
     if model.jrange.as_ref().unwrap().size() == 0 {
-        return Err(Fail::Normal(format!("Jumptable with 0 entries at 0x{addr:08x}")));
+        return Err(Fail::Normal(format!("Jumptable with 0 entries at {}", raw_addr(addr))));
     }
     let mut table = model.build_addresses().map_err(Fail::Normal)?;
     let size = table.len();
@@ -1346,7 +1346,7 @@ pub(crate) fn recover_addresses(
         return Err(Fail::Thunk);
     }
     if !model.sanity_check(&mut table) {
-        return Err(Fail::Normal(format!("Jumptable at 0x{addr:08x} did not pass sanity check.")));
+        return Err(Fail::Normal(format!("Jumptable at {} did not pass sanity check.", raw_addr(addr))));
     }
     let kept = model.jrange.as_ref().map(JumpValues::kept).unwrap_or_default();
     let truncated = table.len() != size;
