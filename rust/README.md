@@ -161,7 +161,7 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
   32-bit PE's PDB (`--pdb`, or the file beside the program): names, prototypes, types and data
   (`../docs/ports/pdb.md`).
 - `ghidra-rs/tests/pdb.rs`, `tests/data/pdb/`: its records, the search for the file, the facts and the C
-  of two samples, and damaged files. `tools/pdb-samples.sh` builds the samples from
+  of three samples, small made files, and damaged files. `tools/pdb-samples.sh` builds the samples from
   `tools/corpus/pdb/`; `tools/pdb-check.sh` compares the reader with `llvm-pdbutil`; `tools/pdb-ref.sh`
   makes Java's reference and `tools/pdb-c.sh` compares `print C` with it.
 - `ghidra-rs/src/factsout.rs`: `analyze --facts`: the facts of ghidra-rs's own analysis in the

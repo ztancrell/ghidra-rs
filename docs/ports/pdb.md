@@ -15,20 +15,52 @@ ghidra-rs pdb <pdb> <out>        # the records of a PDB file, as text
 - Without `--pdb`, the PDB beside the program is taken when the GUID and the age are those of the
   program's CodeView entry (`RSDS`). Names tried: the one in the entry, `<program>.pdb`, and the
   program's name with `.pdb` for its extension. There is no other search, and none over a network.
-- `--pdb <file>` applies that file. When it is another program's, a warning says so.
+- `--pdb <file>` applies that file. When it is another program's, a warning says so, and that it was
+  applied because it was named.
 - `GHIDRA_RS_PDB_DUMP=<out>` writes what was applied, in the form of `tools/ghidra/DumpPdb.java`.
-- Only `analyze` takes a PDB: not `edit`, `export` or the MCP server.
+- Only `analyze` takes a PDB: not `edit`, `export` or the MCP server. With `--store` the PDB beside the
+  program is not loaded, and a line says so; `--pdb` with `--store` is an error. The edits of a store replay on
+  the analysis they were made on, and `edit` has no PDB.
+- `--functions` and `--decomp-prelude` have the PDB's names, with their namespaces.
 
 ## How it works
 
 1. `pdb/msf.rs` opens the container, `pdb/mod.rs` the streams in it, `pdb/types.rs` and
-   `pdb/symbols.rs` the records.
+   `pdb/symbols.rs` the records. The identity is read and compared before the rest.
 2. `pdb/program.rs` (`apply`) makes data types in the archive of the `.gdt` reader, and lists of
-   functions and data by address. `pdb/layout.rs` lays out classes and structures.
+   functions and data by address. The types are made in phases, each a loop over the records, as Java's
+   `MultiphaseDataTypeResolver` has it:
+   - `Records::read`: what the records say; a forward reference and its definition become one;
+   - `Types::name_all`: every class, structure, union and enumeration has its id and name. Two of one name
+     with other contents are `State` and `State.conflict`;
+   - `Types::make_all`: pointers, arrays and function definitions, from the ids of the types they lead to;
+   - `Types::fill_all`: the members, each structure after those it holds by value. `pdb/layout.rs` lays them out.
+
+   Superseded: until `2a5da37760` one recursion made each type with all it leads to. A pointer to a
+   structure still in progress became `undefined`, two types of one name overwrote each other, and chains of
+   more than 200 types were cut.
 3. `pdb/applied.rs` finds the file (`find`) and turns the result into names, signatures and type
    records (`Applied`), which the program's image carries (`Image::pdb`).
 4. The function search starts at the PDB's functions too; `factsout.rs` writes the names,
-   prototypes and types; `load facts` gives them to the decompiler.
+   prototypes with their call fixups (`<inject>`), and types; `load facts` gives them to the decompiler.
+
+## Limits
+
+A PDB cannot make more than its size stands for. What a limit cuts is counted and reported
+(`<n> skipped: ...`), and the rest is applied.
+
+| limit | value | where |
+|---|---|---|
+| bytes read from all streams together | twice the file | `pdb/msf.rs` |
+| modules of one stream | the first | `pdb/mod.rs` |
+| members and padding of all structures | 1,000,000 and a quarter of the bytes of the type records | `Room` in `pdb/program.rs` |
+| parameters of all function types | 1,000,000 and the bytes of the type records | the same |
+| text of made names | 16 MB and 4 times the type records; one name 4,096 characters, then a hash | the same, `MADE_NAME` |
+| pointers and arrays in one another | 64 | `NEST` |
+| text of the types in the facts | 64 MB and 16 times the file | `pdb/applied.rs` |
+
+No limit is on how many structures lead to one another or hold one another. No limit was reached on the
+samples below.
 
 ## What is ported
 
@@ -39,7 +71,7 @@ Paths under `Ghidra/Features/PDB/src/main/java/ghidra/app/util/`:
 | `pdb/msf.rs` | `bin/format/pdb2/pdbreader/msf/AbstractMsf.java:342`, both page formats |
 | `pdb/mod.rs` | `AbstractPdb.java:171`, `PdbDebugInfo.java:115`, the global, public and module symbol streams, sections, OMAP, C13 lines |
 | `pdb/types.rs`, `pdb/symbols.rs` | the records of `pdbreader/type` and `pdbreader/symbol` as enums, not class by class |
-| `pdb/program.rs` | `pdb/pdbapplicator/DefaultPdbApplicator.java`: types (`:496`), publics (`:1774`), globals (`:1831`), typedefs (`:1921`), modules (`:1735`); `ComplexTypeMapper.java:68`; the `*TypeApplier` and `*SymbolApplier` classes |
+| `pdb/program.rs` | `pdb/pdbapplicator/DefaultPdbApplicator.java`: types (`:496`), publics (`:1774`), globals (`:1831`), typedefs (`:1921`), modules (`:1735`); `ComplexTypeMapper.java:68`; `MultiphaseDataTypeResolver.java`; the `*TypeApplier` and `*SymbolApplier` classes |
 | `pdb/layout.rs` | `DefaultCompositeMember.java:1352`, and `CppCompositeType.java:39` with the default layout (members only) |
 | `pdb/applied.rs` | `PdbAnalyzerCommon.java:123` (`findPdb`), `SameDirSymbolStore.java:151`, `SymbolFileInfo.java:253` |
 
@@ -51,15 +83,17 @@ types failed by name. Ported for it, from `Ghidra/Features/Decompiler/src/decomp
 - `RulePtrArith` and `RuleStructOffset0` on structures (ruleaction.cc);
 - the names of enumeration constants (printc.cc);
 - a join of two registers: `splitJoinRead`, `splitJoinWrite` (heritage.cc). Before, a call returning
-  a `long long` by a known prototype lost its result and printed `extraout_EAX`, without an error.
+  a `long long` by a known prototype lost its result and printed `extraout_EAX`, without an error;
+- `TypeCode::compareBasic` as far as a prototype comes before none, and `resolveIncompleteTypedefs` (type.cc);
+- `createReplaceVarnode` (funcdata_block.cc): a value moved out of a removed block keeps its data-type.
 
 ## Results
 
-The samples are C (`c1`) and C++ (`cc1`), each without and with optimization (`-o`), built for 32
-and 64 bits by `tools/pdb-samples.sh` from `tools/corpus/pdb/` with clang and lld-link.
+The samples are C (`c1`) and C++ (`cc1`, and `cc2` of two modules), each without and with optimization
+(`-o`), built for 32 and 64 bits by `tools/pdb-samples.sh` from `tools/corpus/pdb/` with clang and lld-link.
 
 **Reader** (`tools/pdb-check.sh`, against `llvm-pdbutil dump`): every record and field is the same
-on the 8 samples, 235 to 478 records each; none unknown, none damaged.
+on the 8 samples of `c1` and `cc1`, 235 to 478 records each; none unknown, none damaged.
 
 **Applied, 32-bit**, the same as Java / Java's, before (no PDB on both sides) and after:
 
@@ -88,6 +122,11 @@ No prototype matches before, because Java's Decompiler Parameter ID is not porte
 - Applied types: Java names the structure of a member pointer by a hash of the type's text
   (`pmf_0dbd763d`), here by the number of its record; and a table shape's members are `pointer`
   in Java, `undefined *` here.
+- Padding: Java can lay out a structure before one it holds has its members (`struct B { char c; A a; }`,
+  where `A` has a `B *`), and then takes 1 for the alignment of `A`: it has one more `_padding_` before `a`.
+  Offsets, size and alignment are the same.
+- A function with a call fixup starts with `/* WARNING: This is an inlined function */` in Java's C, not here
+  (with or without a PDB).
 - The one function whose prototype differs is the thunk of a virtual call
   (``circle::`vcall'{0,{flat}}'``): Java takes its signature from the mangled name.
 - `print C` that fails by name: a pointer to a union (2); a call through a pointer to a function type
@@ -97,13 +136,36 @@ No prototype matches before, because Java's Decompiler Parameter ID is not porte
   two variables' numbers (1); a loop variable merged with the parameter it starts from (1); the
   size of the table of virtual bases (1).
 
-**Damaged files**: 15,000 variants of 2 PDBs (cut short, or a byte changed), read and applied: no
-panic, the longest 14 ms. `cargo test` runs 1,000 (`PDB_DAMAGE=<n>` for more).
+**`cc2`**: all 12 functions, 25 of 26 types and 15 of 15 labels are Java's in both builds (the other type is the
+padding above), and `print C` is Java's for 10 of 12: one has the missing first line above, one fails by name
+(`state2`, a split of a structure).
 
-**Without a PDB** nothing changes: mercs2 (`analyze --gdt windows_vs12_32.gdt`) gives the same 23,335
-functions, 227,849 references and 647,135 lines of facts as master `0f7747edaf`, and so do the four samples
-without theirs. Of 100 mercs2 functions printed with those facts by both binaries, 95 print the same C, 4
-fail in the same way, and 1 that failed on master prints.
+**A larger program**: 267 modules of C++ from this machine, 15.5 MB of PDB: 17,351 functions, 20,362 data,
+3,118 types, no record skipped, 10 s for `analyze` with the facts. Against Java:
+functions with their prototypes 17,345 of 17,401, labels 50,590 of 51,147, types in the facts 596 of 610. Java
+finds 50 functions more that the PDB has not. Of 435 functions (each 40th) `print C` is Java's for 326, 20 fail by
+name and 89 differ, most by a missing `Globals starting with '_'` warning or a number where Java has the name of data.
+Of the types applied, 2,633 of 3,088 are Java's but for the numbers in made names. Most others are types local
+to a function: Java has the scope of the mangled name in their path (``AdjustSetup/`2'/<unnamed-type-kStates>``).
+
+**Damaged files**: 15,000 variants of 2 PDBs (cut short, or a byte changed), read and applied: no
+panic, the longest 14 ms (on `2a5da37760`). `cargo test` runs 1,000 (`PDB_DAMAGE=<n>` for more). Of `cc2`, 245
+variants were analyzed, and the facts loaded and 2 functions printed: no panic, no error.
+
+**Small files that stand for much** (names that double, 12,000 modules of one stream, 200,000 pointers in one
+another, 2,000 structures of one long member list, chains of 20,000 structures): `analyze` takes 0.5 to 0.8 s and
+at most 244 MB. On `2a5da37760` three of them ran out of memory, of stack, or of 60 s.
+
+**Without a PDB** nothing changes in what `analyze` writes: mercs2 (`analyze --gdt windows_vs12_32.gdt`)
+gives the same functions (23,334 in `.text`, 30,684 in all), 227,849 lines of references and 647,135 lines of
+facts as master `0f7747edaf`.
+Superseded: "23,335 functions"; that was the lines of the file, with its heading.
+
+The decompiler changes on mercs2, against `0f7747edaf`: with Java's facts 406 of 408 functions print Java's C (405
+before), with ghidra-rs's own 387 (386), and the 57 bars are the same. Of 2,553 other functions with Java's facts,
+46 that failed now print Java's C, and 3 that differed do. 12 that printed C other than Java's now fail by name
+(`forceSet`, below): `(code *)0x0` for `(FARPROC)0x0` in 11, `undefined4` for `int` in 1. With the own facts it is
+11 now printing (6 as Java), 3 now as Java, and 10 now failing by name. None that printed Java's C changed.
 
 ## Not ported
 
@@ -118,10 +180,13 @@ fail in the same way, and 1 that failed on master prints.
 - 64-bit programs: the reader takes their PDBs; `analyze` on master takes 32-bit PE only.
 - 16-bit type records, the debug headers of Visual C++ 4 and 5, and `NB10` entries. A record that is
   not known is counted and reported.
+- A call through a pointer to a function type with a prototype (`forceSet` in `ActionDeindirect`): it fails by
+  name. Superseded: until `2a5da37760` mercs2 functions with Java's facts could print
+  `(code *)0x0` where Java prints `(FARPROC)0x0`, on master too.
 - PDB functions enter with the entry points, not at Java's priority 101.
 
 ## Not checked
 
 - No PDB written by Microsoft's own linker was available: all samples are of clang and lld-link.
   The small container (Visual C++ 6) is tested on a file made by hand, OMAP on none.
-- No program larger than the samples was analyzed with a PDB.
+- The record kinds `0x160b` and `0x160c` are tested on records made by hand.
