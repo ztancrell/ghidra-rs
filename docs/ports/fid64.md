@@ -22,8 +22,8 @@ Java sources: `Ghidra/Features/FunctionID/src/main/java/ghidra/feature/fid/` (`F
 | **Children and parents through thunks.** A child that is a thunk is the function its thunks end at. Who calls a thunk of a function is a parent of that function | `F/service/FidProgramSeeker.java:81-108` (`getChildren`), `:142-185` (`getParents`) | `fid.rs`: `relations` |
 | **One hash, one relation.** The children, and the parents, of a function are unique by their full hash: two children with the same code count once | `F/service/HashFamily.java:42-50` | `fid.rs`: `family` |
 | **A thunk is not marked** | `F/cmd/ApplyFidEntriesCommand.java:85-87` | `fid.rs`: `apply` |
-| **The entry of a 64-bit program is not marked.** The loader names it `entry`, an imported symbol, as it names the exports. Of a 32-bit PE the entry is still marked: its facts have no `entry` label, so it would go from its library name to `FUN_<address>` (`lean:` at `loader_named`) | `ApplyFidEntriesCommand.java:247-249`, `:276-286` (`hasUserOrImportedSymbols`) | `fid.rs`: `loader_named` |
-| **A TLS callback is not marked.** The loader labels the callbacks of the TLS directory `tls_callback_<i>`, imported symbols too: the pointers at AddressOfCallBacks up to a null, 20 at most. In both sizes | `Ghidra/Features/Base/src/main/java/ghidra/app/util/bin/format/pe/TLSDataDirectory.java:73-88` (the label: `:86-87`) | `fid.rs`: `tls_callbacks`, `loader_named` |
+| **The entry of a 64-bit program is not marked.** The loader names it `entry`, an imported symbol, as it names the exports. Of a 32-bit PE the entry is still marked: its facts have no `entry` label, so it would go from its library name to `FUN_<address>` (`lean:` at `loader_names`) | `ApplyFidEntriesCommand.java:247-249`, `:276-286` (`hasUserOrImportedSymbols`) | `analysis/pe.rs`: `loader_names`; `fid.rs`: `loader_named` |
+| **A TLS callback is not marked.** The loader labels the callbacks of the TLS directory `tls_callback_<i>`, imported symbols too: the pointers at AddressOfCallBacks up to a null, 20 at most. In both sizes | `Ghidra/Features/Base/src/main/java/ghidra/app/util/bin/format/pe/TLSDataDirectory.java:73-88` (the label: `:86-87`) | `analysis/pe.rs`: `tls_callbacks`, `loader_names`; `fid.rs`: `loader_named` |
 | **A file that is no database.** A `.fidbf` that cannot be opened is logged and left out: its filter is empty. Here it is a warning that names the file, also for a file damaged inside its tables, which gives an error and no panic. A database that is for the program and cannot be read stops the run: Java's command gives up there and names nothing | `F/db/FidFile.java:58-74` (`isValidFile`), `:202-211`; `F/cmd/ApplyFidEntriesCommand.java:102-105` | `fid.rs`: `open_all`, `apply_default`, `BufferFile::node` |
 | **A name that a later function gets alone.** A function with several names loses the one a later function matches alone; with one name left it has no `FID_conflict:` name | `ApplyFidEntriesCommand.java:325-344` (`removeConflictSymbols`), `:304-320` (`deleteSymbol`), `:385-426` (`applyConflictLabels`); `SymbolManager.java:596-631` | `fid.rs`: `apply` (`marked`) |
 
@@ -49,9 +49,28 @@ through `scripts::demangle`, which takes the size of the program now: a C name s
 `_initterm` keeps its `_` in a 64-bit program and loses it in a 32-bit one (`MDObjectC`), where
 it lost it in both before.
 
-The label `entry` itself is written by the facts of a 64-bit PE (W64-3) only. The CSV
-(`scripts.rs:205`, the `match` on the export and the Function ID name) and the console prelude
-(`console.rs:66`) leave the entry of a 64-bit PE without a name where it has no export.
+The names Function ID keeps off are written by `analysis/pe.rs`: `loader_names`: `tls_callback_<i>` in
+both sizes and the `entry` of a 64-bit PE. The facts, the CSV and the prelude take them from there
+(`factsout.rs`: `loader_labels`, `symbol_names`). Which name an address has is Java's order, where the
+first label made is the primary one (`SymbolManager.createLabel`, SymbolManager.java:3249):
+
+1. a symbol of the PDB with a signature, a namespace or a mangled name
+   (`DefaultPdbApplicator.createSymbolInternal`); a public C name of the PDB is not ahead of the loader's;
+2. a symbol of the COFF symbol table (PeLoader.java:152), which Java makes primary (`setPrimary`,
+   `AbstractPeDebugLoader.processDebugCoffSymbol`) unless it is a section's name. Its name is not ported: no
+   `tls_callback_<i>` or `entry` stands there, and Function ID still keeps off (`analysis/pe.rs`:
+   `coff_symbols`). `lean:` an export there still has its own name;
+3. `tls_callback_<i>`, made with the data directories (PeLoader.java:140); of two callbacks at one
+   address the first;
+4. an export (PeLoader.java:144); one behind a callback still gives the calling convention of its name;
+5. `entry` (PeLoader.java:154, :769);
+6. Function ID.
+
+A callback or an entry that is only a jump is a thunk with that name, and a thunk of it takes the name too.
+Where the PDB has a public name there that the demangler takes for a C function, it is a function of its own
+(`DemangledFunction.applyTo`, `shouldThunkBePreserved`). The label of a start pattern is ahead of 3 to 6, but
+where the loader's label, the export or the PDB's public name has it in its own name
+(`FunctionStartAnalyzer.setFunctionLabel`).
 
 ## Results against Java 12.3
 
@@ -145,11 +164,17 @@ with this change, then `diff` of the two files.
 - **The entry of a 32-bit PE** stays marked (see the table).
 - **The TLS directory in the file.** The callbacks are read through the loaded image (`lean:`
   at `tls_callbacks`); Java reads the directory at its offset in the file.
-- **The names of the TLS callbacks.** Java shows `tls_callback_<i>`. Nothing writes that label here
-  yet, so a callback is `FUN_<address>` in the facts, the CSV and the console prelude, also in a
-  32-bit program, where it had the name of a library function before. Next: a change of its own,
-  with `entry` below.
-- **The name `entry` in the CSV and in the console prelude** of a 64-bit PE.
+  Superseded (2026-12-29): "The names of the TLS callbacks" and "The name `entry` in the CSV and in the
+  console prelude" at the end of this list. Both are written now, see "How the names reach the facts".
+- **Four rare cases of the loader's names**, found in review by reading Java's source; no program at hand
+  shows one, and nothing warns:
+  - a 32-bit callback that is exported under a plain name does not get the calling convention of its public
+    name in the PDB (Java demangles every symbol of the address);
+  - the COFF symbols of the debug directory (`AbstractPeDebugLoader.processDebugCOFF`), in old Microsoft
+    programs, are not read, so `tls_callback_<i>` or `entry` stands where Java has the symbol;
+  - the label of a start pattern is compared with one export of the address and with no COFF symbol, where
+    Java looks at every symbol, so it can rename a function that Java leaves;
+  - a COFF symbol whose name Java rejects (a zero byte or a space inside) can take the loader's name away.
 
 ## Checks
 
@@ -161,8 +186,10 @@ with this change, then `diff` of the two files.
   relocation counted at the wrong bytes. `fid_database_filter` has the rules of the filter.
   `fid_db_record_x64` finds the record in the databases opened for `x86:LE:64:default` and
   `windows`, and none for `clangwindows`.
-- `cargo test --release -p ghidra-rs --lib -- fid::tests scripts::tests`: 3 tests: the entry of
-  a 32-bit and of a 64-bit PE and the TLS callbacks in `loader_named`, the TLS callbacks of a
-  damaged PE, and `_initterm` in 32 and 64 bits.
+- `cargo test --release -p ghidra-rs --lib -- fid::tests scripts::tests the_tls_callbacks
+  the_names_of_the_loader a_coff_symbol a_public_c_name a_start_label`: 7 tests: the entry of a
+  32-bit and of a 64-bit PE and the TLS callbacks in `loader_named`, the TLS callbacks of a damaged PE,
+  `_initterm` in 32 and 64 bits, the names of the loader in the facts, the CSV and the prelude,
+  a COFF symbol ahead of them, a public C name behind the label of a jump, and the label of a start pattern.
 - The tests read `Ghidra/Processors/x86/data/languages/x86.sla` and `x86-64.sla`
   (`rust/build-sla.sh`).

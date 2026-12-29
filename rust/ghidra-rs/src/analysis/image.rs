@@ -56,6 +56,9 @@ pub struct Image {
     // (ElfProgramBuilder.java:406-435); `from_elf` keeps no list of what it relocates. Upgrade: that
     // list here
     pub relocations: HashSet<u64>,
+    /// PE: the addresses at which a symbol of the COFF table is Java's primary one (analysis/pe.rs,
+    /// `coff_symbols`)
+    pub coff_symbols: HashSet<u64>,
     /// The language of the image: its entry in the processor registry (`lang.rs`), where every
     /// rule that depends on the processor is read from. Of an image no loader made:
     /// x86:LE:32:default, the 32-bit PE's

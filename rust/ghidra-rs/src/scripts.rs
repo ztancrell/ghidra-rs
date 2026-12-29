@@ -191,6 +191,7 @@ pub fn export_functions(
         }
     }
     let exports: HashMap<u64, &str> = img.exports.iter().map(|(a, n)| (*a, n.as_str())).collect();
+    let symbols = crate::factsout::symbol_names(img);
     writeln!(out, "address,size,name,exported,fid,vtable_class,lua,callees,callers,data_refs")?;
     let mut n = 0;
     for (&f, body) in &an.bodies {
@@ -201,9 +202,8 @@ pub fn export_functions(
         let callees: HashSet<u64> = body.iter().filter_map(|a| callee(&an.insns[a])).collect();
         // Ghidra's references to code constants (`PUSH offset callback`) are data references too
         let data_refs: usize = body.iter().map(|a| an.insns[a].refs.len() + an.insns[a].code_imms.len()).sum();
-        let debug = crate::factsout::pdb_function_name(img, f);
         let name = match (exports.get(&f), fid.get(&f)) {
-            _ if debug.is_some() => debug.unwrap_or_default(),
+            _ if symbols.contains_key(&f) => symbols[&f].clone(),
             (Some(s), _) => demangle(s, 8 * img.ptr_size())?,
             (None, Some(a)) if a.conflict => a.name.clone(),
             (None, Some(a)) => demangle(&a.name, 8 * img.ptr_size())?,
