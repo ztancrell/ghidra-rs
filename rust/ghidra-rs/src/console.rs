@@ -109,6 +109,39 @@ pub struct Console {
     /// `map address s0x<offset> <type> <name>`, by function entry: the locked stack locals the
     /// C++ keeps in the function's scope
     locals: std::collections::HashMap<u64, Vec<(u32, String)>>,
+    /// functions `decompile` was given
+    tried: std::collections::HashSet<u64>,
+    /// the functions that failed, by entry
+    failed: std::collections::HashSet<u64>,
+}
+
+/// Why a command failed. Ghidra's console ends a script at the first error of either kind
+/// (`IfaceStatus::pushScript`); that `run_file` goes on after a function's is ghidra-rs's own.
+enum Failure {
+    /// of the script: `run_file` ends
+    Script(String),
+    /// of the current function: `run_file` prints it and goes on with the next command
+    Function(String),
+    /// a command on the result of the current function, which has none: it failed, or it is an
+    /// import or was not decompiled
+    NoResult(String),
+}
+
+impl From<String> for Failure {
+    fn from(e: String) -> Failure {
+        Failure::Script(e)
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(e: &str) -> Failure {
+        Failure::Script(e.into())
+    }
+}
+
+/// An error of the decompiler on the current function.
+fn of_function(e: LowlevelError) -> Failure {
+    Failure::Function(e.to_string())
 }
 
 /// The prelude of a `<binaryimage>` file of an ELF (`ghidra-rs elf-xml`), for both engines:
@@ -303,9 +336,10 @@ impl Console {
     }
 
     /// Run (or resume) the actions on the current function and print where they stopped, as
-    /// `IfcDecompile`/`IfcContinue` do. `set` is the outcome of setting the breakpoint. An error
-    /// is reported and drops the function, and the script goes on (`abortFunction`).
-    fn run_actions(&mut self, set: Result<(), LowlevelError>, out: &mut dyn Write) -> Result<(), String> {
+    /// `IfcDecompile`/`IfcContinue` do. `set` is the outcome of what comes before them. An error
+    /// is reported and drops the function (`abortFunction`), and is no error of the command: a
+    /// script goes on, where Ghidra's console ends it.
+    fn run_actions(&mut self, set: Result<(), LowlevelError>, out: &mut dyn Write) -> Result<(), Failure> {
         let io = |e: std::io::Error| e.to_string();
         let (Some(arch), Some(fd)) = (&self.arch, &mut self.fd) else { return Err("no function decompiled".into()) };
         let name = self.function.as_ref().map_or("", |f| f.1.as_str());
@@ -320,15 +354,14 @@ impl Console {
                 // the store's variable names (`rename`), on the names the decompiler gave
                 let entry = Some(fd.entry);
                 for ((_, from), to) in self.store.iter().flat_map(|s| &s.vars).filter(|((f, _), _)| Some(*f) == entry) {
-                    if !crate::decomp::rename_variable(fd, from, to).map_err(|e| e.to_string())? {
+                    if !crate::decomp::rename_variable(fd, from, to).map_err(of_function)? {
                         writeln!(out, "store: no variable {from} to rename to {to}").map_err(io)?;
                     }
                 }
             }
             Err(e) => {
                 writeln!(out, "Low-level ERROR: {e}\nUnable to proceed with function: {name}").map_err(io)?;
-                self.fd = None;
-                self.actions = None;
+                self.drop_function();
                 return Ok(());
             }
         }
@@ -341,20 +374,79 @@ impl Console {
         Ok(())
     }
 
-    /// Run the commands of a script file; `Err` stops the script (an unported command, or
-    /// `decompile`, which is not implemented yet).
+    /// Makes the function at `a` the current one. The result of another function goes; its own stays,
+    /// as the C++ `Funcdata` does when its function is selected again.
+    fn select(&mut self, a: u64, name: String) {
+        if self.fd.as_ref().is_some_and(|fd| fd.entry != a) {
+            self.fd = None;
+            self.actions = None;
+        }
+        self.function = Some((a, name));
+    }
+
+    /// The current function failed: nothing is left of it to print or to resume.
+    fn drop_function(&mut self) {
+        self.fd = None;
+        self.actions = None;
+        self.failed.extend(self.function.as_ref().map(|f| f.0));
+    }
+
+    /// How many functions failed so far.
+    pub fn failed(&self) -> usize {
+        self.failed.len()
+    }
+
+    /// The error of a command that needs the result of the current function where there is none.
+    fn no_result(&self, why: &str) -> Failure {
+        match &self.function {
+            Some((a, _)) if self.flowed.contains(a) || self.tried.contains(a) => Failure::NoResult(why.into()),
+            _ => Failure::Script(why.into()),
+        }
+    }
+
+    /// Run the commands of a script file. An error of one function is printed as Ghidra's console
+    /// prints it, and the script goes on ([`Console::failed`] counts them); `Err` is an error of
+    /// the script, which ends it.
     pub fn run_file(&mut self, path: &str, out: &mut dyn Write) -> Result<bool, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
         for line in text.lines() {
-            if !self.command(line, out)? {
-                return Ok(false);
-            }
+            let said = match self.step(line, out) {
+                Ok(true) => continue,
+                Ok(false) => return Ok(false),
+                Err(Failure::Script(e)) => return Err(e),
+                Err(Failure::Function(e)) => {
+                    let name = self.function.as_ref().map_or("", |f| f.1.as_str());
+                    format!("Low-level ERROR: {e}\nUnable to proceed with function: {name}")
+                }
+                Err(Failure::NoResult(e)) => format!("Execution error: {e}"),
+            };
+            writeln!(out, "{said}").map_err(|e| e.to_string())?;
         }
         Ok(true)
     }
 
-    /// Run one command; `Ok(false)` after `quit`.
+    /// Run one command; `Ok(false)` after `quit`. An error is not in the output, except that of a
+    /// `decompile`, which is only there.
     pub fn command(&mut self, line: &str, out: &mut dyn Write) -> Result<bool, String> {
+        self.step(line, out).map_err(|e| match e {
+            Failure::Script(e) | Failure::Function(e) | Failure::NoResult(e) => e,
+        })
+    }
+
+    /// `command`, with whose error it is; a function that failed is dropped. An import has no
+    /// result, and did not fail.
+    fn step(&mut self, line: &str, out: &mut dyn Write) -> Result<bool, Failure> {
+        let done = self.run_command(line, out);
+        let import = self.function.as_ref().is_some_and(|f| self.nocode.contains(&f.0));
+        match done {
+            Err(Failure::Function(_)) => self.drop_function(),
+            Err(Failure::NoResult(_)) if !import => self.drop_function(),
+            _ => {}
+        }
+        done
+    }
+
+    fn run_command(&mut self, line: &str, out: &mut dyn Write) -> Result<bool, Failure> {
         let io = |e: std::io::Error| e.to_string();
         let words: Vec<&str> = line.split_whitespace().collect();
         if words.is_empty() || words[0].starts_with('#') {
@@ -368,7 +460,7 @@ impl Console {
         };
         match words.as_slice() {
             ["quit"] => return Ok(false),
-            ["source", file] => return self.run_file(file, out),
+            ["source", file] => return Ok(self.run_file(file, out)?),
             ["load", "file", path] => {
                 let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
                 let image = if data.starts_with(b"<bi") {
@@ -393,12 +485,12 @@ impl Console {
                             s
                         }
                         (true, true) => {
-                            return Err(format!("{p}: exists; --new-store makes a store only where none is"))
+                            return Err(format!("{p}: exists; --new-store makes a store only where none is").into())
                         }
-                        (false, false) => return Err(format!("{p}: no such store (--new-store makes one)")),
+                        (false, false) => return Err(format!("{p}: no such store (--new-store makes one)").into()),
                     };
                     if store.basis.binary != basis.binary {
-                        return Err(format!("{p}: the store was made on another binary than {path}"));
+                        return Err(format!("{p}: the store was made on another binary than {path}").into());
                     }
                     self.store = Some(store);
                 } else if self.memory_store {
@@ -438,7 +530,7 @@ impl Console {
                     arch.add_function(a, name.clone());
                 }
                 self.flowed.insert(a);
-                self.function = Some((a, name));
+                self.select(a, name);
             }
             // `map function <addr> [<name>] [nocode]`: remembered for `load function`
             ["map", "function", a, rest @ ..] => {
@@ -458,14 +550,14 @@ impl Console {
                     self.nocode.insert(a);
                 }
                 // `IfcMapfunction` makes it the current function (`dcp->fd`), not loaded yet
-                self.function = Some((a, name));
+                self.select(a, name);
             }
             ["load", "function", name] if self.arch.is_some() => {
                 let a = *self.functions.get(*name).ok_or(format!("Unknown function name: {name}"))?;
                 let name = self.stored_name(a).unwrap_or_else(|| name.to_string());
                 writeln!(out, "Function {name}: 0x{a:08x}").map_err(io)?;
                 self.flowed.insert(a);
-                self.function = Some((a, name));
+                self.select(a, name);
             }
             ["break", "start", action] if self.arch.is_some() => self.break_start = Some(action.to_string()),
             // `map externalref <slot> <refaddr> [<name>]`: the slot's symbol (read-only lookups skip it)
@@ -497,7 +589,7 @@ impl Console {
                 let arch = self.arch.as_ref().ok_or("No load image present")?;
                 let n = u64::from_str_radix(n.trim_start_matches("0x"), 16).map_err(|e| format!("{line}: {e}"))?;
                 if n != arch.image.elf_adjust {
-                    return Err(format!("{line}: not ported: an adjustment other than the image's own"));
+                    return Err(format!("{line}: not ported: an adjustment other than the image's own").into());
                 }
             }
             ["option", "readonly", on @ ("on" | "off")] => {
@@ -550,7 +642,7 @@ impl Console {
                 if self.arch.is_some() => {}
             // every other option can change the ported analysis: not ported, so an error rather
             // than a silent difference
-            ["option", ..] if self.arch.is_some() => return Err(format!("{line}: option not ported")),
+            ["option", ..] if self.arch.is_some() => return Err(format!("{line}: option not ported").into()),
             // `readonly <addr>:<size>`
             ["readonly", range] => {
                 let arch = self.arch.as_mut().ok_or("readonly: no program loaded")?;
@@ -566,10 +658,10 @@ impl Console {
             ["override", "flow", a, kind] => {
                 let (f, _) = self.function.as_ref().ok_or("No function selected")?;
                 if *kind != "callreturn" {
-                    return Err(format!("{line}: not ported: a flow override other than callreturn"));
+                    return Err(format!("{line}: not ported: a flow override other than callreturn").into());
                 }
                 if self.flowed.contains(f) {
-                    return Err(format!("{line}: not ported: a flow override on a function already loaded"));
+                    return Err(format!("{line}: not ported: a flow override on a function already loaded").into());
                 }
                 self.call_returns.entry(*f).or_default().insert(addr(Some(a))?);
                 writeln!(out, "Successfully added flow override").map_err(io)?;
@@ -583,11 +675,13 @@ impl Console {
             ["decompile"] => {
                 self.arch.as_ref().ok_or("decompile: no program loaded")?;
                 let (a, name) = self.function.as_ref().ok_or("decompile: no function selected")?;
+                self.tried.insert(*a);
+                // the result before goes, whatever fails from here on
+                self.fd = None;
+                self.actions = None;
                 // `IfcDecompile`: a function mapped without code (an import) is not decompiled
                 if self.nocode.contains(a) {
                     writeln!(out, "No code for {name}").map_err(io)?;
-                    self.fd = None;
-                    self.actions = None;
                     return Ok(true);
                 }
                 writeln!(out, "Decompiling {name}").map_err(io)?;
@@ -606,25 +700,36 @@ impl Console {
                     }
                 }
                 let mut actions = action::universal(&disabled);
-                let mut set = match &self.break_start {
-                    Some(b) => actions.set_break_start(b),
-                    None => Ok(()),
-                };
+                // a name the script has wrong, for every function
+                if let Some(b) = &self.break_start {
+                    actions.set_break_start(b).map_err(|e| e.to_string())?;
+                }
+                // what fails this function alone: a script goes on
+                let mut set = Ok(());
                 // the store's prototypes (`retype` of a parameter) lock their functions, and its
                 // locals (`retype` of a local) join those of `map address`
                 let mut locked_locals = Vec::new();
                 if let Some(arch) = &mut self.arch {
                     for (&f, decl) in self.store.iter().flat_map(|s| &s.protos) {
                         if arch.functions.contains_key(&f) {
-                            crate::decomp::lock_function(arch, f, decl)
-                                .map_err(|e| format!("store: proto 0x{f:08x}: {e}"))?;
+                            // one that can't be locked fails its function and the callers alone
+                            if let Err(e) = crate::decomp::lock_function(arch, f, decl) {
+                                if let Some(func) = arch.functions.get_mut(&f) {
+                                    func.proto.unread = Some(format!("store: {e}"));
+                                }
+                            }
                         }
                     }
+                    for (off, decl) in self.locals.get(a).into_iter().flatten() {
+                        let local = crate::decomp::locked_local(arch, u64::from(*off), decl);
+                        locked_locals.push(local.map_err(|e| format!("map address: {e}"))?);
+                    }
                     let stored = self.store.iter().flat_map(|s| &s.locals);
-                    let stored = stored.filter(|((f, _), _)| f == a).map(|((_, off), d)| (*off, d.clone()));
-                    for (off, decl) in self.locals.get(a).cloned().unwrap_or_default().into_iter().chain(stored) {
-                        let local = crate::decomp::locked_local(arch, u64::from(off), &decl);
-                        locked_locals.push(local.map_err(|e| e.to_string())?);
+                    for ((_, off), decl) in stored.filter(|((f, _), _)| f == a) {
+                        match crate::decomp::locked_local(arch, u64::from(*off), decl) {
+                            Ok(local) => locked_locals.push(local),
+                            Err(e) => set = set.and(Err(e)),
+                        }
                     }
                 }
                 self.fd = Some(Funcdata::new(*a));
@@ -636,7 +741,7 @@ impl Console {
                     match arch.function_proto(*a) {
                         Ok(Some(p)) => fd.proto = p,
                         Ok(None) => {}
-                        Err(e) => set = set.and(Err(e)), // of this function alone: a script goes on
+                        Err(e) => set = set.and(Err(e)),
                     }
                 }
                 // with facts, the function starts from its record
@@ -656,18 +761,18 @@ impl Console {
             // `IfcContinue`: resume the actions after a breakpoint
             ["continue"] => {
                 if self.fd.is_none() || self.actions.is_none() {
-                    return Err("continue: no function being decompiled".into());
+                    return Err(self.no_result("continue: no function being decompiled"));
                 }
                 self.run_actions(Ok(()), out)?;
             }
             ["print", "raw"] => {
                 let (Some(arch), Some(fd)) = (&self.arch, &mut self.fd) else {
-                    return Err("print raw: no function decompiled".into());
+                    return Err(self.no_result("print raw: no function decompiled"));
                 };
                 // the C++ types a ram varnode from its global symbol when it is made; ghidra-rs before
                 // a pass reads types, and none has run at a break with `typerecovery` off
                 crate::decomp::symbol_types(fd, arch);
-                write!(out, "{}", crate::decomp::print_raw(fd, arch).map_err(|e| e.to_string())?).map_err(io)?;
+                write!(out, "{}", crate::decomp::print_raw(fd, arch).map_err(of_function)?).map_err(io)?;
             }
             // `IfcParseLine`: a C declaration (types, or a locked function prototype)
             ["parse", "line", ..] => {
@@ -684,28 +789,28 @@ impl Console {
             // `IfcPrintMap` without a name: the local scope of the current function
             ["print", "map"] => {
                 let (Some(arch), Some(fd)) = (&self.arch, &self.fd) else {
-                    return Err("print map: no function selected".into());
+                    return Err(self.no_result("print map: no function selected"));
                 };
                 write!(
                     out,
                     "{}",
                     crate::decomp::print_map(fd, arch, self.function.as_ref().map_or("", |f| f.1.as_str()))
-                        .map_err(|e| e.to_string())?
+                        .map_err(of_function)?
                 )
                 .map_err(io)?;
             }
             // read by the corpora but needing later stages
             ["print", "tree", "block"] => {
-                let Some(fd) = &self.fd else { return Err("No function selected".into()) };
-                write!(out, "{}", crate::decomp::print_block_tree(fd).map_err(|e| e.to_string())?).map_err(io)?;
+                let Some(fd) = &self.fd else { return Err(self.no_result("No function selected")) };
+                write!(out, "{}", crate::decomp::print_block_tree(fd).map_err(of_function)?).map_err(io)?;
             }
             // `IfcPrintCStruct`: the first slice of the C printer (decomp/printc.rs)
             ["print", "C"] => {
                 let (Some(arch), Some(fd)) = (&self.arch, &mut self.fd) else {
-                    return Err("No function selected".into());
+                    return Err(self.no_result("No function selected"));
                 };
                 let name = self.function.as_ref().map_or("", |f| f.1.as_str());
-                write!(out, "{}", crate::decomp::print_c(fd, arch, name).map_err(|e| e.to_string())?).map_err(io)?;
+                write!(out, "{}", crate::decomp::print_c(fd, arch, name).map_err(of_function)?).map_err(io)?;
             }
             // the project store's edits (`--store`, no console command of Ghidra's but `IfcRename` in
             // shape): each is written to the store at once and reaches every
@@ -713,7 +818,7 @@ impl Console {
             // it once decompiled (renamed in the decompiled function too)
             ["rename", from, to] => {
                 if !crate::store::is_name(to) {
-                    return Err(format!("{line}: {to} is not a C identifier"));
+                    return Err(format!("{line}: {to} is not a C identifier").into());
                 }
                 let (a, fname) = self.function.clone().ok_or("rename: no function selected")?;
                 let Some(store) = &mut self.store else {
@@ -729,10 +834,11 @@ impl Console {
                     store.names.insert(a, to.to_string());
                 } else {
                     let Some(fd) = self.fd.as_mut().filter(|fd| fd.entry == a) else {
-                        return Err(format!("rename: {from} is not the function; decompile it to rename a variable"));
+                        let why = format!("rename: {from} is not the function; decompile it to rename a variable");
+                        return Err(why.into());
                     };
                     if !crate::decomp::rename_variable(fd, from, to).map_err(|e| e.to_string())? {
-                        return Err(format!("rename: {from} is neither the function nor one of its variables"));
+                        return Err(format!("rename: {from} is neither the function nor one of its variables").into());
                     }
                     // the record keys the name the decompiler gives, whatever it was renamed to since
                     let own = store.vars.iter().find(|((f, _), n)| *f == a && n == from).map(|((_, o), _)| o.clone());
@@ -774,7 +880,7 @@ impl Console {
                 };
                 let arch = self.arch.as_mut().ok_or("retype: no program loaded")?;
                 let Some(fd) = self.fd.as_ref().filter(|fd| fd.entry == a) else {
-                    return Err(format!("retype: decompile {fname} first"));
+                    return Err(format!("retype: decompile {fname} first").into());
                 };
                 let ty = ty.join(" ");
                 // the declaration names the function when its name is an identifier
@@ -789,7 +895,7 @@ impl Console {
                 self.save_store()?;
                 writeln!(out, "Retyped {var} to {ty}").map_err(io)?;
             }
-            _ => return Err(format!("not implemented in ghidra-rs: {line}")),
+            _ => return Err(format!("not implemented in ghidra-rs: {line}").into()),
         }
         Ok(true)
     }
