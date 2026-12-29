@@ -467,7 +467,10 @@ impl Funcdata {
         if let Some(ty) = self.locked_piece(v.offset, v.size) {
             v.flags.set(VnFlags::ADDRTIED.with(VnFlags::MAPPED));
             v.ty = Some(ty);
-            v.flags.set(VnFlags::TYPELOCK);
+            // SymbolEntry::updateType, Varnode::updateType: an unknown type is not locked
+            if self.types.meta(ty) != super::types::Meta::Unknown {
+                v.flags.set(VnFlags::TYPELOCK);
+            }
             return;
         }
         let Some(l) = &self.proto.locked else { return };
@@ -1805,5 +1808,22 @@ mod tests {
         assert!(fd.find_add_join(vec![(4, 8, 4), (4, 0, 4)], 8).is_err());
         let pair = fd.join_pieces(vec![(4, 8, 4), (4, 0, 4)]).unwrap();
         assert!(!fd.joins[pair as usize].is_float_extension());
+    }
+
+    /// createReplaceVarnode: the replacement has the data-type, and once highs are on the place of the
+    /// original in its high variable.
+    #[test]
+    fn a_replacement_has_the_type() {
+        let mut fd = Funcdata::new(0);
+        let i4 = fd.types.base(4, super::super::types::Meta::Int);
+        let old = fd.new_varnode(4, Space::Sleigh(4), 0x10);
+        fd.vn_mut(old).ty = Some(i4);
+        let new = super::super::variable::create_replace_varnode(&mut fd, old, false);
+        assert_eq!((fd.vn(new).ty, fd.vn(new).offset), (Some(i4), 0x10));
+        super::super::variable::set_high_level(&mut fd);
+        let high = super::super::variable::assign_high(&mut fd, old);
+        let new = super::super::variable::create_replace_varnode(&mut fd, old, true);
+        assert_eq!((fd.vn(new).ty, fd.highs.of(new)), (Some(i4), high));
+        assert_ne!(fd.highs.of(old), high);
     }
 }

@@ -141,6 +141,11 @@ pub(crate) struct TypeFactory {
     typedefs: HashMap<TypeId, TypeId>,
     /// the structures with bitfields, which are not kept as fields
     bitfields: std::collections::HashSet<TypeId>,
+    /// the function types with a prototype (`TypeCode::proto`), which the types do not hold
+    prototyped: std::collections::HashSet<TypeId>,
+    /// the declared aggregates without their fields yet, with the typedefs made of each
+    /// (`TypeFactory::incompleteTypedef`)
+    incomplete: HashMap<TypeId, Vec<TypeId>>,
 }
 
 impl Default for TypeFactory {
@@ -161,6 +166,8 @@ impl TypeFactory {
             align_map: vec![1, 1, 2, 2, 4, 4, 4, 4, 8],
             typedefs: HashMap::new(),
             bitfields: Default::default(),
+            prototyped: Default::default(),
+            incomplete: HashMap::new(),
         };
         let core: &[(&'static str, u32, Meta, u8)] = &[
             ("void", 0, Meta::Void, sub::VOID),
@@ -594,6 +601,10 @@ impl TypeFactory {
                 }
                 deeper(*ca, *cb)
             }
+            // TypeCode::compareBasic: the one with a prototype first
+            // lean: two prototypes are the same here. Upgrade: their models, parameters and return types,
+            // once a function type holds them
+            _ if ta.meta == Meta::Code => self.prototyped.contains(&b) as i32 - self.prototyped.contains(&a) as i32,
             _ => 0,
         }
     }
@@ -741,6 +752,10 @@ impl TypeFactory {
         let id = self.intern(t);
         if id != of {
             self.typedefs.entry(id).or_insert(of);
+            if let Some(made) = self.incomplete.get_mut(&of) {
+                made.push(id);
+                self.incomplete.entry(id).or_default();
+            }
         }
         id
     }
@@ -775,6 +790,8 @@ impl TypeFactory {
             align_map,
             typedefs: HashMap::new(),
             bitfields: Default::default(),
+            prototyped: Default::default(),
+            incomplete: HashMap::new(),
         };
         core.sort_by_key(|c| c.id);
         let mut ids = HashMap::new();
@@ -818,7 +835,10 @@ impl TypeFactory {
     /// fields, so that the fields can point back at it.
     pub(crate) fn declare_aggregate(&mut self, name: &str, union: bool, size: u32) -> TypeId {
         let (meta, submeta) = if union { (Meta::Union, sub::UNION) } else { (Meta::Struct, sub::STRUCT) };
-        self.intern(Datatype { meta, submeta, size, name: Some(name.to_string()), kind: Kind::Fields(Vec::new()) })
+        let kind = Kind::Fields(Vec::new());
+        let id = self.intern(Datatype { meta, submeta, size, name: Some(name.to_string()), kind });
+        self.incomplete.entry(id).or_default();
+        id
     }
 
     /// `TypeFactory::setFields` of a declared aggregate: the fields (name, offset, type) at the
@@ -829,14 +849,23 @@ impl TypeFactory {
         let old = self.types[id.0 as usize].clone();
         self.dedup.remove(&old);
         let t = &mut self.types[id.0 as usize];
-        t.kind = Kind::Fields(fields);
+        t.kind = Kind::Fields(fields.clone());
         self.dedup.insert(t.clone(), id);
+        // TypeFactory::resolveIncompleteTypedefs
+        for made in self.incomplete.remove(&id).unwrap_or_default() {
+            self.set_fields(made, fields.clone());
+        }
     }
 
     /// `TypeChar` of an unsigned type outside the core types (Java's `uchar`).
     pub(crate) fn unsigned_char(&mut self, name: &str) -> TypeId {
         let kind = Kind::Base;
         self.intern(Datatype { meta: Meta::Uint, submeta: sub::UINT_CHAR, size: 1, name: Some(name.to_string()), kind })
+    }
+
+    /// Notes that a function type has a prototype.
+    pub(crate) fn mark_prototype(&mut self, id: TypeId) {
+        self.prototyped.insert(id);
     }
 
     /// Notes that a structure has bitfields.
@@ -1032,5 +1061,29 @@ mod tests {
         assert_eq!((f.find_compatible_resolve(un, c), f.find_compatible_resolve(a1, c)), (1, -1));
         assert_eq!((f.find_compatible_resolve(un, i4), f.find_compatible_resolve(one, a1)), (0, 0));
         assert_eq!(f.first_field(two), Some((0, i4)));
+    }
+
+    /// `TypeCode::compareBasic`: of two function types the one with a prototype is the more specific, so
+    /// propagation keeps it (`FARPROC` against `code *`).
+    #[test]
+    fn a_prototype_orders_first() {
+        let mut f = TypeFactory::new();
+        let plain = f.code();
+        let with = f.typedef(plain, "_func_int");
+        assert_eq!(f.compare(with, plain, 10), 0);
+        f.mark_prototype(with);
+        assert!(f.compare(with, plain, 10) < 0 && f.compare(plain, with, 10) > 0);
+    }
+
+    /// `TypeFactory::resolveIncompleteTypedefs`: a typedef made of a structure before its fields has them.
+    #[test]
+    fn a_typedef_gets_later_fields() {
+        let mut f = TypeFactory::new();
+        let i4 = f.base(4, Meta::Int);
+        let s = f.declare_aggregate("s", false, 8);
+        let first = f.typedef(s, "first");
+        let second = f.typedef(first, "second");
+        f.set_fields(s, vec![("a".into(), 0, i4), ("b".into(), 4, i4)]);
+        assert_eq!((f.sub_type(first, 4), f.sub_type(second, 4)), (Some((i4, 0)), Some((i4, 0))));
     }
 }

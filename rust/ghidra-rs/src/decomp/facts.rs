@@ -165,14 +165,36 @@ struct TypeDecoder<'a> {
     /// the data-types read so far, by id (borrowed from the loaded facts after the load)
     done: Cow<'a, TypeIds>,
     code_protos: HashSet<TypeId>,
+    /// the records being read, each in the one before
+    depth: usize,
+    /// the declared structures and unions whose fields are still to read
+    later: Vec<(u64, TypeId)>,
 }
+
+/// How many records are read in one another. The structures past it wait in `TypeDecoder::later`: a chain
+/// of linked classes can be as long as a program has classes.
+const DEEP: usize = 64;
 
 /// Data-types by Ghidra's id; an error is kept for the decompile that reads the type.
 type TypeIds = HashMap<u64, std::result::Result<TypeId, String>>;
 
 impl TypeDecoder<'_> {
-    /// Port of `TypeFactory::decodeType`: a `<typeref>`, `<void>`, `<def>` or `<type>`.
+    /// Port of `TypeFactory::decodeType`: a `<typeref>`, `<void>`, `<def>` or `<type>`. The structures too
+    /// deep in others have their fields read here, one after the other.
     fn decode(&mut self, types: &mut TypeFactory, el: &Element) -> std::result::Result<TypeId, String> {
+        let t = self.decode_in(types, el);
+        while self.depth == 0 {
+            let Some((id, t)) = self.later.pop() else { break };
+            let rec = xml::parse(self.records.get(&id).copied().unwrap_or_default())?;
+            self.depth = 1;
+            let read = self.fields(types, &rec, t);
+            self.depth = 0;
+            read?;
+        }
+        t
+    }
+
+    fn decode_in(&mut self, types: &mut TypeFactory, el: &Element) -> std::result::Result<TypeId, String> {
         if let Some(id) = el.attr("id") {
             let id = u64::from_str_radix(id.trim_start_matches("0x"), 16).map_err(|e| e.to_string())?;
             if let Some(t) = self.done.get(&id) {
@@ -184,7 +206,10 @@ impl TypeDecoder<'_> {
                 if el.attr("size").is_some() && !rec.contains(" metatype=\"code\"") {
                     return Err("a variable-length data-type is not ported".into());
                 }
-                xml::parse(rec).and_then(|r| self.decode_new(types, &r, Some(id)))
+                self.depth += 1;
+                let t = xml::parse(rec).and_then(|r| self.decode_new(types, &r, Some(id)));
+                self.depth -= 1;
+                t
             } else {
                 self.decode_new(types, el, Some(id))
             };
@@ -192,6 +217,28 @@ impl TypeDecoder<'_> {
             return t;
         }
         self.decode_new(types, el, None)
+    }
+
+    /// The fields of a declared structure or union.
+    fn fields(&mut self, types: &mut TypeFactory, el: &Element, t: TypeId) -> std::result::Result<(), String> {
+        let what = || format!("{} {}", el.attr("metatype").unwrap_or(""), el.attr("name").unwrap_or(""));
+        let mut fields = Vec::new();
+        for f in &el.kids {
+            // lean: bitfields are left out, and an access that prints as an unnamed field of
+            // such a structure fails (`PrintC::op_ptrsub`). Upgrade: TypeStruct's bitfields and
+            // the rules that make INSERT and ZPULL of them (docs/ports/pdb.md)
+            if f.name == "bitfield" {
+                types.mark_bitfields(t);
+                continue;
+            }
+            if f.name != "field" || f.attr_names().any(|a| !matches!(a, "name" | "offset" | "id")) {
+                return Err(format!("{}: a <{}> of this form is not ported", what(), f.name));
+            }
+            let [k] = f.kids.as_slice() else { return Err(format!("{}: bad field", what())) };
+            fields.push((f.req("name")?.to_string(), f.int("offset")? as u32, self.decode(types, k)?));
+        }
+        types.set_fields(t, fields);
+        Ok(())
     }
 
     /// Port of `TypeFactory::decodeTypeNoRef`. `id` is the id the result is kept under; an
@@ -239,22 +286,10 @@ impl TypeDecoder<'_> {
                 if let Some(id) = id {
                     self.done.to_mut().insert(id, Ok(t));
                 }
-                let mut fields = Vec::new();
-                for f in &el.kids {
-                    // lean: bitfields are left out, and an access that prints as an unnamed field of
-                    // such a structure fails (`PrintC::op_ptrsub`). Upgrade: TypeStruct's bitfields and
-                    // the rules that make INSERT and ZPULL of them (docs/ports/pdb.md)
-                    if f.name == "bitfield" {
-                        types.mark_bitfields(t);
-                        continue;
-                    }
-                    if f.name != "field" || f.attr_names().any(|a| !matches!(a, "name" | "offset" | "id")) {
-                        return Err(format!("{m} {name}: a <{}> of this form is not ported", f.name));
-                    }
-                    let [k] = f.kids.as_slice() else { return Err(format!("{m} {name}: bad field")) };
-                    fields.push((f.req("name")?.to_string(), f.int("offset")? as u32, self.decode(types, k)?));
+                match id {
+                    Some(id) if self.depth > DEEP => self.later.push((id, t)),
+                    _ => self.fields(types, el, t)?,
                 }
-                types.set_fields(t, fields);
                 Ok(t)
             }
             ("type", Some(m @ ("enum_uint" | "enum_int"))) => {
@@ -266,6 +301,7 @@ impl TypeDecoder<'_> {
                 let t = types.named_base(name, 1, Meta::Code);
                 if el.kid("prototype").is_some() {
                     self.code_protos.insert(t);
+                    types.mark_prototype(t);
                 }
                 Ok(t)
             }
@@ -444,8 +480,13 @@ impl Facts {
         // data symbols in a namespace: namespace id and name
         let mut scoped_data: Vec<(u64, String)> = Vec::new();
         let scope_id = |x: &str| attr_of(x, "<doc", "id").map_or(Ok(0), |id| hex(&id));
-        let mut dec =
-            TypeDecoder { records: HashMap::new(), done: Cow::Owned(HashMap::new()), code_protos: HashSet::new() };
+        let mut dec = TypeDecoder {
+            records: HashMap::new(),
+            done: Cow::Owned(HashMap::new()),
+            code_protos: HashSet::new(),
+            depth: 0,
+            later: Vec::new(),
+        };
         let bad = |line: &str| facts_err(format!("bad record: {}", line.chars().take(60).collect::<String>()));
         for line in lines {
             let mut it = line.splitn(4, '\t');
@@ -634,7 +675,13 @@ impl Facts {
     }
 
     fn decoder(&self) -> TypeDecoder<'_> {
-        TypeDecoder { records: HashMap::new(), done: Cow::Borrowed(&self.types), code_protos: HashSet::new() }
+        TypeDecoder {
+            records: HashMap::new(),
+            done: Cow::Borrowed(&self.types),
+            code_protos: HashSet::new(),
+            depth: 0,
+            later: Vec::new(),
+        }
     }
 
     /// The `data` record holding `addr`.

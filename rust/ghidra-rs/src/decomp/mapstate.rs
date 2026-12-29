@@ -1037,35 +1037,6 @@ impl Funcdata {
         }
     }
 
-    /// Port of `TypeFactory::getExactPiece` (type.cc:4607-4639): the data-type of the `size`
-    /// bytes at `off` in `ct`; a piece of an array is a partial struct. A piece of a
-    /// structure, union or enumeration is not ported.
-    pub(crate) fn exact_piece(&mut self, ct: TypeId, off: i64, size: u32) -> Result<Option<TypeId>> {
-        let (mut cur, mut curoff, mut last) = (Some(ct), off, None);
-        while let Some(c) = cur {
-            if i64::from(self.types.size(c)) < i64::from(size) + curoff {
-                break;
-            }
-            if self.types.size(c) == size {
-                return Ok(Some(c));
-            }
-            last = Some((c, curoff));
-            cur = self.types.sub_type(c, curoff).map(|(n, o)| {
-                curoff = o;
-                n
-            });
-        }
-        match last {
-            Some((l, o)) if matches!(self.types.meta(l), Meta::Array | Meta::Struct | Meta::PartialStruct) => {
-                Ok(Some(self.types.partial_struct(l, o as i32, size)))
-            }
-            Some((l, _)) if self.types.meta(l) == Meta::Union || self.types.is_enum(l) => {
-                err("getExactPiece: a piece of a union or enumeration as a data-type is not ported")
-            }
-            _ => Ok(None),
-        }
-    }
-
     /// Port of `Funcdata::syncVarnodesWithSymbols` for the stack space: each stack varnode
     /// takes `mapped`, `addrtied` and `nolocalalias` from the symbol it overlaps, or from the
     /// scope; with `update_datatypes` also the data-type of its place in a symbol holding it,
@@ -1091,7 +1062,7 @@ impl Funcdata {
                         let sty = self.symtab.symbol(s.id).ty;
                         let at = i64::from(off.wrapping_sub(s.off) as i32);
                         ct = match sty {
-                            Some(t) => self.exact_piece(t, at, size)?,
+                            Some(t) => self.types.exact_piece(t, at, size)?,
                             None => None,
                         };
                         ct = ct.filter(|&c| self.types.meta(c) != Meta::Unknown);

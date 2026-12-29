@@ -2342,9 +2342,7 @@ fn push_multiequals(fd: &mut Funcdata, bb: BlockId) -> Result<()> {
         if !needreplace {
             continue;
         }
-        let (space, offset, size) = (fd.vn(origvn).space, fd.vn(origvn).offset, fd.vn(origvn).size);
-        let replacevn =
-            if neednewunique { fd.new_unique(size, fd.uniq.unwrap_or(0)) } else { fd.new_varnode(size, space, offset) };
+        let replacevn = super::variable::create_replace_varnode(fd, origvn, neednewunique);
         let branches: Vec<VarnodeId> =
             fd.blocks.block(outblock).ins.iter().map(|e| if e.point == bb { origvn } else { replacevn }).collect();
         let start = fd.blocks.block(outblock).start;

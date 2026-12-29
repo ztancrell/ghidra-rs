@@ -905,38 +905,25 @@ fn propagate_across_returns(fd: &mut Funcdata, arch: &Arch, st: &mut Infer) -> R
     Ok(())
 }
 
-/// Port of `TypeFactory::getExactPiece` (type.cc:4607-4639): the piece of `ct` at `offset` of
-/// exactly `size` bytes; a range inside an array, crossing its elements or part of one, is a
-/// partial struct. Structures, unions and enums are not ported (`sub_type` fails on them).
-/// (Superseded: "Partial structs ... are not ported".)
+/// `TypeFactory::getExactPiece` of a data-type that may be a space's (`TypeSpacebase`): what is there
+/// comes from the scopes; the rest is `types.rs`'s.
 pub(crate) fn exact_piece(
     fd: &mut Funcdata,
     arch: &Arch,
-    mut ct: TypeId,
+    ct: TypeId,
     offset: u64,
     size: u32,
 ) -> Result<Option<TypeId>> {
-    let mut cur = offset as i64;
-    let mut last = None;
-    loop {
-        if i64::from(fd.types.size(ct)) < i64::from(size) + cur {
-            break;
-        }
-        if fd.types.size(ct) == size {
-            return Ok(Some(ct));
-        }
-        last = Some((ct, cur));
-        match sub_type(fd, arch, ct, cur)? {
-            Some((t, o)) => (ct, cur) = (t, o),
-            None => break,
-        }
+    let offset = offset as i64;
+    if !matches!(fd.types.get(ct).kind, Kind::Spacebase { .. }) || fd.types.size(ct) == size {
+        return fd.types.exact_piece(ct, offset, size);
     }
-    match last.map(|(t, o)| (t, o, fd.types.meta(t))) {
-        Some((t, o, Meta::Array | Meta::Struct | Meta::PartialStruct)) => {
-            Ok(Some(fd.types.partial_struct(t, o as i32, size)))
-        }
-        Some((_, _, Meta::Union)) => err("a piece of a union (getExactPiece): not implemented in ghidra-rs yet"),
-        _ => Ok(None),
+    if i64::from(fd.types.size(ct)) < i64::from(size) + offset {
+        return Ok(None);
+    }
+    match sub_type(fd, arch, ct, offset)? {
+        Some((t, o)) => fd.types.exact_piece(t, o, size),
+        None => Ok(None),
     }
 }
 
