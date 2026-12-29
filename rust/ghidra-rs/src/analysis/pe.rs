@@ -196,8 +196,16 @@ fn load<Pe: ImageNtHeaders>(file: &PeFile<Pe>, bytes: &[u8], lang: &'static Lang
     let add = move |a: u64, n: u64| if wide { a.wrapping_add(n) } else { u64::from((a as u32).wrapping_add(n as u32)) };
     let base = add(opt.image_base(), 0);
     let va = move |rva: u32| add(base, rva.into());
-    let hdr = opt.size_of_headers() as usize;
-    let mut img = Image { lang, file_size: bytes.len() as u64, ..Image::default() };
+    // PeLoader.getHeaderSize, processMemoryBlocks: the block of the headers is SizeOfHeaders (signed), or up to the
+    // end of the section table behind an optional header of at least the standard size where that is more, rounded
+    // up to the file alignment; it ends with the file
+    let header = file.nt_headers().file_header();
+    let optional = u64::from(header.size_of_optional_header.get(LE)).max(if wide { 240 } else { 224 });
+    let table = u64::from(file.dos_header().nt_headers_offset()) + 24 + optional;
+    let table_end = table + 40 * u64::from(header.number_of_sections.get(LE));
+    let headers = table_end.max((opt.size_of_headers() as i32).max(0) as u64);
+    let headers = headers.next_multiple_of(opt.file_alignment().max(1).into()).min(bytes.len() as u64) as usize;
+    let mut img = Image { lang, ..Image::default() };
     // A block lies inside the address space, in both classes: an address of the image that wraps
     // past the top is refused. Java's import fails there too (PeLoader.processMemoryBlocks:
     // `imageBase.add` and the end of the block throw past the last address). A block of a PE32+
@@ -211,7 +219,7 @@ fn load<Pe: ImageNtHeaders>(file: &PeFile<Pe>, bytes: &[u8], lang: &'static Lang
         addr.filter(|&a| fits && a < top)
             .ok_or(format!("{name}: {len:#x} bytes at {base:#x} + {rva:#x} leave the address space"))
     };
-    placed("the headers", 0, hdr.min(bytes.len()))?;
+    placed("the headers", 0, headers)?;
     // PeLoader.processMemoryBlocks, the block of a section: the bytes of the file where the
     // section has a raw pointer and a raw size, then zeros up to the virtual size. The raw size
     // ends at the virtual size and at the end of the file; a virtual size of 0 stands for the raw
@@ -243,7 +251,7 @@ fn load<Pe: ImageNtHeaders>(file: &PeFile<Pe>, bytes: &[u8], lang: &'static Lang
         readonly: false, // not a section of the file, so not in bfd's list
         zero_tail: 0,
         addr: base,
-        data: bytes[..hdr.min(bytes.len())].to_vec(),
+        data: bytes[..headers].to_vec(),
     });
     for s in file.section_table().iter() {
         // lean: the long names of a PE32+ only; a PE32 keeps `/4`, as before. Upgrade: both, with

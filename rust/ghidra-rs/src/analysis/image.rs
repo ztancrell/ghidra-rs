@@ -45,8 +45,6 @@ pub enum Format {
 pub struct Image {
     pub sections: Vec<Section>, // first entry: the "Headers" block, as Ghidra names it
     pub entry: Option<u64>,
-    /// PE: the size of the file, where the block of its headers ends at the latest (`rtti::Program`)
-    pub file_size: u64,
     pub exports: Vec<(u64, String)>,
     pub imports: HashMap<u64, (String, String)>, // IAT slot -> (library, function)
     pub export_dir: (u64, u64), // export directory (address, size): its tables hold RVAs, not addresses
