@@ -22,8 +22,12 @@ the analysis. Now `analysis/rtti.rs` is the analyzer.
    descriptor's address, 12 bytes on, if everything behind it is valid: the class hierarchy (RTTI 3), its
    array (RTTI 2) and every base class (RTTI 1).
 4. **The data**: the locator, then what it leads to, class after class (`Maker::make_rtti4` .. `make_rtti0`).
-   A structure that stands there already is not followed again, which ends the walk where classes lead to
-   each other.
+   A structure that stands there already is not followed again. An address inside data of the same type
+   leaves that data and is followed (`Maker::lay`; `DataUtilities.isExistingNonDynamicType`), and other data
+   in the way is cleared, so structures that overlap can lead to each other without an end. `Maker::visit`
+   and `MAX_CHAIN` end the analyzer then.
+   Superseded: until `067b51ed6d` data of the same type was cleared too, and this file said that the walk
+   always ends where a structure stands already.
 5. **The vftables**: behind each pointer to a locator. Its length is the number of words that are functions
    (`vf_table_count`, by the code found so far). Each slot gets a function. Structures in an executable block
    are defined data by then (`Analysis::mark_rtti`), so none is taken for a function.
@@ -86,7 +90,8 @@ class Bottom
 - A type descriptor without a hierarchy (a type that is thrown, an enum) has its `type` only.
 
 `analyze --rtti <txt>` lists every structure: address, size, data-type, symbol with its namespace, plate
-comment, end-of-line comment, then the error bookmarks. `tools/ghidra/DumpRtti.java` writes the same from
+comment, end-of-line comment, then the error bookmarks and, where the analyzer ended early, a line `ended`
+with the address and the reason. `tools/ghidra/DumpRtti.java` writes the same from
 Java, so the two files can be compared as they are.
 
 ## Results against Java 12.3
@@ -157,8 +162,14 @@ The 64-bit forms are checked on hand-made images only.
   program is left out as in Java (`OptionalHeader.isCLI`): only one of IL code alone, without a managed
   native header. Superseded: until `067b51ed6d` every program with a COM descriptor was left out, and with
   it mixed C++/CLI.
-- **More than 500 class hierarchies** that lead from one to the next are not followed (`lean:` at
-  `MAX_CHAIN`). Java has no limit there.
+- **The analyzer ends early** where an array holds no pointer (Java's IndexOutOfBoundsException), where more
+  than 500 class hierarchies lead from one to the next (`lean:` at `MAX_CHAIN`; Java ends where its stack
+  does), and where more base classes are visited than the file has words (`lean:` at `Maker::visit`; Java
+  has no such limit). The vftables are missing then. The report of `analyze` says so in a line of its own,
+  apart from Java's error bookmarks, and `--rtti` has the line `ended`.
+  Superseded: until `067b51ed6d` a longer chain was not followed and the rest went on.
+- **A name of more than 2,000 characters**: Java keeps the first 1,000 and the last 100, with `...` between
+  them; `factsout::ensure_name_length` leaves out the last 100.
 - **The turn of the Data Reference step** is the RTTI analyzer's (599), not 602 (`lean:` in `driver.rs`).
 - **The facts are 32-bit only** (`lean:` at `RTTI_TYPES`), as `--facts` is on a PE. Plate and end-of-line
   comments are in `--rtti`, not in the facts, whose records have no comments.

@@ -11,7 +11,9 @@
 use super::{Image, Section};
 use crate::factsout::ensure_name_length;
 use crate::mdmang;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 /// What stands where the analyzer laid data down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +83,8 @@ pub struct Rtti {
     pub tables: Vec<VfTable>,
     /// Java's error bookmarks
     pub notes: Vec<(u64, String)>,
+    /// where the analyzer ended before it was through, and why: what follows is missing
+    pub ended: Option<(u64, String)>,
     /// type descriptors whose name `mdmang` does not convert: their namespace is not Java's
     pub underived: HashSet<u64>,
 }
@@ -92,7 +96,7 @@ pub(super) struct Invalid {
     why: &'static str,
 }
 
-/// An exception of Java's that ends the analyzer where it is thrown.
+/// The analyzer ends here (`Rtti::ended`): an exception of Java's, or a limit of this port's.
 struct Stopped;
 
 pub(super) type Check<T> = Result<T, Invalid>;
@@ -102,9 +106,10 @@ const DESCRIPTOR: &str = "RTTI_Type_Descriptor";
 const MAX_BASES: u32 = 1000;
 /// `StringDataInstance.MAX_STRING_LENGTH`
 const MAX_NAME: usize = 16 * 1024;
-/// How many class hierarchies may lead from one to the next.
-// lean: Java has no limit and ends a longer chain with a StackOverflowError; the longest real one
-// is the depth of an inheritance. Upgrade: a list of what is left to do in place of the recursion
+/// How many class hierarchies may lead from one to the next before the analyzer ends.
+// lean: Java ends where its stack does, with a StackOverflowError, at a depth that is not known; the
+// longest real chain is the depth of an inheritance. Upgrade: a list of what is left to do in place of
+// the recursion
 const MAX_CHAIN: u32 = 500;
 
 /// `TypeDescriptorModel`: the namespace is the one the descriptor had when the model was made, or
@@ -126,6 +131,8 @@ pub(super) struct Rtti2 {
     at: u64,
     count: u32,
     follow: bool,
+    /// known to be valid, with its bases
+    checked: bool,
     bases: Option<Check<Vec<Rtti1>>>,
 }
 
@@ -152,6 +159,10 @@ pub(super) struct Program<'a> {
     /// the size of a pointer: 8 in a 64-bit program, whose structures hold image-base offsets
     pub(super) ptr: u64,
     base: u64,
+    /// the checks of the type descriptors, and of the base class arrays by address and length: many
+    /// locators may lead to one, and nothing changes them while the analyzer runs
+    descriptors: RefCell<HashMap<u64, Check<u64>>>,
+    arrays: RefCell<HashMap<(u64, u32), Check<()>>>,
 }
 
 /// A block of the file with bytes (`getLoadedAndInitializedAddressSet`): PeLoader makes one without
@@ -163,7 +174,9 @@ fn initialized(s: &Section) -> bool {
 impl<'a> Program<'a> {
     pub(super) fn new(img: &'a Image, code_in: &'a dyn Fn(u64, u64) -> bool) -> Self {
         let base = img.section("Headers").map_or(0, |s| s.addr);
-        Program { img, code_in, described: HashMap::new(), ptr: img.ptr_size().into(), base }
+        let (descriptors, arrays) = Default::default();
+        let ptr = img.ptr_size().into();
+        Program { img, code_in, described: HashMap::new(), ptr, base, descriptors, arrays }
     }
 
     fn has(&self, a: u64) -> bool {
@@ -233,6 +246,15 @@ impl<'a> Program<'a> {
     /// `TypeDescriptorModel.validate`; the length of the structure and its name
     /// (`getDataTypeLength`).
     fn descriptor(&self, at: u64) -> Check<u64> {
+        let known = self.descriptors.borrow().get(&at).copied();
+        known.unwrap_or_else(|| {
+            let check = self.check_descriptor(at);
+            self.descriptors.borrow_mut().insert(at, check);
+            check
+        })
+    }
+
+    fn check_descriptor(&self, at: u64) -> Check<u64> {
         let bad = |why| Err(Invalid { at, why });
         let Some(name) = self.name_bytes(at) else { return bad("can't determine a null terminated type name") };
         let len = (2 * self.ptr + name.len() as u64 + 1).next_multiple_of(self.ptr);
@@ -266,6 +288,13 @@ impl<'a> Program<'a> {
 impl Rtti1 {
     fn new(at: u64, follow: bool) -> Self {
         Rtti1 { at, follow, refs: None }
+    }
+
+    /// One of a hierarchy that is known to be valid (`Program::arrays`), as its check leaves it.
+    fn checked(at: u64, px: &Program) -> Self {
+        let refs = px.reference(at).zip(px.reference(at + 24));
+        let refs = refs.map(|(rtti0, rtti3)| Ok((px.rtti0(rtti0), Box::new(Rtti3::new(rtti3, false)))));
+        Rtti1 { at, follow: true, refs }
     }
 
     /// `Rtti1Model.validateModelSpecificInfo`: the type descriptor and the class hierarchy.
@@ -302,15 +331,16 @@ impl Rtti1 {
 impl Rtti2 {
     /// `Rtti2Model.validateModelSpecificInfo`: the RTTI 1 of each word, up to one that is no pointer.
     pub(super) fn bases(&mut self, px: &Program) -> Check<&mut Vec<Rtti1>> {
-        let (at, count, follow) = (self.at, self.count, self.follow);
+        let (at, count, follow, checked) = (self.at, self.count, self.follow, self.checked);
         let check = || {
             px.fits(at, 4 * u64::from(count), 4)?;
             if !px.valid_ref(at) {
                 return Err(Invalid { at, why: "isn't valid" });
             }
             let words = (0..count).map(|i| at + 4 * u64::from(i)).take_while(|&a| px.valid_ref(a));
-            let mut bases: Vec<Rtti1> = words.filter_map(|a| px.reference(a)).map(|a| Rtti1::new(a, follow)).collect();
-            if follow {
+            let model = |a| if checked { Rtti1::checked(a, px) } else { Rtti1::new(a, follow) };
+            let mut bases: Vec<Rtti1> = words.filter_map(|a| px.reference(a)).map(model).collect();
+            if follow && !checked {
                 bases.iter_mut().try_for_each(|b| b.refs(px).map(|_| ()))?;
             }
             Ok(bases)
@@ -346,9 +376,13 @@ impl Rtti3 {
             let Some(rtti2) = px.reference(at + 12).filter(|&a| px.img.block_of(a).is_some()) else {
                 return bad("doesn't refer to a valid location for the RTTIBaseClassArray");
             };
-            let mut array = Rtti2 { at: rtti2, count, follow, bases: None };
+            let known = px.arrays.borrow().get(&(rtti2, count)).copied().filter(|_| follow);
+            known.unwrap_or(Ok(()))?;
+            let mut array = Rtti2 { at: rtti2, count, follow, checked: known.is_some(), bases: None };
             if follow {
-                array.bases(px)?;
+                let check = array.bases(px).map(|_| ());
+                px.arrays.borrow_mut().insert((rtti2, count), check);
+                check?;
             } else if !px.has(rtti2) {
                 return bad("has an RTTIBaseClassArray that isn't loaded and initialized");
             }
@@ -455,7 +489,14 @@ struct Maker<'a> {
     ns_ids: HashMap<Vec<String>, usize>,
     /// the namespaces with a symbol `RTTI_Type_Descriptor`
     named: HashSet<usize>,
+    /// the names of the type descriptors (`type_name`)
+    names: HashMap<u64, Rc<Name>>,
+    /// how many base classes are left to be visited (`visit`)
+    left: usize,
 }
+
+/// The name of a type descriptor, and what it says where it is a class or a struct.
+type Name = (String, Option<mdmang::TypeName>);
 
 impl Maker<'_> {
     fn note(&mut self, at: u64, text: String) {
@@ -464,6 +505,23 @@ impl Maker<'_> {
 
     fn failed(&mut self, kind: &str, at: u64, e: Invalid) {
         self.note(at, format!("Couldn't create {kind} data @ {at:08x}. {:08x} {}.", e.at, e.why));
+    }
+
+    fn stop(&mut self, at: u64, why: &str) -> Stopped {
+        self.out.ended = Some((at, why.into()));
+        Stopped
+    }
+
+    /// Bounds the work. Structures that overlap can lead to each other again and again, or along more
+    /// ways than there is time for, at any depth.
+    // lean: Java has no such limit. A file whose structures do not overlap has an array's word for each
+    // visit, so none of those reaches it. Upgrade: none needed
+    fn visit(&mut self, at: u64) -> Result<(), Stopped> {
+        match self.left.checked_sub(1) {
+            Some(left) => self.left = left,
+            None => return Err(self.stop(at, "more base classes than the file has room for: the structures overlap")),
+        }
+        Ok(())
     }
 
     fn namespace_id(&mut self, path: Vec<String>) -> usize {
@@ -476,14 +534,19 @@ impl Maker<'_> {
 
     /// The names of a type descriptor: `None` where it is no class or struct, whose namespace is
     /// the name as it is.
-    fn type_name(&mut self, at: u64) -> (String, Option<mdmang::TypeName>) {
+    fn type_name(&mut self, at: u64) -> Rc<Name> {
+        if let Some(known) = self.names.get(&at) {
+            return known.clone();
+        }
         let ctx = mdmang::Context { arch: 8 * self.px.ptr as u32, is_function: false };
         let name = self.px.name(at);
         let demangled = mdmang::microsoft_demangle_type(&name, ctx).unwrap_or_else(|_| {
             self.out.underived.insert(at);
             None
         });
-        (name, demangled)
+        let name = Rc::new((name, demangled));
+        self.names.insert(at, name.clone());
+        name
     }
 
     /// `TypeDescriptorModel.getDescriptorAsNamespace` (TypeDescriptorModel.java:605-641): the
@@ -492,9 +555,9 @@ impl Maker<'_> {
         if let Some(ns) = model.ns {
             return ns;
         }
-        let mut path = match self.type_name(model.at) {
+        let mut path = match &*self.type_name(model.at) {
             (_, Some(t)) => t.path.iter().map(|n| ensure_name_length(n)).collect(),
-            (name, None) => vec![name],
+            (name, None) => vec![name.clone()],
         };
         let mut ns = self.namespace_id(path.clone());
         if self.named.contains(&ns) {
@@ -508,10 +571,14 @@ impl Maker<'_> {
     }
 
     /// `DataUtilities.createData` with CLEAR_ALL_CONFLICT_DATA: false where the same data is there
-    /// (`matchingDataExists`).
+    /// (`matchingDataExists`). Where the address is inside data of the same type, that stays and Java
+    /// takes it for made (DataUtilities.isExistingNonDynamicType).
     fn lay(&mut self, at: u64, kind: Kind) -> bool {
         if self.out.data.get(&at) == Some(&kind) {
             return false;
+        }
+        if self.out.at(at, self.px.ptr) == Some(kind) {
+            return true;
         }
         let end = at.saturating_add(kind.size(self.px.ptr));
         let conflicts = self.out.over(at, end, self.px.ptr);
@@ -549,8 +616,14 @@ impl Maker<'_> {
 
     /// `getOriginalDescriptorTypeNamespace`: the class as the plate comments name it.
     fn class_name(&mut self, model: &Rtti0) -> String {
-        let (name, t) = self.type_name(model.at);
-        t.map_or(name, |t| t.plate)
+        let name = self.type_name(model.at);
+        name.1.as_ref().map_or(&name.0, |t| &t.plate).clone()
+    }
+
+    /// `getOriginalDemangled`, or the name as it is.
+    fn original(&mut self, rtti0: u64) -> String {
+        let name = self.type_name(rtti0);
+        name.1.as_ref().map_or(&name.0, |t| &t.original).clone()
     }
 
     /// The symbol and the plate comment of an RTTI structure (`createMarkup` of its command).
@@ -576,8 +649,7 @@ impl Maker<'_> {
             self.lay(at + head, Kind::TypeName((len - head) as u32));
             self.out.eol_comments.insert(at + head, "TypeDescriptor.name".into());
         }
-        let (name, t) = self.type_name(at);
-        let demangled = t.map_or(name, |t| t.original);
+        let demangled = self.original(at);
         self.plate(at, &format!("{demangled} "), "RTTI Type Descriptor", "");
         let ns = self.namespace(model);
         let name = if demangled.ends_with("__ptr64") { format!("__ptr64_{DESCRIPTOR}") } else { DESCRIPTOR.into() };
@@ -596,6 +668,7 @@ impl Maker<'_> {
     /// `CreateRtti1BackgroundCmd`
     fn make_rtti1(&mut self, model: &mut Rtti1, chain: u32) -> Result<bool, Stopped> {
         let at = model.at;
+        self.visit(at)?;
         let (rtti0, rtti3) = match model.refs(&self.px) {
             Ok(refs) => refs,
             Err(e) => {
@@ -644,8 +717,9 @@ impl Maker<'_> {
         }
         if bases.len() < count {
             // Rtti2Model.getRtti1Model(i) of an entry that is no pointer
-            self.note(at, "IndexOutOfBoundsException: Java's RTTI analyzer ends here".into());
-            return Err(Stopped);
+            return Err(
+                self.stop(at, "an entry of the base class array is no pointer (Java's IndexOutOfBoundsException)")
+            );
         }
         Ok(true)
     }
@@ -655,8 +729,8 @@ impl Maker<'_> {
         const KIND: &str = "RTTIClassHierarchyDescriptor";
         let at = model.at;
         if chain > MAX_CHAIN {
-            self.note(at, format!("more than {MAX_CHAIN} class hierarchies lead here: not followed"));
-            return Ok(false);
+            let why = format!("more than {MAX_CHAIN} class hierarchies lead here, one from the other");
+            return Err(self.stop(at, &why));
         }
         let array = match model.array(&self.px) {
             Ok(array) => array,
@@ -720,8 +794,7 @@ impl Maker<'_> {
         let end = at + self.px.ptr * u64::from(table.count);
         if self.px.absolute(end) == Some(0) && !(self.px.code_in)(end, end + self.px.ptr - 1) {
             self.lay(end, Kind::Pointer);
-            let (name, t) = self.type_name(class.at);
-            let class = t.map_or(name, |t| t.original);
+            let class = self.original(class.at);
             self.out.eol_comments.insert(end, format!("terminator for {class}::vftable"));
         }
         self.lay(meta, Kind::Pointer);
@@ -739,7 +812,9 @@ impl Rtti {
     ) -> Rtti {
         let px = Program::new(img, code_in);
         let (ptr, base) = (px.ptr, px.base);
-        let mut mk = Maker { px, out: Rtti::default(), ns_ids: HashMap::new(), named: HashSet::new() };
+        let left = img.sections.iter().map(|s| s.data.len() / 4).sum();
+        let (ns_ids, named, names) = Default::default();
+        let mut mk = Maker { px, out: Rtti::default(), ns_ids, named, names, left };
         let Some(type_info) = type_info_vftable(&mk.px) else { return mk.out };
         mk.out.type_info = Some(type_info);
         // createTypeInfoVftableSymbol
@@ -778,6 +853,18 @@ impl Rtti {
             mk.vftables(&searched, &rtti4s, functions_at);
         }
         mk.out
+    }
+
+    /// What a user is to know: Java's error bookmarks, and where the analyzer ended early.
+    pub(super) fn warnings(&self) -> Vec<String> {
+        let first = self.notes.first().map(|(at, text)| {
+            let n = self.notes.len();
+            format!("RTTI Analyzer: {n} places Java marks with an error bookmark, the first 0x{at:x}: {text}")
+        });
+        let ended = self.ended.as_ref();
+        let ended =
+            ended.map(|(at, why)| format!("RTTI Analyzer: ended early at 0x{at:x}, its vftables are missing: {why}"));
+        first.into_iter().chain(ended).collect()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1176,7 +1263,8 @@ mod tests {
         let mut b = Build::two_classes(false);
         b.words(RDATA + 0x254, &[0]);
         let r = b.find();
-        assert!(r.notes[0].1.starts_with("IndexOutOfBoundsException"));
+        assert!(r.ended.as_ref().is_some_and(|e| e.0 == RDATA + 0x250 && e.1.contains("IndexOutOfBounds")));
+        assert_eq!((r.notes.len(), r.warnings().len()), (0, 1));
         assert!(r.tables.is_empty() && r.data.contains_key(&(RDATA + 0x320)));
         // class n has the bases n and n + 1
         let mut b = Build::new(false);
@@ -1201,11 +1289,13 @@ mod tests {
             b.img.sections[3].data[0x40 * n as usize + 8..][..14].copy_from_slice(format!(".?AVc{n:07}@@").as_bytes());
         }
         let r = b.find();
-        assert!(r.notes.iter().any(|n| n.1.starts_with("more than 500 class hierarchies")));
+        assert!(r.warnings()[0].contains("ended early") && r.warnings()[0].contains("more than 500 class hierarchies"));
         assert!(r.data.values().filter(|k| **k == Kind::CompleteObjectLocator).count() > 0);
     }
 
-    /// Every word of the structures replaced by addresses, counts and garbage: no panic, no endless run.
+    /// One word of the structures at a time replaced by a few addresses, counts and garbage: no panic, no
+    /// endless run. Damage of several words, which makes structures overlap, is in
+    /// `overlapping_structures_end`.
     #[test]
     fn any_word_may_be_damaged() {
         for wide in [false, true] {
@@ -1222,6 +1312,70 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Structures that lie over each other. The first file is the review's `overlap2`: what is inside data
+    /// of its own type leaves that data (Java's listing has these 9 structures). In the second each
+    /// structure takes the others away, endlessly. In the third a class has two ways to the next one, so
+    /// that there are 2^30 to the last.
+    #[test]
+    fn overlapping_structures_end() {
+        let rd = |o: u64| (RDATA + o) as u32;
+        let mut b = Build::new(false);
+        b.descriptor(DATA, ".?AVa@@");
+        b.words(RDATA + 0x100, &[0, 0, 2, rd(0x300), 2, rd(0x304)]);
+        b.words(RDATA + 0x200, &[DATA as u32, DATA as u32, 0, 0, 0, rd(0x100), rd(0x108), rd(0x100)]);
+        b.words(RDATA + 0x300, &[rd(0x200), rd(0x204), rd(0x200)]);
+        b.locator(RDATA + 0x400, 0, DATA, RDATA + 0x100);
+        b.table(RDATA + 0x504, RDATA + 0x400, &[TEXT]);
+        let r = b.find();
+        let at: Vec<u64> = r.data.keys().copied().collect();
+        let rdata = [0x100, 0x200, 0x300, 0x400, 0x500, 0x504, 0x508].map(|o| RDATA + o);
+        assert_eq!(at, [&rdata[..], &[DATA, DATA + 8]].concat());
+        assert!(r.warnings().is_empty());
+
+        let mut b = Build::new(false);
+        b.descriptor(DATA, ".?AVa@@");
+        b.words(RDATA + 0x200, &[DATA as u32, 0, 0, 1, rd(0x214), rd(0x200), rd(0x204)]);
+        b.locator(RDATA + 0x400, 0, DATA, RDATA + 0x204);
+        b.table(RDATA + 0x504, RDATA + 0x400, &[TEXT]);
+        let r = b.find();
+        assert!(r.ended.as_ref().is_some_and(|e| e.1.contains("class hierarchies")) && r.tables.is_empty());
+
+        const N: u64 = 30;
+        let mut b = Build::new(false);
+        b.descriptor(DATA, ".?AVa@@");
+        for k in 0..=N {
+            // the last class first: the ways of one lead through what the next has laid down
+            let at = |k: u64| 0x60 * (N - k);
+            let (h, a, x, l) = (at(k), at(k) + 0x18, at(k) + 0x24, at(k) + 0x44);
+            let next = if k == N { h } else { at(k + 1) + 8 };
+            b.words(RDATA + h, &[0, 0, 2, rd(a), 2, rd(a + 4)]);
+            b.words(RDATA + a, &[rd(x), rd(x + 4), rd(x + 4)]);
+            b.words(RDATA + x, &[DATA as u32, DATA as u32, 0, 0, 0, 0, rd(h), rd(next)]);
+            b.locator(RDATA + l, 0, DATA, RDATA + h);
+        }
+        let r = b.find();
+        assert!(r.ended.as_ref().is_some_and(|e| e.1.contains("overlap")), "{:?}", r.warnings());
+    }
+
+    /// Many locators to one hierarchy of many bases: what is valid is looked at once, not once a locator.
+    #[test]
+    fn a_hierarchy_is_checked_once() {
+        let mut b = Build::new(false);
+        b.descriptor(DATA, ".?AVa@@");
+        b.base(RDATA, DATA, 0, [0, -1, 0], 0x40, RDATA + 0x20);
+        b.hierarchy(RDATA + 0x20, &[RDATA; 100]);
+        (0..50).for_each(|i| b.locator(RDATA + 0x200 + 20 * i, 0, DATA, RDATA + 0x20));
+        let looks = std::cell::Cell::new(0);
+        let code_in = |_, _| {
+            looks.set(looks.get() + 1);
+            false
+        };
+        let r = Rtti::find(&b.img, &code_in, &mut |_, _| 0);
+        assert_eq!(r.data.values().filter(|k| **k == Kind::CompleteObjectLocator).count(), 50);
+        // 50 x 100 bases, three times over, before
+        assert!(looks.get() < 2000, "{}", looks.get());
     }
 
     /// The text of `analyze --classes`: a class with a base at an offset, one with a virtual base
@@ -1253,6 +1407,7 @@ class inner::Derived
   base A +0x0
   base B private +0x4
     base Base virtual, vbptr +0x8, vbtable +0x4
+      base A +0x0 in a virtual one, vbptr +0x8, vbtable +0x4
   vftable 00402450 +0x4, 2 functions
     00401030 f30
     00401020 f20
@@ -1289,4 +1444,3 @@ class inner::Derived
         assert!(takes(0x78, vs, &[dir, (flags, 1), (native, 0x3000)], ".text"));
     }
 }
-      base A +0x0 in a virtual one, vbptr +0x8, vbtable +0x4

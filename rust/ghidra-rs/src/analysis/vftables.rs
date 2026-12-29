@@ -87,12 +87,7 @@ impl Analysis {
         };
         let found = Rtti::find(img, &code_in, &mut count);
         self.mark_rtti(img, &found, owner);
-        if let Some((at, first)) = found.notes.first() {
-            self.warnings.push(format!(
-                "RTTI Analyzer: {} structures Java marks with an error bookmark, first at 0x{at:x}: {first}",
-                found.notes.len()
-            ));
-        }
+        self.warnings.extend(found.warnings());
         self.vf_slots = found.pointers(img);
         self.rtti = found;
         let mut functions = self.rtti.functions(img);

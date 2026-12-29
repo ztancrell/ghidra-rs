@@ -97,7 +97,8 @@ fn write_bases(px: &Program, rtti3: u64, class: &dyn Fn(u64) -> String, out: &mu
 
 /// `--rtti`: every structure the RTTI analyzer laid down, one a line: its address, size and data-type,
 /// its symbol, its plate comment and its end-of-line comment, with tabs between them (a line break is
-/// `\n`), then the error bookmarks; as tools/ghidra/DumpRtti.java writes them for Java.
+/// `\n`), then the error bookmarks; as tools/ghidra/DumpRtti.java writes them for Java. A last line
+/// `ended` tells where the analyzer ended early.
 pub fn dump(img: &Image, rtti: &Rtti) -> String {
     let ptr = img.ptr_size().into();
     let mut out = String::new();
@@ -121,6 +122,9 @@ pub fn dump(img: &Image, rtti: &Rtti) -> String {
     }
     for (at, text) in &rtti.notes {
         let _ = writeln!(out, "bookmark {at:08x} {text}");
+    }
+    if let Some((at, why)) = &rtti.ended {
+        let _ = writeln!(out, "ended {at:08x} {why}");
     }
     out
 }
