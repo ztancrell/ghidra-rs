@@ -157,7 +157,7 @@ fn finds_the_pdb_of_a_program() {
     std::fs::write(&pdb, data("cc1.pdb.gz")).unwrap();
     assert!(find(&exe, &program, None).unwrap().is_none(), "the PDB of another program");
     let named = find(&exe, &program, Some(&pdb)).unwrap().expect("the file the user names");
-    assert!(named.warning.is_some_and(|w| w.starts_with("the program names the PDB ")));
+    assert!(named.warning.is_some_and(|w| w.contains("another program's PDB")));
 
     std::fs::write(&pdb, b"no PDB").unwrap();
     assert!(find(&exe, &program, None).unwrap().is_none());
@@ -174,6 +174,12 @@ fn analyzed(test: &str, name: &str, with_pdb: bool, functions: &[&str]) -> (Stri
     let mut run = std::process::Command::new(env!("CARGO_BIN_EXE_ghidra-rs"));
     let run = run.arg("analyze").arg(&exe).arg("--facts").arg(&facts).output().unwrap();
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let c = printed(&exe, &facts, functions);
+    (std::fs::read_to_string(facts).unwrap(), c)
+}
+
+/// The C of functions with the facts of a program.
+fn printed(exe: &Path, facts: &Path, functions: &[&str]) -> String {
     let (mut console, mut c) = (ghidra_rs::console::Console::default(), Vec::new());
     console.command(&format!("load file {}", exe.display()), &mut c).unwrap();
     console.command(&format!("load facts {}", facts.display()), &mut c).unwrap();
@@ -182,7 +188,7 @@ fn analyzed(test: &str, name: &str, with_pdb: bool, functions: &[&str]) -> (Stri
             console.command(command, &mut c).unwrap_or_else(|e| panic!("{f}: {command}: {e:?}"));
         }
     }
-    (std::fs::read_to_string(facts).unwrap(), String::from_utf8(c).unwrap())
+    String::from_utf8(c).unwrap()
 }
 
 /// Names, namespaces, signatures, types and data of the PDB are in the facts, and in the C (Java 12.3's,
@@ -208,4 +214,399 @@ fn the_facts_and_the_c_have_the_pdbs_symbols() {
 
     let (facts, _) = analyzed("none", "c1", false, &[]);
     assert!(!facts.contains("make_point") && !facts.contains(r#"<type name="node" "#));
+}
+
+/// A PDB made record by record, for `c1.exe`: a module with functions, global symbols.
+#[derive(Default)]
+struct Maker {
+    types: Vec<Vec<u8>>,
+    symbols: Vec<u8>,
+    /// how many modules have those symbols
+    modules: usize,
+    globals: Vec<u8>,
+    offsets: Vec<u32>,
+}
+
+/// A record: its length, its kind and its parts, padded to a multiple of 4 as `LF_PAD` does it.
+fn record(kind: u16, parts: &[&[u8]]) -> Vec<u8> {
+    let mut body = [&kind.to_le_bytes()[..], &parts.concat()].concat();
+    while !(body.len() + 2).is_multiple_of(4) {
+        body.push(0xf0 + (4 - (body.len() + 2) % 4) as u8);
+    }
+    [&(body.len() as u16).to_le_bytes()[..], &body].concat()
+}
+
+fn text(name: &str) -> Vec<u8> {
+    [name.as_bytes(), &[0]].concat()
+}
+
+impl Maker {
+    fn add(&mut self, kind: u16, parts: &[&[u8]]) -> u32 {
+        self.types.push(record(kind, parts));
+        0xfff + self.types.len() as u32
+    }
+
+    /// The members of a structure: type, offset, name.
+    fn members(&mut self, members: &[(u32, u16, &str)]) -> u32 {
+        let one = |m: &(u32, u16, &str)| {
+            let mut m = [&[0x0d, 0x15, 3, 0][..], &m.0.to_le_bytes(), &m.1.to_le_bytes(), &text(m.2)].concat();
+            while m.len() % 4 != 0 {
+                m.push(0xf0 + (4 - m.len() % 4) as u8);
+            }
+            m
+        };
+        let members: Vec<u8> = members.iter().flat_map(one).collect();
+        self.add(0x1203, &[&members])
+    }
+
+    /// A structure of `size` bytes; without members a forward reference.
+    fn structure(&mut self, name: &str, size: u16, members: u32) -> u32 {
+        let forward = if members == 0 { 0x80u16 } else { 0 };
+        let parts = [&[0; 2][..], &forward.to_le_bytes(), &members.to_le_bytes(), &[0; 8], &size.to_le_bytes()];
+        self.add(0x1505, &[&parts.concat(), &text(name)])
+    }
+
+    fn pointer(&mut self, to: u32) -> u32 {
+        self.add(0x1002, &[&to.to_le_bytes(), &0x800au32.to_le_bytes()])
+    }
+
+    fn function(&mut self, convention: u8, params: &[u32]) -> u32 {
+        let list: Vec<u8> = params.iter().flat_map(|p| p.to_le_bytes()).collect();
+        let list = self.add(0x1201, &[&(params.len() as u32).to_le_bytes(), &list]);
+        self.add(0x1008, &[&0x74u32.to_le_bytes(), &[convention, 0, 0, 0], &list.to_le_bytes()])
+    }
+
+    /// `S_GPROC32` at an offset of `.text`.
+    fn code(&mut self, name: &str, offset: u32, ty: u32) {
+        let place = [&ty.to_le_bytes()[..], &offset.to_le_bytes(), &[1, 0, 0]].concat();
+        self.symbols.extend(record(0x1110, &[&[0; 12], &4u32.to_le_bytes(), &[0; 8], &place, &text(name)]));
+        self.modules = 1;
+    }
+
+    fn file(&self) -> Vec<u8> {
+        const PAGE: usize = 0x1000;
+        let words = |w: &[u32]| w.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+        let info = [words(&[20000404, 1, 1]), vec![7; 16]].concat();
+        let mut types = words(&[20040203, 56, 0x1000, 0x1000 + self.types.len() as u32]);
+        types.resize(56, 0);
+        types.extend(self.types.concat());
+        let symbols = [vec![4, 0, 0, 0], self.symbols.clone()].concat();
+        let module =
+            [&[0; 34][..], &[5, 0], &(symbols.len() as u32).to_le_bytes(), &[0; 24], &text("a"), &text("b")].concat();
+        let modules = module.repeat(self.modules);
+        let hash: Vec<u32> = self.offsets.iter().flat_map(|o| [o + 1, 1]).collect();
+        let hash = words(&[&[u32::MAX, 0, 4 * hash.len() as u32, 0], &hash[..]].concat());
+        // the header of `.text`, at stream 8
+        let mut section = b".text\0\0\0".to_vec();
+        section.extend(words(&[0x2000, 0x1000]));
+        section.resize(40, 0);
+        let mut debug = words(&[u32::MAX, 19990903, 1]);
+        debug.extend([7u16, 0, 0xffff, 0, 6, 0].iter().flat_map(|x| x.to_le_bytes()));
+        debug.extend(words(&[modules.len() as u32, 0, 0, 0, 0, 0, 22, 0]));
+        debug.extend([0, 0, 0x4c, 1, 0, 0, 0, 0]);
+        debug.extend(modules);
+        debug.extend([0xffffu16, 0xffff, 0xffff, 0xffff, 0xffff, 8].iter().flat_map(|x| x.to_le_bytes()));
+        debug.extend([0xff; 10]);
+        let streams = [vec![], info, types, debug, vec![], symbols, self.globals.clone(), hash, section];
+
+        let mut file = vec![0; 3 * PAGE];
+        let mut put = |s: &[u8]| -> Vec<u32> {
+            let first = file.len() / PAGE;
+            file.extend(s);
+            file.resize(file.len().next_multiple_of(PAGE), 0);
+            (first..file.len() / PAGE).map(|p| p as u32).collect()
+        };
+        let mut directory = vec![streams.len() as u32];
+        directory.extend(streams.iter().map(|s| s.len() as u32));
+        streams.iter().for_each(|s| directory.extend(put(s)));
+        let directory = words(&directory);
+        let list = put(&directory);
+        let list = put(&words(&list));
+        let pages = (file.len() / PAGE) as u32;
+        let header = words(&[&[PAGE as u32, 1, pages, directory.len() as u32, 0], &list[..]].concat());
+        let header = [&b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0"[..], &header].concat();
+        file[..header.len()].copy_from_slice(&header);
+        file
+    }
+
+    fn applied(&self) -> program::Program {
+        let pdb = Pdb::read(&self.file()).unwrap();
+        program::apply(&pdb, "t.pdb", 0x40_0000, &|a| (0x40_1000..0x40_3000).contains(&a))
+    }
+
+    /// The lines of the types of a name, without the name.
+    fn dumped(&self, name: &str) -> Vec<String> {
+        let start = format!("T /t.pdb/{name}\t");
+        self.applied().dump().lines().filter_map(|l| Some(l.strip_prefix(&start)?.to_string())).collect()
+    }
+}
+
+const INT: u32 = 0x74;
+
+/// Every structure has its id before any has its members (`MultiphaseDataTypeResolver`).
+#[test]
+fn types_that_lead_to_one_another_are_whole() {
+    let mut m = Maker::default();
+    // struct List { Node *head; int n; }; struct Node { Node *next; int v; };
+    let node = m.structure("Node", 0, 0);
+    let to_node = m.pointer(node);
+    let list = m.members(&[(to_node, 0, "head"), (INT, 4, "n")]);
+    m.structure("List", 8, list);
+    let fields = m.members(&[(to_node, 0, "next"), (INT, 4, "v")]);
+    m.structure("Node", 8, fields);
+    // struct A { B *b; int x; }; struct B { char c; A a; };
+    let b = m.structure("B", 0, 0);
+    let to_b = m.pointer(b);
+    let fields = m.members(&[(to_b, 0, "b"), (INT, 4, "x")]);
+    let a = m.structure("A", 8, fields);
+    let fields = m.members(&[(0x70, 0, "c"), (a, 4, "a")]);
+    m.structure("B", 12, fields);
+    assert_eq!(m.dumped("Node"), ["struct len=8 align=4 | 0:4:next:/t.pdb/Node * | 4:4:v:/int"]);
+    assert_eq!(m.dumped("List"), ["struct len=8 align=4 | 0:4:head:/t.pdb/Node * | 4:4:n:/int"]);
+    assert_eq!(m.dumped("B"), ["struct len=12 align=4 | 0:1:c:/char | 4:8:a:/t.pdb/A"]);
+
+    // a chain of classes longer than any depth that was allowed, the last record the first of the chain
+    let mut m = Maker::default();
+    for i in 0..400 {
+        let next = m.structure(&format!("C{}", i + 1), 0, 0);
+        let next = m.pointer(next);
+        let fields = m.members(&[(next, 0, "next")]);
+        m.structure(&format!("C{i}"), 4, fields);
+    }
+    let dump = m.applied().dump();
+    for i in 0..400 {
+        assert!(dump.contains(&format!("T /t.pdb/C{i}\tstruct len=4 align=4 | 0:4:next:/t.pdb/C{} *\n", i + 1)), "{i}");
+    }
+}
+
+/// Two types of one name, and two functions whose types have the same short names (`.conflict`).
+#[test]
+fn types_of_one_name_are_apart() {
+    let mut m = Maker::default();
+    let first = m.members(&[(INT, 0, "a")]);
+    let forward = m.structure("State", 0, 0);
+    let one = m.structure("State", 4, first);
+    let second = m.members(&[(INT, 0, "a"), (INT, 4, "b")]);
+    m.structure("State", 8, second);
+    // the same again: no third
+    let again = m.members(&[(INT, 0, "a")]);
+    let same = m.structure("State", 4, again);
+    let holder = m.members(&[(one, 0, "s"), (same, 4, "t")]);
+    m.structure("Holder", 8, holder);
+    assert_eq!(m.dumped("State"), ["struct len=4 align=4 | 0:4:a:/int"]);
+    assert_eq!(m.dumped("State.conflict"), ["struct len=8 align=4 | 0:4:a:/int | 4:4:b:/int"]);
+    assert_eq!(m.dumped("State.conflict1"), [""; 0]);
+    assert_eq!(m.dumped("Holder"), ["struct len=8 align=4 | 0:4:s:/t.pdb/State | 4:4:t:/t.pdb/State"]);
+
+    let to_state = m.pointer(forward);
+    let item = m.structure("b::State", 4, first);
+    let to_item = m.pointer(item);
+    let (fa, fb) = (m.function(0, &[to_state]), m.function(0, &[to_item]));
+    m.code("fa", 0x190, fa);
+    m.code("fb", 0x1d0, fb);
+    let of = |name: &str| m.dumped(&format!("!_anon_funcs_/_func___cdecl_int_State_ptr{name}"));
+    assert_eq!(of(""), ["funcdef cc=__cdecl ret=/int | :/t.pdb/State *"]);
+    assert_eq!(of(".conflict"), ["funcdef cc=__cdecl ret=/int | :/t.pdb/b/State *"]);
+    let applied = Applied::new(&m.applied()).unwrap();
+    let signature = |a: u64| applied.functions[&a].signature.clone().unwrap().unwrap();
+    assert_ne!(signature(0x40_1190), signature(0x40_11d0));
+}
+
+#[test]
+fn small_forms_are_as_java_has_them() {
+    let mut m = Maker::default();
+    // enum Small : short { NONE = -1 }, in the record of Visual Studio 2019 as well
+    let values = m.add(0x1203, &[&[2, 0x15, 3, 0, 1, 0x80, 0xff, 0xff], &text("NONE")]);
+    m.add(0x1507, &[&[1, 0, 0, 0], &0x72u32.to_le_bytes(), &values.to_le_bytes(), &text("Small")]);
+    m.add(0x160b, &[&[0, 0, 0, 0], &0x68u32.to_le_bytes(), &values.to_le_bytes(), &text("Newer")]);
+    assert_eq!(
+        (m.dumped("Small"), m.dumped("Newer")),
+        (vec!["enum len=2 vals=NONE=-1".into()], vec!["enum len=1 vals=NONE=-1".into()])
+    );
+    let members = m.members(&[(INT, 0, "a")]);
+    m.add(0x160c, &[&[0; 4], &members.to_le_bytes(), &[0; 8], &[0, 0, 4, 0], &text("Face")]);
+    assert_eq!(m.dumped("Face"), ["struct len=4 align=4 | 0:4:a:/int"]);
+
+    // a lone argument without a type: `()` of C is a variable argument list, not in a near stdcall (7)
+    let (c, std) = (m.function(0, &[0]), m.function(7, &[0]));
+    m.code("c", 0x190, c);
+    m.code("std", 0x1d0, std);
+    let p = m.applied();
+    let varargs = |a: u64| match &p.archive.types[&p.functions[&a].signature.unwrap()].kind {
+        ghidra_rs::gdt::Kind::FunctionDef { params, varargs, .. } => (params.len(), *varargs),
+        k => panic!("{k:?}"),
+    };
+    assert_eq!((varargs(0x40_1190), varargs(0x40_11d0)), ((0, true), (0, false)));
+}
+
+/// A line end or a tab in a name would make records of its own in the facts.
+#[test]
+fn a_name_has_no_control_characters() {
+    let mut m = Maker::default();
+    let f = m.function(0, &[]);
+    m.code("f\nfunc\t401000", 0x190, f);
+    let field = m.members(&[(INT, 0, "a\nlabel\t1")]);
+    m.structure("S\r\n", 4, field);
+    let dump = m.applied().dump();
+    assert!(dump.contains("f_func_401000") && dump.contains("T /t.pdb/S__\tstruct len=4 align=4 | 0:4:a_label_1:/int"));
+}
+
+/// Small files that stand for much: none makes a big program, and none recurses.
+#[test]
+fn a_small_file_makes_no_big_program() {
+    let chain = |m: &mut Maker, n: u32, by_value: bool| {
+        let mut last = INT;
+        for i in 0..n {
+            let fields = m.members(&[(last, 0, "m")]);
+            last = m.structure(&format!("S{i}"), 4, fields);
+            if !by_value {
+                last = m.pointer(last);
+            }
+        }
+        let f = m.function(0, &[last]);
+        m.code("f", 0x190, f);
+    };
+    type Make<'a> = &'a dyn Fn(&mut Maker);
+    let cases: [(&str, Make); 9] = [
+        ("pointers in one another", &|m| {
+            let last = (0..100_000).fold(INT, |to, _| m.pointer(to));
+            let f = m.function(0, &[last]);
+            m.code("f", 0x190, f);
+        }),
+        ("arrays in one another", &|m| {
+            (0..100_000).fold(INT, |of, _| m.add(0x1503, &[&of.to_le_bytes(), &INT.to_le_bytes(), &[4, 0, 0]]));
+        }),
+        ("names that double", &|m| {
+            let last = (0..40).fold(INT, |f, _| m.function(0, &[f, f]));
+            m.code("f", 0x190, last);
+        }),
+        ("a list of members in many structures", &|m| {
+            let names: Vec<String> = (0..4000).map(|i| format!("m{i}")).collect();
+            let list: Vec<_> = names.iter().enumerate().map(|(i, n)| (0x70, i as u16, n.as_str())).collect();
+            let list = m.members(&list);
+            (0..2000).for_each(|i| {
+                m.structure(&format!("s{i}"), 4000, list);
+            });
+        }),
+        ("modules of one stream", &|m| {
+            m.symbols = vec![0; 400_000];
+            m.modules = 12_000;
+        }),
+        ("a symbol many times", &|m| {
+            m.globals = record(0x1108, &[&INT.to_le_bytes(), &text(&"x".repeat(60_000))]);
+            m.offsets = vec![0; 100_000];
+        }),
+        ("parameters of many functions", &|m| {
+            let list: Vec<u8> = (0..15_000).flat_map(|_| INT.to_le_bytes()).collect();
+            let list = m.add(0x1201, &[&15_000u32.to_le_bytes(), &list]).to_le_bytes();
+            for i in 0..5000u32 {
+                let f = m.add(0x1008, &[&INT.to_le_bytes(), &[0; 4], &list]);
+                m.code("f", i, f);
+            }
+        }),
+        ("structures in one another", &|m| chain(m, 50_000, true)),
+        ("classes that lead to one another", &|m| chain(m, 50_000, false)),
+    ];
+    for (what, make) in cases {
+        let mut m = Maker::default();
+        make(&mut m);
+        let (t, file) = (std::time::Instant::now(), m.file());
+        let pdb = Pdb::read(&file).unwrap();
+        let p = program::apply(&pdb, "t.pdb", 0x40_0000, &|a| (0x40_1000..0x40_3000).contains(&a));
+        let applied = Applied::new(&p).unwrap();
+        let texts = applied.functions.values().filter_map(|f| f.signature.as_ref()?.as_ref().ok());
+        let size: usize = texts.chain(applied.types.values().flatten()).map(String::len).sum();
+        println!("{what}: {} bytes, {size} of text in {:?}, {:?}", file.len(), t.elapsed(), p.skipped);
+        assert!(size < 200_000_000 && t.elapsed().as_secs() < 20, "{what}: {size} of text in {:?}", t.elapsed());
+    }
+
+    // the facts of a chain are read without a recursion for each class
+    for by_value in [false, true] {
+        let mut m = Maker::default();
+        chain(&mut m, 20_000, by_value);
+        let (exe, facts) = with_named(if by_value { "nest" } else { "chain" }, &m.file());
+        if by_value {
+            // the decompiler refuses the parameter by name, once the types are read
+            let (mut console, mut c) = (ghidra_rs::console::Console::default(), Vec::new());
+            for line in [&format!("load file {}", exe.display()), &format!("load facts {}", facts.display())] {
+                console.command(line, &mut c).unwrap();
+            }
+            console.command("load addr 0x401190", &mut c).unwrap();
+            let _ = console.command("decompile", &mut c);
+            let c = String::from_utf8(c).unwrap();
+            assert!(c.contains("Decompiling f"), "{c}");
+        } else {
+            let c = printed(&exe, &facts, &["0x401190"]);
+            assert!(c.contains("int __cdecl f(S19999 "), "{c}");
+        }
+    }
+}
+
+/// The program and the facts of `c1.exe` with a PDB the user names.
+fn with_named(test: &str, pdb: &[u8]) -> (PathBuf, PathBuf) {
+    let (exe, _) = sample(test, "c1");
+    let (named, facts) = (exe.with_file_name("t.pdb"), exe.with_extension("facts"));
+    std::fs::write(&named, pdb).unwrap();
+    let mut run = std::process::Command::new(env!("CARGO_BIN_EXE_ghidra-rs"));
+    let run = run.arg("analyze").arg(&exe).arg("--pdb").arg(&named).arg("--facts").arg(&facts).output().unwrap();
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success() && said.contains("applied because --pdb names it"), "{said}");
+    (exe, facts)
+}
+
+/// The options that go with a PDB: names in `--functions`, none with `--store`, and a call fixup.
+#[test]
+fn every_output_has_the_pdb() {
+    let (facts, c) = analyzed("cc2", "cc2", true, &["0x401000", "0x401070", "0x4010a0"]);
+    assert!(facts.contains("<inject>security_check_cookie</inject></prototype></function>"));
+    // Java 12.3's
+    assert!(c.contains("for (pNVar1 = param_1->head; pNVar1 != (Node *)0x0; pNVar1 = pNVar1->next) {"), "{c}");
+    assert!(c.contains("  return cookie + param_1;\n") && c.contains("  param_1->w = 2;\n"), "{c}");
+
+    let (exe, pdb) = sample("functions", "cc2");
+    let csv = exe.with_extension("csv");
+    let run = |more: &[&std::ffi::OsStr]| {
+        let mut run = std::process::Command::new(env!("CARGO_BIN_EXE_ghidra-rs"));
+        run.arg("analyze").arg(&exe).args(more).output().unwrap()
+    };
+    assert!(run(&["--functions".as_ref(), csv.as_ref()]).status.success());
+    let csv = std::fs::read_to_string(csv).unwrap();
+    assert!(csv.contains("\"walk\",0,0") && csv.contains("\"__security_check_cookie\",0,0"), "{csv}");
+    let store = exe.with_extension("store");
+    let both = run(&["--store".as_ref(), store.as_ref(), "--pdb".as_ref(), pdb.as_ref()]);
+    let said = String::from_utf8_lossy(&both.stderr).into_owned();
+    assert!(!both.status.success() && said.contains("--pdb and --store: give one"), "{said}");
+    let beside = run(&["--store".as_ref(), store.as_ref()]);
+    assert!(String::from_utf8_lossy(&beside.stderr).contains("not loaded: with --store"));
+}
+
+/// `analyze` with a damaged PDB, and `load facts` of what it writes: an error at worst. `PDB_DAMAGE=<n>`: n
+/// variants of each kind instead of 2.
+#[test]
+fn facts_with_a_damaged_file_load() {
+    let n = std::env::var("PDB_DAMAGE").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
+    let (exe, _) = sample("damaged", "cc2");
+    let (named, facts) = (exe.with_file_name("t.pdb"), exe.with_extension("facts"));
+    let (mut wrote, mut loaded) = (0, 0);
+    for file in damaged(&data("cc2.pdb.gz"), n, 65 + 4 * n).skip(n + 60) {
+        std::fs::write(&named, file).unwrap();
+        let mut run = std::process::Command::new(env!("CARGO_BIN_EXE_ghidra-rs"));
+        let run = run.arg("analyze").arg(&exe).arg("--pdb").arg(&named).arg("--facts").arg(&facts).output().unwrap();
+        let said = String::from_utf8_lossy(&run.stderr);
+        assert!(matches!(run.status.code(), Some(0 | 1)) && !said.contains("panicked"), "{said}");
+        if run.status.success() {
+            wrote += 1;
+            let (mut console, mut c) = (ghidra_rs::console::Console::default(), Vec::new());
+            let commands = [format!("load file {}", exe.display()), format!("load facts {}", facts.display())];
+            let mut ok = commands.iter().all(|line| console.command(line, &mut c).is_ok());
+            for a in ["0x401000", "0x4010a0"] {
+                ok &= [&format!("load addr {a}"), "decompile", "print C"]
+                    .iter()
+                    .all(|line| console.command(line, &mut c).is_ok());
+            }
+            loaded += usize::from(ok);
+        }
+    }
+    println!("{wrote} written, {loaded} loaded and printed");
+    assert!(loaded > 0);
 }

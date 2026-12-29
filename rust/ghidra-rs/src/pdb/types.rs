@@ -5,6 +5,7 @@
 // lean: the 16-bit forms (Visual C++ 4 and before, `...16MsType`) are counted as not known. Upgrade:
 // their layouts, which are these with 16-bit type numbers and properties in another order
 use super::{Cur, Result};
+use std::collections::HashSet;
 
 /// The number of a type: a primitive below 0x1000 (`pdb::primitive`), else a record.
 pub type TypeIndex = u32;
@@ -279,6 +280,9 @@ pub fn kind_name(kind: u16) -> Option<&'static str> {
         0x1608 => "LF_CLASS2",
         0x1609 => "LF_STRUCTURE2",
         0x160a => "LF_UNION2",
+        // the numbers are Java's (`Enum19MsType`, `Interface19MsType`), which is not certain of them
+        0x160b => "LF_ENUM2",
+        0x160c => "LF_INTERFACE2",
         _ => return None,
     })
 }
@@ -404,7 +408,8 @@ pub fn parse(kind: u16, bytes: &[u8]) -> Result<Option<Type>> {
         0x1005 | 0x1505 | 0x1609 => Type::Udt(udt(c, UdtKind::Struct, kind == 0x1005, kind == 0x1609)?),
         0x1006 | 0x1506 | 0x160a => Type::Udt(udt(c, UdtKind::Union, kind == 0x1006, kind == 0x160a)?),
         0x1007 | 0x1507 => Type::Udt(udt(c, UdtKind::Enum, kind == 0x1007, false)?),
-        0x1519 => Type::Udt(udt(c, UdtKind::Interface, false, false)?),
+        0x160b => Type::Udt(udt(c, UdtKind::Enum, false, true)?),
+        0x1519 | 0x160c => Type::Udt(udt(c, UdtKind::Interface, false, kind == 0x160c)?),
         0x1008 => {
             let (ret, convention, attrs) = (c.u32()?, c.u8()?, c.u8()?);
             c.skip(2)?;
@@ -503,6 +508,11 @@ impl Types {
         Ok(Types { data, first, at })
     }
 
+    /// The number of bytes of the stream.
+    pub fn size(&self) -> usize {
+        self.data.len()
+    }
+
     /// The numbers of the records.
     pub fn indices(&self) -> std::ops::Range<TypeIndex> {
         self.first..self.first.saturating_add(self.at.len() as u32)
@@ -524,12 +534,11 @@ impl Types {
 
     /// The members of a field list, over the records it goes on in.
     pub fn fields(&self, list: TypeIndex) -> Result<Vec<Field>> {
-        let (mut out, mut next, mut seen) = (Vec::new(), Some(list).filter(|l| *l != 0), Vec::new());
+        let (mut out, mut next, mut seen) = (Vec::new(), Some(list).filter(|l| *l != 0), HashSet::new());
         while let Some(ty) = next.take() {
-            if seen.contains(&ty) {
+            if !seen.insert(ty) {
                 return Err(format!("the field list {ty:#x} goes on in itself"));
             }
-            seen.push(ty);
             let Some(Type::FieldList(fields)) = self.get(ty)? else {
                 return Err(format!("the field list {ty:#x} is another record"));
             };

@@ -823,21 +823,44 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
         };
     }
     // the PDB of a PE: the one named, else the one beside the program (Java's "PDB Universal" analyzer)
+    // lean: with `--store` none is loaded: `edit` loads none, and the edits of a store replay on the analysis
+    // they were made on. Upgrade: the identity of the PDB in the store's basis (`store::Basis`)
     if img.format == analysis::Format::Pe {
+        if store.is_some() && pdb.is_some() {
+            return Err(format!("{path}: --pdb and --store: give one (the edits of a store are made without a PDB)"));
+        }
         let found = ghidra_rs::pdb::applied::find(std::path::Path::new(path), &data, pdb.as_deref())?;
-        if let Some(found) = found {
+        let read = |found: &ghidra_rs::pdb::applied::Found| {
             let file = found.path.display();
-            found.warning.iter().chain(&found.pdb.notes).for_each(|w| eprintln!("warning: {file}: {w}"));
+            if store.is_some() {
+                eprintln!("{file}: not loaded: with --store the analysis is without a PDB, as `edit` has it");
+                return Ok(None);
+            }
+            match ghidra_rs::pdb::Pdb::read(&found.data) {
+                Ok(pdb) => Ok(Some(pdb)),
+                Err(e) if found.named => Err(format!("{file}: {e}")),
+                Err(e) => {
+                    eprintln!("warning: {file}: {e}");
+                    Ok(None)
+                }
+            }
+        };
+        if let Some((found, pdb)) = found.map(|f| read(&f).map(|p| Some((f, p?)))).transpose()?.flatten() {
+            let file = found.path.display();
+            found.warning.iter().chain(&pdb.notes).for_each(|w| eprintln!("warning: {file}: {w}"));
             let name = found.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             // the first block is the headers, at the image base
             let base = img.sections.first().map_or(0, |s| s.addr);
             let is_code = |a| img.block_of(a).is_some_and(|s| s.exec);
-            let program = ghidra_rs::pdb::program::apply(&found.pdb, &name, base, &is_code);
+            let program = ghidra_rs::pdb::program::apply(&pdb, &name, base, &is_code);
             if let Ok(out) = std::env::var("GHIDRA_RS_PDB_DUMP") {
                 std::fs::write(&out, program.dump()).map_err(|e| format!("{out}: {e}"))?;
             }
             program.skipped.iter().for_each(|(what, n)| eprintln!("warning: {file}: {n} skipped: {what}"));
             let applied = ghidra_rs::pdb::applied::Applied::new(&program).map_err(|e| format!("{file}: {e}"))?;
+            if applied.cut {
+                eprintln!("warning: {file}: the text of its types is over the limit; the rest is left out");
+            }
             println!("PDB {file}: {} functions, {} data", applied.functions.len(), applied.data.len());
             img.pdb = Some(Box::new(applied));
         }
@@ -961,9 +984,10 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
     if functions.is_some() || prelude.is_some() || facts.is_some() {
         let t = std::time::Instant::now();
         let (mut fid, dbs) = ghidra_rs::fid::apply_default(&img, &an, &sl)?;
-        // Function ID leaves a function the PDB named
+        // ApplyFidEntriesCommand.hasUserOrImportedSymbols: Function ID leaves a function with a symbol of the
+        // PDB, a public one too
         let debug = img.pdb.iter().flat_map(|p| &p.functions);
-        debug.filter(|f| f.1.signature.is_some()).for_each(|f| {
+        debug.for_each(|f| {
             fid.remove(f.0);
         });
         eprintln!(

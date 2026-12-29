@@ -356,57 +356,55 @@ impl<'a> Exporter<'a> {
         Ok(())
     }
 
-    /// `doCheckedResolve` of a composite or function definition: a pointer is resolved as a
-    /// pointer to DEFAULT now and for real after (`queuePostResolve`).
-    fn checked(&mut self, t: i64) -> Result<bool> {
-        if t != DEFAULT_ID && kind(t) == POINTER {
-            return Ok(true);
-        }
-        self.resolve_inner(t)?;
-        Ok(false)
-    }
-
+    /// `DataTypeManagerDB.resolve` and `create...`: the types a type is made of have their keys in the order
+    /// Java's recursion gives them. The tasks are on a list of their own: how deep types are in one
+    /// another is up to the file.
     fn resolve_inner(&mut self, a: i64) -> Result<()> {
-        if a == DEFAULT_ID || self.prog.contains_key(&a) {
-            return Ok(());
+        enum Task {
+            Resolve(i64),
+            Assign(i64),
         }
-        let dt = self.ar.get(a)?;
-        match &dt.kind {
-            Kind::BuiltIn(_) => {}
-            Kind::Pointer { to, .. } => self.resolve_inner(*to)?,
-            Kind::Array { element, .. } => self.resolve_inner(*element)?,
-            Kind::Typedef { base } => {
-                // createTypeDef: the base first
-                self.resolve_inner(*base)?;
-                self.assign(a);
-            }
-            Kind::Enum { .. } => self.assign(a),
-            Kind::Composite { components, .. } => {
-                // createStructure / createUnion: the record, then doReplaceWith
-                self.assign(a);
-                let mut post = false;
-                for c in components {
-                    match c.bitfield {
-                        Some(b) => self.resolve_inner(b.base)?,
-                        None => post |= self.checked(c.ty)?,
+        let mut tasks = vec![Task::Resolve(a)];
+        while let Some(task) = tasks.pop() {
+            let a = match task {
+                Task::Assign(a) => {
+                    // the base of a typedef may have led back to it
+                    if !self.prog.contains_key(&a) {
+                        self.assign(a);
                     }
+                    continue;
                 }
-                if post {
-                    self.queue.insert(self.prog[&a], a);
+                Task::Resolve(a) if a == DEFAULT_ID || self.prog.contains_key(&a) => continue,
+                Task::Resolve(a) => a,
+            };
+            // a pointer in a composite or a function definition is resolved as a pointer to DEFAULT now and
+            // for real after (`doCheckedResolve`, `queuePostResolve`)
+            let is_pointer = |t: i64| t != DEFAULT_ID && kind(t) == POINTER;
+            let parts: Vec<i64> = match &self.ar.get(a)?.kind {
+                Kind::BuiltIn(_) => continue,
+                Kind::Pointer { to: of, .. } | Kind::Array { element: of, .. } => {
+                    tasks.push(Task::Resolve(*of));
+                    continue;
                 }
-            }
-            Kind::FunctionDef { ret, params, .. } => {
+                Kind::Typedef { base } => {
+                    // createTypeDef: the base first
+                    tasks.push(Task::Assign(a));
+                    tasks.push(Task::Resolve(*base));
+                    continue;
+                }
+                Kind::Enum { .. } => Vec::new(),
+                // createStructure / createUnion: the record, then doReplaceWith
+                Kind::Composite { components, .. } => {
+                    components.iter().map(|c| c.bitfield.map_or(c.ty, |b| b.base)).collect()
+                }
                 // createFunctionDefinition: the record, then arguments, then return type
-                self.assign(a);
-                let mut post = false;
-                for p in params {
-                    post |= self.checked(p.ty)?;
-                }
-                post |= self.checked(*ret)?;
-                if post {
-                    self.queue.insert(self.prog[&a], a);
-                }
+                Kind::FunctionDef { ret, params, .. } => params.iter().map(|p| p.ty).chain([*ret]).collect(),
+            };
+            self.assign(a);
+            if parts.iter().any(|t| is_pointer(*t)) {
+                self.queue.insert(self.prog[&a], a);
             }
+            tasks.extend(parts.into_iter().rev().filter(|t| !is_pointer(*t)).map(Task::Resolve));
         }
         Ok(())
     }
@@ -442,7 +440,10 @@ impl<'a> Exporter<'a> {
         Ok(match &self.ar.get(a)?.kind {
             Kind::BuiltIn(c) => self.builtin(c)?.size,
             Kind::Pointer { length, .. } => self.ptr_len(*length),
-            Kind::Array { element, count, element_length } => count * self.elem_len(*element, *element_length)?,
+            Kind::Array { element, count, element_length } => {
+                // an array longer than an `int` tells has a wrong length in Java, too
+                count.saturating_mul(self.elem_len(*element, *element_length)?)
+            }
             Kind::Typedef { base } => self.length(Ty::Arch(*base))?,
             // CompositeDB.getLength: an empty composite is 1 byte
             Kind::Composite { length, .. } => (*length).max(1),
@@ -656,8 +657,12 @@ impl<'a> Exporter<'a> {
                     return Err(format!("zero-length array {a:#x} not ported"));
                 }
                 let el = self.elem_len(*element, *element_length)?;
-                write!(o, "<type name=\"\" metatype=\"array\" size=\"{}\" arraysize=\"{count}\">", count * el)
-                    .map_err(|e| e.to_string())?;
+                write!(
+                    o,
+                    "<type name=\"\" metatype=\"array\" size=\"{}\" arraysize=\"{count}\">",
+                    count.saturating_mul(el)
+                )
+                .map_err(|e| e.to_string())?;
                 self.type_ref(o, Ty::Arch(*element), el)?;
                 o.push_str("</type>");
             }
@@ -1197,10 +1202,14 @@ pub fn display_name(class: &str) -> Option<&'static str> {
 
 /// The data types and the functions of a PDB (`pdb::program`), written as the facts have them for a
 /// x86:LE:32:default:windows program with the functions in memory.
-pub struct Program<'a>(Exporter<'a>);
+pub struct Program<'a> {
+    ex: Exporter<'a>,
+    /// the bytes of text there may still be: a short record can stand for a long text many times
+    room: usize,
+}
 
 impl<'a> Program<'a> {
-    pub fn new(ar: &'a Archive) -> Result<Program<'a>> {
+    pub fn new(ar: &'a Archive, room: usize) -> Result<Program<'a>> {
         let mut ex = Exporter::new(ar, Target::Win32)?;
         ex.in_memory = true;
         // ids apart from those of the types of a `--protos` or `--gdt` archive
@@ -1208,26 +1217,42 @@ impl<'a> Program<'a> {
         // `wchar16` as Java has it; the id of `schar` is not Java's, which was not seen
         ex.core.entry("wchar16".into()).or_insert(0xc000_0000_0000_00d5);
         ex.core.entry("schar".into()).or_insert(0xdf00_0000_0000_0001);
-        Ok(Program(ex))
+        Ok(Program { ex, room })
+    }
+
+    /// Whether a limit cut the text: every text after that is an error.
+    pub fn is_full(&self) -> bool {
+        self.room == 0
+    }
+
+    fn within(&mut self, text: impl FnOnce(&mut Exporter<'a>) -> Result<String>) -> Result<String> {
+        if self.is_full() {
+            return Err("the text of the PDB's types and functions is over its limit".into());
+        }
+        let text = text(&mut self.ex)?;
+        self.room = self.room.saturating_sub(text.len());
+        Ok(text)
     }
 
     /// The `func` record's text of a definition, for `factsout` to put its place and name in.
     pub fn function(&mut self, def: i64) -> Result<String> {
-        self.0.function(def)
+        self.within(|ex| ex.function(def))
     }
 
     /// The reference to a data type and its size.
     pub fn data(&mut self, ty: i64) -> Result<(String, u64)> {
-        self.0.resolve(Ty::Arch(ty))?;
-        let n = self.0.length(Ty::Arch(ty))?;
+        self.ex.resolve(Ty::Arch(ty))?;
+        let n = self.ex.length(Ty::Arch(ty))?;
         let size = u64::try_from(n).ok().filter(|n| *n > 0).ok_or(format!("data of {n} bytes"))?;
-        let mut o = String::new();
-        self.0.type_ref(&mut o, Ty::Arch(ty), n)?;
-        Ok((o, size))
+        let text = self.within(|ex| {
+            let mut o = String::new();
+            ex.type_ref(&mut o, Ty::Arch(ty), n).map(|()| o)
+        })?;
+        Ok((text, size))
     }
 
     /// The records of the types these texts name, and of the types those name, by id.
-    pub fn records<'t>(&self, texts: impl Iterator<Item = &'t str>) -> HashMap<String, Result<String>> {
+    pub fn records<'t>(&mut self, texts: impl Iterator<Item = &'t str>) -> HashMap<String, Result<String>> {
         let ids = |x: &str, todo: &mut Vec<String>| {
             for t in x.split("<typeref ").skip(1) {
                 todo.extend(t.split(" id=\"0x").nth(1).and_then(|r| r.split('"').next()).map(String::from));
@@ -1237,9 +1262,9 @@ impl<'a> Program<'a> {
         texts.for_each(|t| ids(t, &mut todo));
         while let Some(id) = todo.pop() {
             // a core type of the decompiler needs no record of the PDB's
-            let known = u64::from_str_radix(&id, 16).ok().filter(|v| self.0.by_prog.contains_key(&(*v as i64)));
+            let known = u64::from_str_radix(&id, 16).ok().filter(|v| self.ex.by_prog.contains_key(&(*v as i64)));
             let (Some(v), false) = (known, out.contains_key(&id)) else { continue };
-            let xml = self.0.data_type(v).map(|x| line(&x));
+            let xml = self.within(|ex| ex.data_type(v).map(|x| line(&x)));
             if let Ok(x) = &xml {
                 ids(x, &mut todo);
             }

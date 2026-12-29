@@ -3,9 +3,11 @@
 //! type itself, by offset. Members over one another are put into unions and structures of their own;
 //! the room of what is left out (base classes, table pointers) is `_padding_`, where that gives back the
 //! size the compiler had.
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
 /// The type of a component: one the caller knows by its number, or one the layout makes.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Hash)]
 pub enum Ty<T> {
     Known(T),
     /// an integer of 1, 2, 4 or 8 bytes
@@ -16,18 +18,18 @@ pub enum Ty<T> {
 }
 
 /// A member: its bytes, and its bits in them.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Hash)]
 pub struct Member<T> {
     pub offset: u32,
     pub len: u32,
     pub align: u32,
-    pub name: Option<String>,
+    pub name: Option<Rc<str>>,
     pub ty: Ty<T>,
     /// (the first bit, the number of bits)
     pub bits: Option<(u8, u8)>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Hash)]
 pub struct Layout<T> {
     pub union: bool,
     /// what a made one is named by: `_u_<offset>` after its parent's name, or `_s_<ordinal>`
@@ -38,75 +40,93 @@ pub struct Layout<T> {
     pub members: Vec<Member<T>>,
 }
 
-/// A place in a container: one member or a run of bitfields of one unit; or a container.
+/// A place in a container: one member or a run of bitfields of one unit; or a container, with its end.
 enum Item<T> {
     One(Member<T>),
     Bits(Vec<Member<T>>),
-    Union(u32, Vec<Vec<Item<T>>>),
+    Union(u32, Vec<Items<T>>),
 }
 
 impl<T> Item<T> {
-    fn start(&self) -> u32 {
-        match self {
-            Item::One(m) => m.offset,
-            Item::Bits(v) => v[0].offset,
-            Item::Union(at, _) => *at,
-        }
-    }
-
     fn end(&self) -> u32 {
         match self {
             Item::One(m) => m.offset.saturating_add(m.len),
             Item::Bits(v) => v[0].offset.saturating_add(v[0].len),
-            Item::Union(at, all) => all.iter().flatten().map(Item::end).max().unwrap_or(*at),
+            Item::Union(end, _) => *end,
         }
     }
+}
+
+/// The items of a structure in their order, by where they start and when they came.
+struct Items<T> {
+    at: BTreeMap<(u32, u32), Item<T>>,
+    count: u32,
 }
 
 /// How deep the containers go; a member past it is one more alternative.
 const DEPTH: usize = 32;
 
-/// Puts a member into the items of a structure (`DefaultCompositeMember.addMember`).
-fn add<T>(items: &mut Vec<Item<T>>, m: Member<T>, depth: usize) {
-    // the next bits of the unit before
-    if let (Some((first, _)), Some(Item::Bits(run))) = (m.bits, items.last_mut()) {
-        let last = &run[run.len() - 1];
-        if (last.offset, last.len) == (m.offset, m.len) && last.bits.is_some_and(|b| b.0.saturating_add(b.1) <= first) {
-            run.push(m);
-            return;
-        }
+impl<T> Items<T> {
+    fn new() -> Items<T> {
+        Items { at: BTreeMap::new(), count: 0 }
     }
-    let covers = |i: &Item<T>| i.start() <= m.offset && m.offset < i.end();
-    let Some(i) = items.iter().position(covers) else {
-        // a member before the last ones, where nothing is
-        let at = items.iter().position(|i| i.start() > m.offset).unwrap_or(items.len());
-        items.insert(at, new(m));
-        return;
-    };
-    let start = items[i].start();
-    if !matches!(items[i], Item::Union(..)) {
-        // it and what follows it become the first of the alternatives
-        let first: Vec<Item<T>> = items.drain(i..).collect();
-        items.push(Item::Union(start, vec![first]));
-    }
-    if let Item::Union(_, all) = &mut items[i] {
-        // into the last alternative, unless it would cut a member of it
-        let into = |v: &&mut Vec<Item<T>>| {
-            let at = v.iter().find(|i| covers(i));
-            at.is_none_or(|i| i.start() == m.offset || matches!(i, Item::Union(..)))
-        };
-        match all.last_mut().filter(|_| m.offset > start && depth < DEPTH).filter(into) {
-            Some(last) => add(last, m, depth + 1),
-            None => all.push(vec![new(m)]),
-        }
-    }
-}
 
-fn new<T>(m: Member<T>) -> Item<T> {
-    if m.bits.is_some() {
-        Item::Bits(vec![m])
-    } else {
-        Item::One(m)
+    fn one(m: Member<T>) -> Items<T> {
+        let mut items = Items::new();
+        items.put(m);
+        items
+    }
+
+    /// Puts a member after those that start where it does or before.
+    fn put(&mut self, m: Member<T>) {
+        self.count += 1;
+        let at = (m.offset, self.count);
+        self.at.insert(at, if m.bits.is_some() { Item::Bits(vec![m]) } else { Item::One(m) });
+    }
+
+    /// The item that has the byte at an offset: none are over one another, so the last that starts there or
+    /// before.
+    fn covers(&self, offset: u32) -> Option<((u32, u32), &Item<T>)> {
+        let (at, item) = self.at.range(..=(offset, u32::MAX)).next_back()?;
+        (offset < item.end()).then_some((*at, item))
+    }
+
+    /// Puts a member into the items of a structure (`DefaultCompositeMember.addMember`).
+    fn add(&mut self, m: Member<T>, depth: usize) {
+        // the next bits of the unit before
+        if let (Some((first, _)), Some(mut last)) = (m.bits, self.at.last_entry()) {
+            if let Item::Bits(run) = last.get_mut() {
+                let last = &run[run.len() - 1];
+                if (last.offset, last.len) == (m.offset, m.len)
+                    && last.bits.is_some_and(|b| b.0.saturating_add(b.1) <= first)
+                {
+                    run.push(m);
+                    return;
+                }
+            }
+        }
+        let Some((at, item)) = self.covers(m.offset) else {
+            // a member before the last ones, where nothing is
+            self.put(m);
+            return;
+        };
+        if !matches!(item, Item::Union(..)) {
+            // it and what follows it become the first of the alternatives
+            let first = Items { at: self.at.split_off(&at), count: self.count };
+            let end = first.at.values().map(Item::end).max().unwrap_or(at.0);
+            self.at.insert(at, Item::Union(end, vec![first]));
+        }
+        if let Some(Item::Union(end, all)) = self.at.get_mut(&at) {
+            *end = (*end).max(m.offset.saturating_add(m.len));
+            // into the last alternative, unless it would cut a member of it
+            let into = |v: &&mut Items<T>| {
+                v.covers(m.offset).is_none_or(|(at, i)| at.0 == m.offset || matches!(i, Item::Union(..)))
+            };
+            match all.last_mut().filter(|_| m.offset > at.0 && depth < DEPTH).filter(into) {
+                Some(last) => last.add(m, depth + 1),
+                None => all.push(Items::one(m)),
+            }
+        }
     }
 }
 
@@ -117,10 +137,10 @@ fn align_up(n: u32, align: u32) -> u32 {
 /// The bitfields of a unit: each in the fewest bytes, with padding for the bits between them.
 fn bitfields<T: Clone>(run: Vec<Member<T>>, out: &mut Vec<Member<T>>) {
     let mut next = 0;
-    let mut put = |m: &Member<T>, name: Option<String>, first: u8, n: u8| {
+    let mut put = |m: &Member<T>, name: Option<Rc<str>>, first: u8, n: u8| {
         out.push(Member {
             offset: m.offset + u32::from(first / 8),
-            len: u32::from(first % 8 + n).div_ceil(8),
+            len: (u32::from(first % 8) + u32::from(n)).div_ceil(8),
             align: m.align,
             name,
             ty: m.ty.clone(),
@@ -138,9 +158,9 @@ fn bitfields<T: Clone>(run: Vec<Member<T>>, out: &mut Vec<Member<T>>) {
 }
 
 /// The components of the items of a container at `base`, and the containers in it.
-fn components<T: Clone>(items: Vec<Item<T>>, base: u32, union: bool) -> Vec<Member<T>> {
+fn components<T: Clone>(items: Items<T>, base: u32, union: bool, room: &mut usize) -> Vec<Member<T>> {
     let mut out = Vec::new();
-    for item in items {
+    for ((at, _), item) in items.at {
         match item {
             Item::One(mut m) => {
                 m.offset -= base;
@@ -150,9 +170,9 @@ fn components<T: Clone>(items: Vec<Item<T>>, base: u32, union: bool) -> Vec<Memb
                 run.iter_mut().for_each(|m| m.offset -= base);
                 bitfields(run, &mut out);
             }
-            Item::Union(at, all) => {
+            Item::Union(_, all) => {
                 let suffix = if union { format!("_u_{}", out.len()) } else { format!("_u_{}", at - base) };
-                out.push(container(alternatives(all, at), at - base, true, suffix));
+                out.push(container(alternatives(all, at, room), at - base, true, suffix, room));
             }
         }
     }
@@ -160,26 +180,32 @@ fn components<T: Clone>(items: Vec<Item<T>>, base: u32, union: bool) -> Vec<Memb
 }
 
 /// The components of a union: the lone member of an alternative, or a structure of its members.
-fn alternatives<T: Clone>(all: Vec<Vec<Item<T>>>, base: u32) -> Vec<Member<T>> {
+fn alternatives<T: Clone>(all: Vec<Items<T>>, base: u32, room: &mut usize) -> Vec<Member<T>> {
     let mut out: Vec<Member<T>> = Vec::new();
     for items in all {
-        let mut of = components(items, base, true);
+        let mut of = components(items, base, true, room);
         if of.len() == 1 && of[0].offset == 0 {
             out.append(&mut of);
         } else {
             let suffix = format!("_s_{}", out.len());
-            out.push(container(of, 0, false, suffix));
+            out.push(container(of, 0, false, suffix, room));
         }
     }
     out
 }
 
 /// A member without a name that holds a container.
-fn container<T: Clone>(members: Vec<Member<T>>, offset: u32, union: bool, suffix: String) -> Member<T> {
+fn container<T: Clone>(
+    members: Vec<Member<T>>,
+    offset: u32,
+    union: bool,
+    suffix: String,
+    room: &mut usize,
+) -> Member<T> {
     let end = members.iter().map(|m| m.offset.saturating_add(m.len)).max().unwrap_or(1);
     let align = members.iter().map(|m| m.align).max().unwrap_or(1);
     let len = align_up(end, align);
-    let made = finish(members, len, union, suffix);
+    let made = finish(members, len, union, suffix, room);
     Member { offset, len: made.len, align: made.align, name: None, ty: Ty::Made(Box::new(made)), bits: None }
 }
 
@@ -200,7 +226,7 @@ fn packed<T>(members: &[Member<T>], union: bool, pack: u32) -> Option<(u32, u32)
 }
 
 /// `DefaultCompositeMember.finalizeDataType` and `CompositeAlignmentHelper.alignComposite`.
-fn finish<T: Clone>(mut members: Vec<Member<T>>, len: u32, union: bool, suffix: String) -> Layout<T> {
+fn finish<T: Clone>(mut members: Vec<Member<T>>, len: u32, union: bool, suffix: String, room: &mut usize) -> Layout<T> {
     if union {
         if members.iter().all(|m| m.len < len && align_up(m.len, m.align) < len) {
             members.push(Member {
@@ -213,7 +239,7 @@ fn finish<T: Clone>(mut members: Vec<Member<T>>, len: u32, union: bool, suffix: 
             });
         }
     } else {
-        members = pad(members);
+        members = pad(members, room);
     }
     let padded = members.iter().any(|m| matches!(m.ty, Ty::Padding(_)));
     let natural = members.iter().map(|m| m.align).max().unwrap_or(1);
@@ -234,12 +260,12 @@ fn finish<T: Clone>(mut members: Vec<Member<T>>, len: u32, union: bool, suffix: 
 }
 
 /// The members with `_padding_` in the room before one that its alignment does not account for.
-fn pad<T>(members: Vec<Member<T>>) -> Vec<Member<T>> {
+fn pad<T>(members: Vec<Member<T>>, room: &mut usize) -> Vec<Member<T>> {
     let (mut out, mut end) = (Vec::with_capacity(members.len()), 0u32);
     for m in members {
         // lean: 256 integers at most: the padding of a longer gap is dropped with the rest (`finish`
         // cannot give the type its length then). Java has no such limit. Upgrade: an array
-        if m.offset > align_up(end, m.align) && m.offset - end <= 1024 {
+        if m.offset > align_up(end, m.align) && m.offset - end <= 1024 && *room >= 1024 {
             while end < m.offset {
                 // the largest integer up to a pointer that is aligned there and fits
                 let n = [4u32, 2, 1].into_iter().find(|n| end % n == 0 && end + n <= m.offset).unwrap_or(1);
@@ -251,6 +277,7 @@ fn pad<T>(members: Vec<Member<T>>) -> Vec<Member<T>> {
                     ty: Ty::Padding(n as u8),
                     bits: None,
                 });
+                *room -= 1;
                 end += n;
             }
         }
@@ -261,33 +288,33 @@ fn pad<T>(members: Vec<Member<T>>) -> Vec<Member<T>> {
 }
 
 /// The layout of a type of `len` bytes with these members, in the order of its record.
-pub fn layout<T: Clone>(members: Vec<Member<T>>, len: u32, union: bool) -> Layout<T> {
+/// `room`: the paddings there may still be.
+pub fn layout<T: Clone>(members: Vec<Member<T>>, len: u32, union: bool, room: &mut usize) -> Layout<T> {
     let members = if union {
         // a member that is not at the start belongs to a structure with the one before it
-        let mut all: Vec<Vec<Item<T>>> = Vec::new();
+        let mut all: Vec<Items<T>> = Vec::new();
         for m in members {
             match all.last_mut() {
-                Some(last) if m.offset > 0 => add(last, m, 0),
-                _ => {
-                    all.push(Vec::new());
-                    if let Some(last) = all.last_mut() {
-                        add(last, m, 0);
-                    }
-                }
+                Some(last) if m.offset > 0 => last.add(m, 0),
+                _ => all.push(Items::one(m)),
             }
         }
-        alternatives(all, 0)
+        alternatives(all, 0, room)
     } else {
-        let mut items = Vec::new();
-        members.into_iter().for_each(|m| add(&mut items, m, 0));
-        components(items, 0, false)
+        let mut items = Items::new();
+        members.into_iter().for_each(|m| items.add(m, 0));
+        components(items, 0, false, room)
     };
-    finish(members, len, union, String::new())
+    finish(members, len, union, String::new(), room)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn layout(members: Vec<Member<u8>>, len: u32, union: bool) -> Layout<u8> {
+        super::layout(members, len, union, &mut 5000)
+    }
 
     fn m(name: &str, offset: u32, len: u32) -> Member<u8> {
         Member { offset, len, align: len.min(8), name: Some(name.into()), ty: Ty::Known(0), bits: None }

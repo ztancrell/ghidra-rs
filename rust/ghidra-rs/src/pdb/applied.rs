@@ -39,6 +39,8 @@ pub struct Applied {
     pub data: BTreeMap<u64, Data>,
     /// the records of the types, by id
     pub types: HashMap<String, Result<String>>,
+    /// the limit on the text of all this cut it: functions, data or types are without theirs
+    pub cut: bool,
 }
 
 fn name(n: &Result<Path>) -> Name {
@@ -54,7 +56,8 @@ fn name(n: &Result<Path>) -> Name {
 impl Applied {
     /// What a 32-bit Windows program takes of a PDB.
     pub fn new(p: &program::Program) -> Result<Applied> {
-        let mut ex = protos::Program::new(&p.archive)?;
+        // a record of 20 bytes makes a few hundred bytes of text; the limit is far over that
+        let mut ex = protos::Program::new(&p.archive, (64 << 20) + 16 * p.file_size)?;
         let mut out = Applied::default();
         for (&a, f) in &p.functions {
             let decorated = f.convention.filter(|_| {
@@ -81,7 +84,8 @@ impl Applied {
             out.data.insert(a, Data { name: name(&d.name), ty });
         }
         let texts = out.functions.values().filter_map(|f| f.signature.as_ref()?.as_deref().ok());
-        out.types = ex.records(texts.chain(out.data.values().filter_map(|d| Some(d.ty.as_ref()?.0.as_str()))));
+        let types = ex.records(texts.chain(out.data.values().filter_map(|d| Some(d.ty.as_ref()?.0.as_str()))));
+        (out.types, out.cut) = (types, ex.is_full());
         Ok(out)
     }
 }
@@ -89,15 +93,18 @@ impl Applied {
 /// A PDB file and how it was found.
 pub struct Found {
     pub path: PathBuf,
-    pub pdb: Pdb,
-    /// why it is another program's, where the user named it all the same
+    pub data: Vec<u8>,
+    /// the user named it
+    pub named: bool,
+    /// it may be another program's, and is applied because the user named it
     pub warning: Option<String>,
 }
 
 /// The PDB of a Windows program (`PdbAnalyzerCommon.findPdb`): the file the user names, else one beside
 /// the program (`SameDirSymbolStore.find`): of the name its CodeView entry has, then of the program's name
 /// with `.pdb` after it, then in place of its extension. The GUID and the age must be those of the entry
-/// (`SymbolFileInfo.isExactMatch`). There is no search anywhere else, and none over a network.
+/// (`SymbolFileInfo.isExactMatch`); no more of a file is read before they are. There is no search anywhere
+/// else, and none over a network.
 pub fn find(program: &std::path::Path, data: &[u8], named: Option<&std::path::Path>) -> Result<Option<Found>> {
     use object::Object;
     let file = object::File::parse(data).map_err(|e| e.to_string())?;
@@ -107,21 +114,25 @@ pub fn find(program: &std::path::Path, data: &[u8], named: Option<&std::path::Pa
         .ok()
         .flatten()
         .map(|c| (Identity { guid: Some(c.guid()), signature: 0, age: c.age() }, super::text(c.path())));
-    let read = |path: &std::path::Path| -> Result<Pdb> {
+    let read = |path: &std::path::Path| -> Result<(Vec<u8>, Identity)> {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Pdb::read(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+        let identity = Pdb::identity(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok((bytes, identity))
     };
     let same = |a: &Identity, b: &Identity| a.guid == b.guid && a.age == b.age;
     if let Some(path) = named {
-        let pdb = read(path)?;
+        let (data, own) = read(path)?;
         let warning = match &entry {
-            None => Some(format!("the program names no PDB; this one is {}", pdb.identity)),
-            Some((id, _)) if !same(id, &pdb.identity) => {
-                Some(format!("the program names the PDB {id}; this one is {}", pdb.identity))
-            }
+            None => Some(format!(
+                "this may be another program's PDB: the program names none. It is applied because --pdb names it ({own})"
+            )),
+            Some((id, _)) if !same(id, &own) => Some(format!(
+                "this is another program's PDB. It is applied because --pdb names it; names and types can be wrong \
+                 (it is {own}, the program's is {id})"
+            )),
             Some(_) => None,
         };
-        return Ok(Some(Found { path: path.into(), pdb, warning }));
+        return Ok(Some(Found { path: path.into(), data, named: true, warning }));
     }
     let Some((id, path)) = entry else { return Ok(None) };
     let own = path.rsplit(['\\', '/']).next().unwrap_or_default().to_string();
@@ -134,8 +145,10 @@ pub fn find(program: &std::path::Path, data: &[u8], named: Option<&std::path::Pa
         }
         // a file that is not a PDB, or damaged, is passed over as any other that does not match
         match read(&path) {
-            Ok(pdb) if same(&id, &pdb.identity) => return Ok(Some(Found { path, pdb, warning: None })),
-            Ok(pdb) => eprintln!("warning: {}: not the program's PDB: {}, wanted {id}", path.display(), pdb.identity),
+            Ok((data, own)) if same(&id, &own) => {
+                return Ok(Some(Found { path, data, named: false, warning: None }));
+            }
+            Ok((_, own)) => eprintln!("warning: {}: not the program's PDB: {own}, wanted {id}", path.display()),
             Err(e) => eprintln!("warning: {e}"),
         }
     }

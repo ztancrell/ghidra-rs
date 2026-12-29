@@ -2,6 +2,7 @@
 //! forms Java reads: the "big" one (`Msf700`, 32-bit page numbers) and the "small" one of Visual
 //! C++ 6 and before (`Msf200`, 16-bit page numbers).
 use super::{Cur, Result};
+use std::cell::Cell;
 
 /// `Msf700.IDENTIFICATION`, with its three zero bytes
 const BIG: &[u8] = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0";
@@ -19,6 +20,9 @@ pub struct Msf<'a> {
     file: &'a [u8],
     page: usize,
     streams: Vec<Stream>,
+    /// the bytes that may still be read: each page belongs to one stream, so all streams together are no
+    /// longer than the file. Twice that, for a stream that is read again
+    left: Cell<usize>,
 }
 
 /// The page numbers of a stream of `len` bytes, 4 or 2 bytes each.
@@ -45,7 +49,7 @@ impl<'a> Msf<'a> {
         if !page.is_power_of_two() || !(0x200..=0x10000).contains(&page) {
             return Err(format!("a page size of {page:#x}"));
         }
-        let mut msf = Msf { file, page, streams: Vec::new() };
+        let mut msf = Msf { file, page, streams: Vec::new(), left: Cell::new(2 * file.len()) };
         // the directory: a stream whose pages are listed in the header (small), or in the pages of a
         // list of their own (big)
         let directory = if big {
@@ -96,6 +100,7 @@ impl<'a> Msf<'a> {
         if s.len > self.file.len() {
             return Err(format!("a stream of {:#x} bytes in a file of {:#x}", s.len, self.file.len()));
         }
+        self.left.set(self.left.get().checked_sub(s.len).ok_or("streams that share pages")?);
         let mut out = Vec::with_capacity(s.len);
         for (i, &p) in s.pages.iter().enumerate() {
             let n = self.page.min(s.len - i * self.page);

@@ -13,6 +13,7 @@ pub mod symbols;
 pub mod types;
 
 use msf::Msf;
+use std::collections::HashSet;
 use symbols::Place;
 use types::Types;
 
@@ -84,9 +85,10 @@ impl<'a> Cur<'a> {
     }
 }
 
-/// The characters of a name (`PdbReaderOptions`: UTF-8).
+/// The characters of a name (`PdbReaderOptions`: UTF-8). A control character is `_`, as
+/// `SymbolPath.replaceInvalidChars` has it: a line end in a name would end a record of the facts.
 pub fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
+    String::from_utf8_lossy(bytes).replace(char::is_control, "_")
 }
 
 /// What tells a PDB from the others (`PdbIdentifiers`).
@@ -96,6 +98,23 @@ pub struct Identity {
     pub guid: Option<[u8; 16]>,
     pub signature: u32,
     pub age: u32,
+}
+
+impl Identity {
+    /// The version of a PDB and its identity, from the start of its information stream.
+    fn read(c: &mut Cur) -> Result<(u32, Identity)> {
+        let (version, signature, age) = (c.u32()?, c.u32()?, c.u32()?);
+        // Pdb700: the versions with a GUID
+        let guid = if version > 19_990_604 { Some(c.array::<16>()?) } else { None };
+        Ok((version, Identity { guid, signature, age }))
+    }
+
+    /// The age of the debug information is the one that counts, where there is one.
+    fn debug_age(&mut self, age: u32) {
+        if age > 0 {
+            self.age = age;
+        }
+    }
 }
 
 impl std::fmt::Display for Identity {
@@ -180,6 +199,7 @@ pub struct Pdb {
     moved: Vec<(u32, u32)>,
     /// what could not be read, and is left out
     pub notes: Vec<String>,
+    pub file_size: usize,
 }
 
 /// The offsets of the symbols of a hash table (`SymbolInformation.deserializeHashTable`).
@@ -221,16 +241,27 @@ const SECTION_HEADERS: usize = 5;
 const ORIGINAL_SECTION_HEADERS: usize = 10;
 
 impl Pdb {
+    /// What tells a PDB from the others, without the rest of it (`AbstractPdb.getIdentifiers`).
+    pub fn identity(file: &[u8]) -> Result<Identity> {
+        let msf = Msf::open(file)?;
+        let mut identity = Identity::read(&mut Cur::new(&msf.stream(1)?))?.1;
+        let debug = msf.stream(3)?;
+        let c = &mut Cur::new(&debug);
+        if c.left() >= 12 && c.u32()? == u32::MAX {
+            c.skip(4)?;
+            identity.debug_age(c.u32()?);
+        }
+        Ok(identity)
+    }
+
     /// Reads a PDB (`PdbParser.parse`). An error: the file is no PDB, or its frame is damaged. A
     /// stream that cannot be read is left out, with a note.
     pub fn read(file: &[u8]) -> Result<Pdb> {
         let msf = Msf::open(file)?;
         let info = msf.stream(1)?;
         let c = &mut Cur::new(&info);
-        let (version, signature, age) = (c.u32()?, c.u32()?, c.u32()?);
+        let (version, identity) = Identity::read(c)?;
         let mut notes = Vec::new();
-        // Pdb700: the versions with a GUID
-        let guid = if version > 19_990_604 { Some(c.array::<16>()?) } else { None };
         let mut left_out = |what: &str, e: String| notes.push(format!("{what}: {e}"));
         let mut names = Vec::new();
         match named_stream(c, "/names").and_then(|n| n.map(|n| msf.stream(n)).transpose()) {
@@ -246,7 +277,7 @@ impl Pdb {
         }
         let mut pdb = Pdb {
             version,
-            identity: Identity { guid, signature, age },
+            identity,
             machine: 0,
             types: Types::default(),
             ids: Types::default(),
@@ -258,6 +289,7 @@ impl Pdb {
             names,
             moved: Vec::new(),
             notes: Vec::new(),
+            file_size: file.len(),
         };
         match msf.stream(2).and_then(Types::read) {
             Ok(t) => pdb.types = t,
@@ -289,10 +321,7 @@ impl Pdb {
         }
         c.skip(4)?;
         // AbstractPdb.getIdentifiers: the age is the one here, where there is one
-        let age = c.u32()?;
-        if age > 0 {
-            self.identity.age = age;
-        }
+        self.identity.debug_age(c.u32()?);
         let (globals, _, publics, _, records, _) = (c.u16()?, c.u16()?, c.u16()?, c.u16()?, c.u16()?, c.u16()?);
         let mut len = || c.u32().map(|n| n as usize);
         let (modules, contributions, map, files, servers) = (len()?, len()?, len()?, len()?, len()?);
@@ -313,12 +342,12 @@ impl Pdb {
             Err(e) => left_out("the symbol records", e),
         }
         match stream(globals).and_then(|s| if s.is_empty() { Ok(Vec::new()) } else { hash_records(&s) }) {
-            Ok(v) => self.globals = v,
+            Ok(v) => self.globals = self.apart(v),
             Err(e) => left_out("the global symbols", e),
         }
         // the public symbols' table is after a header of its own
         match stream(publics).and_then(|s| if s.len() < 28 { Ok(Vec::new()) } else { hash_records(&s[28..]) }) {
-            Ok(v) => self.publics = v,
+            Ok(v) => self.publics = self.apart(v),
             Err(e) => left_out("the public symbols", e),
         }
         if let Err(e) = self.read_modules(modules, &stream, left_out) {
@@ -349,6 +378,7 @@ impl Pdb {
         left_out: &mut impl FnMut(&str, String),
     ) -> Result<()> {
         let c = &mut Cur::new(data);
+        let mut taken = HashSet::new();
         while c.left() >= 64 {
             c.skip(34)?; // where it was opened, its first section contribution, its flags
             let number = c.u16()?;
@@ -356,7 +386,12 @@ impl Pdb {
             c.skip(16)?;
             let (name, object) = (c.name(false)?, c.name(false)?);
             c.skip(((4 - c.pos % 4) % 4).min(c.left()))?;
-            let stream = stream(number).unwrap_or_else(|e| {
+            let own = if number == u16::MAX || taken.insert(number) {
+                stream(number)
+            } else {
+                Err("its stream is another module's".into())
+            };
+            let stream = own.unwrap_or_else(|e| {
                 left_out(&format!("the module {name}"), e);
                 Vec::new()
             });
@@ -364,6 +399,19 @@ impl Pdb {
             self.modules.push(Module { name, object, stream, symbols, c11, c13 });
         }
         Ok(())
+    }
+
+    /// Each offset once, and no more than two times the bytes there are: the records of a valid table are
+    /// apart from one another.
+    fn apart(&self, mut offsets: Vec<u32>) -> Vec<u32> {
+        let (mut seen, mut left) = (HashSet::new(), 2 * self.records.len());
+        offsets.retain(|o| {
+            let len = self.symbol(*o).map_or(0, |(_, bytes)| bytes.len() + 4);
+            let more = left >= len && seen.insert(*o);
+            left -= if more { len } else { 0 };
+            more
+        });
+        offsets
     }
 
     /// The record of a global or a public symbol, by its offset.
