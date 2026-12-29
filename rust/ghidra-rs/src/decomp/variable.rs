@@ -168,6 +168,40 @@ pub(crate) fn assign_high(fd: &mut Funcdata, vn: VarnodeId) -> Option<HighId> {
     Some(id)
 }
 
+/// Port of `Varnode::replaceInHigh`: `new`, which is alone in its high variable, takes the place of `old`
+/// in `old`'s, and `old` is alone in the other.
+fn replace_in_high(fd: &mut Funcdata, old: VarnodeId, new: VarnodeId) {
+    let (Some(h), Some(other)) = (assign_high(fd, old), assign_high(fd, new)) else { return };
+    let mut inst = std::mem::take(&mut fd.highs.get_mut(h).inst);
+    inst.retain(|v| *v != old);
+    let at = inst.partition_point(|v| loc_key(fd, *v) < loc_key(fd, new));
+    inst.insert(at, new);
+    fd.highs.get_mut(h).inst = inst;
+    fd.highs.get_mut(other).inst = vec![old];
+    fd.highs.of[old.0 as usize] = Some(other);
+    fd.highs.of[new.0 as usize] = Some(h);
+    for h in [h, other] {
+        fd.highs.get_mut(h).stripped = None;
+        h_cover_dirty(fd, h);
+    }
+}
+
+/// Port of `Funcdata::createReplaceVarnode`: a varnode in the place of `orig`, whose block goes: with its
+/// size, address (or a new unique one) and data-type, and in its high variable.
+pub(crate) fn create_replace_varnode(fd: &mut Funcdata, orig: VarnodeId, unique: bool) -> VarnodeId {
+    let (space, offset, size) = (fd.vn(orig).space, fd.vn(orig).offset, fd.vn(orig).size);
+    let ty = super::infertypes::vn_type(fd, orig);
+    let new = if unique { fd.new_unique(size, fd.uniq.unwrap_or(0)) } else { fd.new_varnode(size, space, offset) };
+    if !fd.vn(new).has(VnFlags::TYPELOCK) {
+        fd.vn_mut(new).ty = Some(ty);
+    }
+    if fd.highs.on {
+        replace_in_high(fd, orig, new);
+        fd.vn_set(new, VnFlags::EXPLICIT);
+    }
+    new
+}
+
 /// `Varnode::calcCover` as `setVarnodeProperties` calls it: a varnode with a cover and none yet
 /// gets an empty, dirty one.
 pub(crate) fn calc_cover(fd: &mut Funcdata, vn: VarnodeId) {
@@ -304,7 +338,8 @@ pub(crate) fn h_type(fd: &mut Funcdata, h: HighId) -> (TypeId, bool) {
                 Some(stripped) => {
                     let strip = match fd.highs.get(h).stripped {
                         Some(s) => s,
-                        None => !super::namevars::piece_of_structured_symbol(fd, h),
+                        // only a piece of a structure can keep its type
+                        None => fd.types.meta(ty) == Meta::Ptr || !super::namevars::piece_of_structured_symbol(fd, h),
                     };
                     fd.highs.get_mut(h).stripped = Some(strip);
                     if strip {

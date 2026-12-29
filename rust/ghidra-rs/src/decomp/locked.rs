@@ -126,9 +126,9 @@ fn addr_by_slot(list: &ParamList, i: usize, slot: &mut i32, sz: i32, talign: i32
 
 /// Port of `ParamListStandard::assignAddressFallback` (`matchExact` false; every entry is its
 /// own group, and one without alignment is exclusive).
-fn assign(list: &ParamList, types: &TypeFactory, ty: TypeId, status: &mut [i32]) -> Option<Storage> {
+fn assign(list: &ParamList, types: &TypeFactory, ty: TypeId, status: &mut [i32]) -> Result<Option<Storage>> {
     let class = type_class(types, ty);
-    let (sz, talign) = (types.align_size(ty) as i32, types.alignment(ty) as i32);
+    let (sz, talign) = (types.align_size(ty) as i32, types.alignment(ty).map_err(LowlevelError)? as i32);
     for (grp, e) in list.entries.iter().enumerate() {
         if status[grp] < 0 || (class != e.class && e.class != TypeClass::General) {
             continue;
@@ -137,9 +137,9 @@ fn assign(list: &ParamList, types: &TypeFactory, ty: TypeId, status: &mut [i32])
         if e.align == 0 {
             status[grp] = -1;
         }
-        return Some(st);
+        return Ok(Some(st));
     }
-    None
+    Ok(None)
 }
 
 /// Port of `FuncProto::setPieces` for a `parse line extern` declaration: storage from the
@@ -165,11 +165,17 @@ pub(crate) fn lock_prototype(
         ));
     }
     let types = &arch.types;
+    let mut proto = FuncProto::default();
+    proto.set_model(models, id);
+    proto.unread = inputs.iter().chain([&output]).find_map(|p| types.alignment(p.1).err());
+    if proto.unread.is_some() {
+        return Ok(proto);
+    }
     let out_storage = if types.meta(output.1) == Meta::Void {
         None
     } else {
         let mut status = vec![0; m.output.entries.len()];
-        let st = assign(&m.output, types, output.1, &mut status);
+        let st = assign(&m.output, types, output.1, &mut status)?;
         Some(st.ok_or_else(|| {
             LowlevelError("a return value passed through a hidden pointer: not implemented in ghidra-rs yet".into())
         })?)
@@ -177,12 +183,10 @@ pub(crate) fn lock_prototype(
     let mut status = vec![0; m.input.entries.len()];
     let mut params = Vec::new();
     for (name, ty) in inputs {
-        let st = assign(&m.input, types, ty, &mut status)
+        let st = assign(&m.input, types, ty, &mut status)?
             .ok_or_else(|| LowlevelError(format!("Cannot assign parameter address for {}", types.print_raw(ty))))?;
         params.push(Param { name, storage: Some(st), ty, name_locked: false });
     }
-    let mut proto = FuncProto::default();
-    proto.set_model(models, id);
     proto.model_locked = true;
     proto.locked = Some(Box::new(Locked {
         inputs: params,

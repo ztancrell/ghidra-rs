@@ -16,6 +16,7 @@ mod json;
 pub mod lang;
 pub mod mcp;
 pub mod mdmang;
+pub mod pdb;
 pub mod psp;
 pub mod queue;
 pub mod scripts;

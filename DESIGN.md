@@ -374,6 +374,10 @@ Ghidra 1:1", the idea until 2026-12-05.
   a time. The gaps no wave holds are to be planned too: the decompiler on MIPS ELF, PowerPC 64
   and RISC-V, the emulator, BSim and running existing Ghidra scripts. Still out: the GUI, the
   debugger, version tracking and `.gpr` projects. User's decision.
+  Superseded in part (2026-12-28): "in the plan's order", for PDB and C++ class info, see below.
+- 2026-12-28: PDB and C++ class info (RTTI) move ahead of the rest of waves 2 to 4, since common
+  Windows programs gain from them first. User's decision. Superseded in part: the 2026-12-22
+  entry's "in the plan's order".
 - 2026-12-28: C code for 64-bit Windows programs is the next big task after PDB and C++ class info: the
   `windows` compiler spec in the decompiler, the facts of a PE32+, then the C against Java's on real
   programs (docs/ports/pe64.md, "Not ported"). User's decision.

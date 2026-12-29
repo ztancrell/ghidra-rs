@@ -1020,6 +1020,7 @@ impl Funcdata {
             conflict: false,
             piece: None,
         };
+        let ty = self.types.stripped(ty).unwrap_or(ty);
         let id = self.symtab.add_symbol(LOCAL, "", Some(ty), None, Some(entry))?;
         if fake_input {
             self.symtab.set_category(id, super::scope::FAKE_INPUT, 0);
@@ -1033,35 +1034,6 @@ impl Funcdata {
     pub(crate) fn clear_local_syms(&mut self, fake_input: bool) {
         for id in self.localmap.clear_syms(fake_input) {
             self.symtab.remove_symbol(id);
-        }
-    }
-
-    /// Port of `TypeFactory::getExactPiece` (type.cc:4607-4639): the data-type of the `size`
-    /// bytes at `off` in `ct`; a piece of an array is a partial struct. A piece of a
-    /// structure, union or enumeration is not ported.
-    pub(crate) fn exact_piece(&mut self, ct: TypeId, off: i64, size: u32) -> Result<Option<TypeId>> {
-        let (mut cur, mut curoff, mut last) = (Some(ct), off, None);
-        while let Some(c) = cur {
-            if i64::from(self.types.size(c)) < i64::from(size) + curoff {
-                break;
-            }
-            if self.types.size(c) == size {
-                return Ok(Some(c));
-            }
-            last = Some((c, curoff));
-            cur = self.types.sub_type(c, curoff).map(|(n, o)| {
-                curoff = o;
-                n
-            });
-        }
-        match last {
-            Some((l, o)) if matches!(self.types.meta(l), Meta::Array | Meta::Struct | Meta::PartialStruct) => {
-                Ok(Some(self.types.partial_struct(l, o as i32, size)))
-            }
-            Some((l, _)) if self.types.meta(l) == Meta::Union || self.types.is_enum(l) => {
-                err("getExactPiece: a piece of a union or enumeration as a data-type is not ported")
-            }
-            _ => Ok(None),
         }
     }
 
@@ -1090,7 +1062,7 @@ impl Funcdata {
                         let sty = self.symtab.symbol(s.id).ty;
                         let at = i64::from(off.wrapping_sub(s.off) as i32);
                         ct = match sty {
-                            Some(t) => self.exact_piece(t, at, size)?,
+                            Some(t) => self.types.exact_piece(t, at, size)?,
                             None => None,
                         };
                         ct = ct.filter(|&c| self.types.meta(c) != Meta::Unknown);

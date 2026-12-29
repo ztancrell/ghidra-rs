@@ -1,7 +1,7 @@
 # Microsoft RTTI: classes, their bases and their vftables
 
 Wave 5, item 2 of [the breadth plan](../plans/breadth.md), its RTTI part. Branch `w5-rtti`, on
-`0f7747edaf`; not merged. Desktop, 2026-12-28.
+`0f7747edaf`, with `master` (the PDB of `w5-pdb`) merged in. Desktop, 2026-12-28.
 
 Java: the "Windows x86 PE RTTI Analyzer" (`RttiAnalyzer.java`, MicrosoftCodeAnalyzer), with
 `ghidra/app/cmd/data/rtti` (`RttiUtil`, `Rtti1Model` .. `Rtti4Model`, `CreateRtti1BackgroundCmd` ..
@@ -207,6 +207,8 @@ and 230 MB, most of it for the `.sla`, where nothing else is said:
 - **The name of an exported vftable** (`??_7Api@@6B@` in `lib.dll`). Java's primary symbol stays the
   demangler's, ``Api::`vftable'``; here it is `Api::vftable` (`lean:` at `Maker::symbol`). Data and comments
   are the same.
+- **The names of a PDB in `--rtti` and `--classes`**: they have the analyzer's own names, for the same reason. The
+  facts have Java's ([pdb.md](pdb.md), "With RTTI").
 - **The compiler** is what the loader's rules say (`pe::compiler`), asked with the "Headers" block and the names
   of the blocks, as Java asks the program. A CLI program is left out as in Java (`pe::is_cli`,
   `OptionalHeader.isCLI`): only one of IL code alone, without a managed native header. Superseded: until

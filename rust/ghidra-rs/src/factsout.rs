@@ -10,6 +10,7 @@
 
 use crate::analysis::{ascii_len, utf16_len, Analysis, Flow, Image, Ins};
 use crate::fid::Applied;
+use crate::pdb::applied::Name as PdbName;
 use crate::sleigh::{Parse, Sleigh};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -489,6 +490,25 @@ fn rtti_data(img: &Image, an: &Analysis, pointer: &str) -> BTreeMap<u64, Result<
     out
 }
 
+/// The names of the PDB on the RTTI analyzer's data: that analyzer makes its symbol the primary one, and the
+/// demangler, which runs later, that of a mangled public symbol there (`DemangledVariable.applyTo`).
+// lean: not on a class whose own name is not derived, whose record has no type here. Upgrade: `rtti_data` keeps it
+fn public_names(rtti: &mut BTreeMap<u64, Result<RttiData, ()>>, debug: &BTreeMap<u64, crate::pdb::applied::Data>) {
+    for (a, rec) in rtti.iter_mut() {
+        let (Ok(rec), Some(PdbName::Raw(raw))) = (rec, debug.get(a).map(|d| &d.name)) else { continue };
+        let (ns, name) = pdb_data_name(&PdbName::Raw(raw.clone()), None);
+        if raw.starts_with('?') && name != *raw {
+            (rec.ns, rec.name) = (ns, name);
+        }
+    }
+}
+
+/// Whether the RTTI analyzer laid data down in these addresses: it clears what the PDB defined there
+/// (`DataApplyOptions.clearDefinedData`).
+fn under_rtti(an: &Analysis, ptr: u64, (at, end): (u64, u64)) -> bool {
+    an.rtti.data.range(..end).next_back().is_some_and(|(&r, kind)| r + kind.size(ptr) > at)
+}
+
 /// One address something refers to.
 
 #[derive(Clone, Copy, Default)]
@@ -716,6 +736,35 @@ impl Exporter<'_> {
     /// The function's symbol size: its first range from the entry on, at most 8 bytes.
     fn func_size(&self, f: u64) -> u64 {
         self.range_at(f).map_or(1, |(_, last, _)| (last - f + 1).clamp(1, MAX_FUNCTION_OFFCUT))
+    }
+
+    /// The `func` record of a function with the signature its PDB gives (`gdt::protos::Program`):
+    /// its own name, namespace, place and stack variables in it.
+    fn pdb_function_xml(&mut self, text: &str, f: &Func, addr: u64, size: u64, noreturn: bool, locals: &str) -> String {
+        let (name, ns) = (esc(&f.name), self.ns_id(&f.ns));
+        let mut xml = text
+            .replacen("<doc id=\"0x0\">", &format!("<doc id=\"0x{ns:x}\">"), 1)
+            .replacen("<parent id=\"0x0\"/>", &format!("<parent id=\"0x{ns:x}\"/>"), 1)
+            .replacen(" name=\"f\" size=\"@SIZE@\"", &format!(" name=\"{name}\" size=\"@SIZE@\""), 1)
+            .replacen("<scope name=\"f\">", &format!("<scope name=\"{name}\">"), 1);
+        if !locals.is_empty() {
+            xml = match xml.contains("<symbollist/>") {
+                true => xml.replacen("<symbollist/>", &format!("<symbollist>{locals}</symbollist>"), 1),
+                false => xml.replacen("</symbollist>", &format!("{locals}</symbollist>"), 1),
+            };
+        }
+        if noreturn {
+            xml = xml.replacen("size=\"@SIZE@\">", "size=\"@SIZE@\" noreturn=\"true\">", 1);
+            if let Some(end) = xml.find("<prototype").and_then(|p| Some(p + xml[p..].find('>')?)) {
+                xml.insert_str(end, " noreturn=\"true\"");
+            }
+        }
+        if let Some(i) = fixup_of(&self.fixups, &f.name) {
+            xml = xml.replacen("</prototype></function>", &format!("<inject>{i}</inject></prototype></function>"), 1);
+        }
+        xml.replace("@PC@", &format!("0x{:x}", addr.wrapping_sub(1)))
+            .replace("@ADDR@", &format!("0x{addr:x}"))
+            .replace("@SIZE@", &size.to_string())
     }
 
     /// `<doc>` of a function at `addr` (its entry, or the import slot it hangs on).
@@ -1342,9 +1391,21 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u64, Applied>, prot
     let mut funcs: BTreeMap<u64, Func> = BTreeMap::new();
     for &f in &an.funcs {
         let mut func = Func { name: format!("FUN_{f:08x}"), ..Func::default() };
-        let raw = exports.get(&f).copied().or_else(|| fid.get(&f).map(|a| a.name.as_str()));
+        // the PDB's name; a public symbol's only where nothing else has one
+        let debug = img.pdb.as_deref().and_then(|p| p.functions.get(&f)).map(|d| &d.name);
+        if let Some(PdbName::Path(ns, name)) = debug {
+            (func.name, func.ns) = (name.clone(), ns.clone());
+            funcs.insert(f, func);
+            continue;
+        }
+        let public = debug.and_then(|n| if let PdbName::Raw(n) = n { Some(n.as_str()) } else { None });
+        let raw = exports.get(&f).copied().or(public).or_else(|| fid.get(&f).map(|a| a.name.as_str()));
         if let Some(raw) = raw {
             func.name_from(raw, img.is_elf());
+            // a C++ name only the PDB has: the demangled one, without the signature of its mangling
+            if func.underived && public == Some(raw) {
+                (func.ns, func.name) = pdb_data_name(&PdbName::Raw(raw.into()), None);
+            }
         } else if let Some(&mark) = an.thunks.get(&f).filter(|t| t.is_none_or(|t| t != f && an.funcs.contains(&t))) {
             // the mark of the store wins (`Project::thunked`)
             func.thunked = mark;
@@ -2051,7 +2112,11 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         }
         let proto = sig.as_ref().and_then(|s| s.as_ref().ok()).copied();
         let noreturn = noreturn || proto.is_some_and(|p| p.0.noreturn);
-        let xml = ex.function_xml(&shown, f, size, purge, noreturn, &locals, archive_proto, proto);
+        let debug = img.pdb.as_deref().and_then(|p| p.functions.get(&f)).and_then(|d| d.signature.as_ref());
+        let xml = match debug {
+            Some(Ok(text)) => ex.pdb_function_xml(text, &shown, f, size, noreturn, &locals),
+            _ => ex.function_xml(&shown, f, size, purge, noreturn, &locals, archive_proto, proto),
+        };
         // a prototype naming a data type that is not ported is not derived; neither is a DWARF
         // function that takes a prototype of the archive or of the function it jumps to (which
         // of the two Java keeps was seen once, DWARF's on Hatred's SDL_ThreadID_REAL, not traced)
@@ -2121,6 +2186,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
             }
         }
         if (dw.is_some() && !dwarf_ok)
+            || debug.is_some_and(|d| d.is_err() || types_ok.is_err())
             || (dw.is_none() && func.underived)
             || def.is_err()
             || (!img.is_elf() && loader.is_err())
@@ -2168,7 +2234,12 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
             (true, _) => Ok(None),
             (false, _) => plate_comment(
                 fid.get(&f).map(|a| &a.comment),
-                exports.get(&f).copied().or(fid.get(&f).map(|a| a.name.as_str())),
+                (exports.get(&f).copied())
+                    .or(match img.pdb.as_deref().and_then(|p| p.functions.get(&f)).map(|d| &d.name) {
+                        Some(PdbName::Raw(raw)) => Some(raw.as_str()),
+                        _ => None,
+                    })
+                    .or(fid.get(&f).map(|a| a.name.as_str())),
             ),
         };
         // the exception tables not read: no function's comments are known
@@ -2296,7 +2367,10 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     for (&a, i) in &an.insns {
         let _ = i;
         if let Some(f) = ex.funcs.get(&a).filter(|_| an.bodies.contains_key(&a)) {
-            writeln!(out, "label\t{a:x}\t{}", f.name)?;
+            // a function of the PDB is labelled with its namespaces
+            let ns = if img.pdb.is_some() { f.ns.as_slice() } else { &[] };
+            let name = ns.iter().chain([&f.name]).map(String::as_str).collect::<Vec<_>>().join("_");
+            writeln!(out, "label\t{a:x}\t{name}")?;
         } else if cases.contains(&a) {
             ex.underived.insert((a, Underived::Label));
         } else if code_refs.contains(&a) || targets.contains_key(&a) {
@@ -2321,7 +2395,33 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     let mut defined: Vec<(u64, u64)> = Vec::new(); // instructions and data with a data-type
                                                    // the RTTI analyzer runs before the Reference analyzer (priority 599), so what that one would
                                                    // define over its data is not made
-    let rtti = rtti_data(img, an, &pointer);
+    let mut rtti = rtti_data(img, an, &pointer);
+    // the data the PDB has a type for; what the analyzers would define in it is not made
+    let debug = img.pdb.as_deref().map(|p| &p.data).filter(|d| !d.is_empty());
+    let typed: Vec<(u64, u64)> = debug.map_or_else(Vec::new, |d| {
+        let ranges = d.iter().filter_map(|(&a, d)| Some((a, a + d.ty.as_ref()?.1)));
+        ranges.filter(|r| img.block_of(r.0).is_some() && !under_rtti(an, ex.ptr, *r)).collect()
+    });
+    if let Some(debug) = debug {
+        public_names(&mut rtti, debug);
+        let clear = |a: u64, end: u64| {
+            let next = typed.partition_point(|r| r.0 < end);
+            next == 0 || typed[next - 1].1 <= a
+        };
+        let ptr = ex.ptr;
+        // a string of a public symbol's name is one of any length (DemangledString.applyTo)
+        // lean: not a UTF-16 one that no reference made. Upgrade: its length and `u_` label
+        for (&a, _) in debug.iter().filter(|(_, d)| matches!(&d.name, PdbName::Raw(n) if n.starts_with("??_C@_0"))) {
+            let Some(s) = img.block_of(a) else { continue };
+            let text: Vec<u8> = s.data[(a - s.addr) as usize..].iter().copied().take_while(|b| *b != 0).collect();
+            let label = string_label("s_", text.iter().map(|b| char::from(*b)));
+            defs.entry(a).or_insert(Def::Str { len: text.len() as u64 + 1, wide: false, label });
+        }
+        defs.retain(|&a, d| clear(a, a + d.len(ptr)));
+        for &a in debug.keys().filter(|a| img.block_of(**a).is_some()) {
+            targets.entry(a).or_default();
+        }
+    }
     let addrs: BTreeSet<u64> = targets.keys().chain(defs.keys()).chain(rtti.keys()).chain(&outside).copied().collect();
     // the last address of the program's space
     let space_end = if ex.ptr == 8 { u64::MAX } else { u32::MAX.into() };
@@ -2358,6 +2458,21 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         let skip = a < covered || img.block_of(a).is_none() || (!img.is_elf() && img.imports.contains_key(&a));
         if skip || ex.range_at(a).is_some() || ex.insn_at(a).is_some() {
             continue; // code: its label is written above
+        }
+        let debug = debug.and_then(|d| d.get(&a));
+        let of_type =
+            debug.and_then(|d| Some((d, d.ty.as_ref()?))).filter(|(_, t)| !under_rtti(an, ex.ptr, (a, a + t.1)));
+        if let Some((d, (ty, size))) = of_type {
+            if ex.note_types(ty).is_err() {
+                ex.underived.insert((a, Underived::Label));
+            }
+            let (ns, name) = pdb_data_name(&d.name, None);
+            let doc = format!("<doc id=\"0x{:x}\">", ex.ns_id(&ns));
+            let sym = ex.symbol_xml(&name, a, *size, ty).replacen("<doc id=\"0x0\">", &doc, 1);
+            writeln!(out, "data\t{a:x}\t{size}\t{sym}")?;
+            covered = a + size;
+            defined.push((a, a + size));
+            continue;
         }
         // room up to the next reference or defined data
         let next = addrs.range(a + 1..).next().copied().unwrap_or(space_end);
@@ -2437,7 +2552,13 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
             None if sized >= 1 => (format!("DAT_{a:08x}"), sized, ex.typeref(&format!("undefined{sized}"))),
             None => (format!("DAT_{a:08x}"), 1, undefined.clone()),
         };
-        writeln!(out, "data\t{a:x}\t{size}\t{}", ex.symbol_xml(&name, a, size, &ty))?;
+        let (ns, name) = match debug {
+            Some(d) => pdb_data_name(&d.name, def),
+            None => (Vec::new(), name),
+        };
+        let doc = format!("<doc id=\"0x{:x}\">", ex.ns_id(&ns));
+        let sym = ex.symbol_xml(&name, a, size, &ty).replacen("<doc id=\"0x0\">", &doc, 1);
+        writeln!(out, "data\t{a:x}\t{size}\t{sym}")?;
         covered = a + size;
         if ty != undefined {
             defined.push((a, a + size));
@@ -2519,6 +2640,43 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     Ok(())
 }
 
+/// The namespaces and the name the data of a PDB symbol has: a mangled name as the Demangler analyzer
+/// leaves it, a string's by its text (`DemangledString`).
+fn pdb_data_name(name: &PdbName, def: Option<&Def>) -> (Vec<String>, String) {
+    let raw = match name {
+        PdbName::Path(ns, name) => return (ns.clone(), name.clone()),
+        PdbName::Raw(raw) => raw,
+    };
+    if let (true, Some(Def::Str { label, .. })) = (raw.starts_with("??_C@"), def) {
+        return (Vec::new(), label.clone());
+    }
+    let ctx = crate::mdmang::Context { arch: 32, is_function: false };
+    match crate::mdmang::microsoft_demangle(raw, ctx) {
+        Ok(Some(d)) if raw.starts_with('?') => {
+            let ns = d.namespace.iter().rev().map(|n| ensure_name_length(&n.name)).collect();
+            (ns, d.name.map_or_else(|| raw.clone(), |n| ensure_name_length(&n)))
+        }
+        _ => (Vec::new(), raw.clone()),
+    }
+}
+
+/// The name a function has by the PDB: of its own symbol, else of a public one, as the facts have it.
+pub(crate) fn pdb_function_name(img: &Image, f: u64) -> Option<String> {
+    Some(function_name(&img.pdb.as_deref()?.functions.get(&f)?.name))
+}
+
+fn function_name(name: &PdbName) -> String {
+    let mut func = Func::default();
+    if let PdbName::Raw(raw) = name {
+        func.name_from(raw, false);
+    }
+    let (ns, name) = match name {
+        PdbName::Raw(_) if !func.underived => (func.ns, func.name),
+        _ => pdb_data_name(name, None),
+    };
+    ns.into_iter().chain([name]).collect::<Vec<_>>().join("::")
+}
+
 /// The part of a pointer's name that names what it points to: the label there without its
 /// address (`SymbolUtilities.getDynamicName`: `PTR_FUN_`, `PTR_DAT_`, `PTR_LAB_`, `PTR_PTR_`).
 fn pointee_name(ex: &Exporter, defs: &BTreeMap<u64, Def>, to: u64) -> String {
@@ -2528,6 +2686,9 @@ fn pointee_name(ex: &Exporter, defs: &BTreeMap<u64, Def>, to: u64) -> String {
         } else {
             f.name.clone()
         };
+    }
+    if let Some(d) = ex.img.pdb.as_deref().and_then(|p| p.data.get(&to)) {
+        return pdb_data_name(&d.name, defs.get(&to)).1;
     }
     match defs.get(&to) {
         _ if ex.an.insns.contains_key(&to) => "LAB".into(),
@@ -2540,6 +2701,17 @@ fn pointee_name(ex: &Exporter, defs: &BTreeMap<u64, Def>, to: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The names of `--functions` are those of the facts.
+    #[test]
+    fn the_names_of_public_symbols() {
+        let name = |raw: &str| function_name(&PdbName::Raw(raw.into()));
+        assert_eq!([name("_main"), name("@Fast@8"), name("?f@ns@@YAHXZ")], ["main", "Fast", "ns::f"]);
+        // `_Init@8` stays, as in the facts
+        let mut f = Func::default();
+        f.named("_Init@8");
+        assert_eq!((f.name.as_str(), name("_Init@8").as_str()), ("_Init@8", "_Init@8"));
+    }
 
     /// The demangler at a function: `_initterm` is the C function `initterm`, `_CIpow` stays.
     #[test]
@@ -2615,6 +2787,26 @@ mod tests {
             .starts_with("<type name=\"\" metatype=\"array\" size=\"12\" arraysize=\"12\"><type name=\"char\""));
         assert_eq!((rec(0x1020).size, rec(0x1030).size), (8, 4));
         assert_eq!((rec(0x1034).name.as_str(), rec(0x1034).ns.len()), ("PTR_00001034", 0));
+        // a PDB: the demangler's name of a public symbol wins, any other name is the analyzer's
+        let debug = |name| crate::pdb::applied::Data { name, ty: None };
+        let raw = |name: &str| debug(PdbName::Raw(name.into()));
+        let public = BTreeMap::from([
+            (0x1000, raw("??_R0?AVBase@outer@@@8")),
+            (0x1020, debug(PdbName::Path(Vec::new(), "bases".into()))),
+            (0x1030, raw("??_7Base@outer@@6BOther@@@")),
+            (0x1034, raw("_plain")),
+        ]);
+        let mut named = rtti_data(&img, &an, "<ptr/>");
+        public_names(&mut named, &public);
+        let name = |a: u64| named[&a].as_ref().map(|r| (r.ns.join("::"), r.name.clone())).unwrap();
+        let pair = |ns: &str, name: &str| (ns.to_string(), name.to_string());
+        assert_eq!(name(0x1000), pair("", "class_outer::Base_`RTTI_Type_Descriptor'"));
+        assert_eq!(name(0x1020), pair("outer::Base", "RTTI_Base_Class_Array"));
+        assert_eq!(name(0x1030), pair("outer::Base", "`vftable'{for_`Other'}"));
+        assert_eq!(name(0x1034), pair("", "PTR_00001034"));
+        // typed data of the PDB goes where the analyzer's lies
+        let under = [(0x1014, 0x1020), (0x1014, 0x1021), (0x1027, 0x1028), (0x1028, 0x1030)];
+        assert_eq!(under.map(|r| under_rtti(&an, 4, r)), [false, true, true, false]);
         // a class whose name the demangler does not convert
         an.rtti.underived.insert(0x1000);
         assert!(rtti_data(&img, &an, "")[&0x1030].is_err());

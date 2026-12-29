@@ -88,7 +88,7 @@ pub fn jump_tables(arch: &mut Arch, entry: u64) -> Result<Vec<(u64, Vec<u64>)>> 
     }
     let mut fd = Funcdata::new(entry);
     fd.types = arch.types.clone();
-    if let Some(p) = arch.function_proto(entry) {
+    if let Some(p) = arch.function_proto(entry)? {
         fd.proto = p;
     }
     fd.start_processing(arch)?;
@@ -157,6 +157,16 @@ pub(crate) struct Function {
     /// `FunctionSymbol::consumeSize`: the bytes its symbol covers from the entry (1, or with the
     /// facts the function's size when it is 2 to 8)
     pub(crate) consume: u32,
+}
+
+impl Function {
+    /// Fails for a declared prototype that could not be locked (`FuncProto::unread`).
+    fn readable(&self) -> Result<()> {
+        match &self.proto.unread {
+            Some(why) => err(format!("the prototype of {}: {why}", self.name)),
+            None => Ok(()),
+        }
+    }
 }
 
 /// A `<symbol>` of the processor spec's `<default_symbols>` (ARMt.pspec: the exception vectors,
@@ -264,6 +274,7 @@ impl Arch {
     /// function's record, its data-types into `types`.
     pub(crate) fn callee_proto(&self, types: &mut types::TypeFactory, entry: u64) -> Result<Option<FuncProto>> {
         let Some(f) = self.functions.get(&entry) else { return Ok(None) };
+        f.readable()?;
         match &self.facts {
             Some(facts) => Ok(Some(facts.function(self, types, entry, false)?.proto)),
             None => Ok(Some(f.proto.clone())),
@@ -411,8 +422,10 @@ impl Arch {
     /// `map function`: a function at `entry` with the default (empty) prototype.
     /// The locked prototype of the function at `entry` (`parse line extern`), which a decompile
     /// starts from; an unlocked one starts fresh, as every corpus script decompiles once.
-    pub(crate) fn function_proto(&self, entry: u64) -> Option<FuncProto> {
-        self.functions.get(&entry).filter(|f| f.proto.locked.is_some()).map(|f| f.proto.clone())
+    pub(crate) fn function_proto(&self, entry: u64) -> Result<Option<FuncProto>> {
+        let Some(f) = self.functions.get(&entry) else { return Ok(None) };
+        f.readable()?;
+        Ok(f.proto.locked.is_some().then(|| f.proto.clone()))
     }
 
     /// The name of the function at `entry`, if one is mapped there.
@@ -666,6 +679,9 @@ pub fn retype(fd: &Funcdata, arch: &mut Arch, fname: &str, var: &str, ty: &str) 
     // the declaration must give the signature back: each parameter where it is, and each one
     // but the retyped with the data-type it has
     let proto = parse_proto(arch, &text)?;
+    if let Some(why) = proto.unread {
+        return err(format!("retype: `{text}`: {why}"));
+    }
     let inputs = proto.locked.as_ref().map_or(&[][..], |l| &l.inputs[..]);
     for (i, &p) in params.iter().enumerate() {
         let s = fd.symtab.symbol(p);

@@ -111,6 +111,10 @@ const FASTCALL_INPUT: [Entry; 3] = [
     STACK,
 ];
 
+/// `this`, ahead of a hidden return pointer (`thisbeforeretpointer`)
+const THISCALL_INPUT: [Entry; 2] =
+    [Entry { class: Class::General, minsize: 1, size: 4, alignment: 0, storage: ecx }, STACK];
+
 fn reg64<const OFFSET: u64>(_: u64, size: i32) -> Storage {
     Storage::Register { offset: OFFSET, size }
 }
@@ -151,14 +155,14 @@ impl Target {
     }
 
     /// A model of the cspec: name, its extrapop (`None`: unknown) and inputs. `default` is the
-    /// cspec's `<default_proto>`, `__stdcall` (`getCallingConvention("default")`); x86win's
-    /// `__thiscall` (ECX, `thisbeforeretpointer`) is not ported.
+    /// cspec's `<default_proto>`, `__stdcall` (`getCallingConvention("default")`).
     fn model(self, name: &str) -> Result<(Option<i32>, &'static [Entry])> {
         const STD: [Entry; 1] = [STACK];
         match (self, name) {
             (Target::Win32, "__stdcall" | "default") => Ok((None, &STD)),
             (Target::Win32, "__cdecl") => Ok((Some(4), &STD)),
             (Target::Win32, "__fastcall") => Ok((None, &FASTCALL_INPUT)),
+            (Target::Win32, "__thiscall") => Ok((None, &THISCALL_INPUT)),
             (Target::Elf64, "__stdcall" | "default") => Ok((Some(8), &SYSV_INPUT)),
             (_, n) => Err(format!("calling convention {n} not ported")),
         }
@@ -218,6 +222,20 @@ fn builtin(class: &str) -> Result<BuiltIn> {
         "DoubleDataType" => b("double", "float", 8, false, ""),
         "SignedByteDataType" => b("sbyte", "int", 1, true, ""),
         "ByteDataType" => b("byte", "uint", 1, true, ""),
+        // those only a PDB brings (`pdb::program`)
+        "BooleanDataType" => b("bool", "bool", 1, true, ""),
+        "SignedCharDataType" => b("schar", "int", 1, true, " char=\"true\""),
+        "WideChar16DataType" => b("wchar16", "int", 2, false, " utf=\"true\""),
+        "WideChar32DataType" => b("wchar32", "int", 4, false, " utf=\"true\""),
+        "Float10DataType" => b("float10", "float", 10, false, ""),
+        "Undefined1DataType" => b("undefined1", "unknown", 1, false, ""),
+        "Undefined2DataType" => b("undefined2", "unknown", 2, false, ""),
+        "Undefined3DataType" => b("undefined3", "unknown", 3, false, ""),
+        "Undefined4DataType" => b("undefined4", "unknown", 4, false, ""),
+        "Undefined5DataType" => b("undefined5", "unknown", 5, false, ""),
+        "Undefined6DataType" => b("undefined6", "unknown", 6, false, ""),
+        "Undefined7DataType" => b("undefined7", "unknown", 7, false, ""),
+        "Undefined8DataType" => b("undefined8", "unknown", 8, false, ""),
         c => Err(format!("built-in data type {c} not ported")),
     }
 }
@@ -255,6 +273,8 @@ struct Exporter<'a> {
     queue: BTreeMap<i64, i64>,
     resolving: bool,
     next_symbol: u64,
+    /// the functions are in memory, not external
+    in_memory: bool,
     target: Target,
 }
 
@@ -280,6 +300,7 @@ impl<'a> Exporter<'a> {
             queue: BTreeMap::new(),
             resolving: false,
             next_symbol: 2,
+            in_memory: target == Target::Elf64,
             target,
         })
     }
@@ -335,57 +356,55 @@ impl<'a> Exporter<'a> {
         Ok(())
     }
 
-    /// `doCheckedResolve` of a composite or function definition: a pointer is resolved as a
-    /// pointer to DEFAULT now and for real after (`queuePostResolve`).
-    fn checked(&mut self, t: i64) -> Result<bool> {
-        if t != DEFAULT_ID && kind(t) == POINTER {
-            return Ok(true);
-        }
-        self.resolve_inner(t)?;
-        Ok(false)
-    }
-
+    /// `DataTypeManagerDB.resolve` and `create...`: the types a type is made of have their keys in the order
+    /// Java's recursion gives them. The tasks are on a list of their own: how deep types are in one
+    /// another is up to the file.
     fn resolve_inner(&mut self, a: i64) -> Result<()> {
-        if a == DEFAULT_ID || self.prog.contains_key(&a) {
-            return Ok(());
+        enum Task {
+            Resolve(i64),
+            Assign(i64),
         }
-        let dt = self.ar.get(a)?;
-        match &dt.kind {
-            Kind::BuiltIn(_) => {}
-            Kind::Pointer { to, .. } => self.resolve_inner(*to)?,
-            Kind::Array { element, .. } => self.resolve_inner(*element)?,
-            Kind::Typedef { base } => {
-                // createTypeDef: the base first
-                self.resolve_inner(*base)?;
-                self.assign(a);
-            }
-            Kind::Enum { .. } => self.assign(a),
-            Kind::Composite { components, .. } => {
-                // createStructure / createUnion: the record, then doReplaceWith
-                self.assign(a);
-                let mut post = false;
-                for c in components {
-                    match c.bitfield {
-                        Some(b) => self.resolve_inner(b.base)?,
-                        None => post |= self.checked(c.ty)?,
+        let mut tasks = vec![Task::Resolve(a)];
+        while let Some(task) = tasks.pop() {
+            let a = match task {
+                Task::Assign(a) => {
+                    // the base of a typedef may have led back to it
+                    if !self.prog.contains_key(&a) {
+                        self.assign(a);
                     }
+                    continue;
                 }
-                if post {
-                    self.queue.insert(self.prog[&a], a);
+                Task::Resolve(a) if a == DEFAULT_ID || self.prog.contains_key(&a) => continue,
+                Task::Resolve(a) => a,
+            };
+            // a pointer in a composite or a function definition is resolved as a pointer to DEFAULT now and
+            // for real after (`doCheckedResolve`, `queuePostResolve`)
+            let is_pointer = |t: i64| t != DEFAULT_ID && kind(t) == POINTER;
+            let parts: Vec<i64> = match &self.ar.get(a)?.kind {
+                Kind::BuiltIn(_) => continue,
+                Kind::Pointer { to: of, .. } | Kind::Array { element: of, .. } => {
+                    tasks.push(Task::Resolve(*of));
+                    continue;
                 }
-            }
-            Kind::FunctionDef { ret, params, .. } => {
+                Kind::Typedef { base } => {
+                    // createTypeDef: the base first
+                    tasks.push(Task::Assign(a));
+                    tasks.push(Task::Resolve(*base));
+                    continue;
+                }
+                Kind::Enum { .. } => Vec::new(),
+                // createStructure / createUnion: the record, then doReplaceWith
+                Kind::Composite { components, .. } => {
+                    components.iter().map(|c| c.bitfield.map_or(c.ty, |b| b.base)).collect()
+                }
                 // createFunctionDefinition: the record, then arguments, then return type
-                self.assign(a);
-                let mut post = false;
-                for p in params {
-                    post |= self.checked(p.ty)?;
-                }
-                post |= self.checked(*ret)?;
-                if post {
-                    self.queue.insert(self.prog[&a], a);
-                }
+                Kind::FunctionDef { ret, params, .. } => params.iter().map(|p| p.ty).chain([*ret]).collect(),
+            };
+            self.assign(a);
+            if parts.iter().any(|t| is_pointer(*t)) {
+                self.queue.insert(self.prog[&a], a);
             }
+            tasks.extend(parts.into_iter().rev().filter(|t| !is_pointer(*t)).map(Task::Resolve));
         }
         Ok(())
     }
@@ -421,7 +440,10 @@ impl<'a> Exporter<'a> {
         Ok(match &self.ar.get(a)?.kind {
             Kind::BuiltIn(c) => self.builtin(c)?.size,
             Kind::Pointer { length, .. } => self.ptr_len(*length),
-            Kind::Array { element, count, element_length } => count * self.elem_len(*element, *element_length)?,
+            Kind::Array { element, count, element_length } => {
+                // an array longer than an `int` tells has a wrong length in Java, too
+                count.saturating_mul(self.elem_len(*element, *element_length)?)
+            }
             Kind::Typedef { base } => self.length(Ty::Arch(*base))?,
             // CompositeDB.getLength: an empty composite is 1 byte
             Kind::Composite { length, .. } => (*length).max(1),
@@ -635,8 +657,12 @@ impl<'a> Exporter<'a> {
                     return Err(format!("zero-length array {a:#x} not ported"));
                 }
                 let el = self.elem_len(*element, *element_length)?;
-                write!(o, "<type name=\"\" metatype=\"array\" size=\"{}\" arraysize=\"{count}\">", count * el)
-                    .map_err(|e| e.to_string())?;
+                write!(
+                    o,
+                    "<type name=\"\" metatype=\"array\" size=\"{}\" arraysize=\"{count}\">",
+                    count.saturating_mul(el)
+                )
+                .map_err(|e| e.to_string())?;
                 self.type_ref(o, Ty::Arch(*element), el)?;
                 o.push_str("</type>");
             }
@@ -840,13 +866,20 @@ impl<'a> Exporter<'a> {
         }
         let mut status = vec![0; inputs.len()];
         let mut slots: Vec<Slot> = Vec::new();
+        // the automatic `this` of a `__thiscall` function of a PDB
+        let this = convention == "__thiscall" && args.first().is_some_and(|a| a.0.as_deref() == Some("this"));
+        if this {
+            let (_, t) = args.remove(0);
+            let s = self.assign_address(t, inputs, &mut status)?.flatten();
+            slots.push(("this".into(), t, s, ID_BASE));
+        }
         if let Some(r) = hidden {
             let s = self.assign_address(Ty::PtrTo(r), inputs, &mut status)?.flatten();
             slots.push(("__return_storage_ptr__".into(), Ty::PtrTo(r), s, ID_BASE));
         }
         let mut failed = false;
         for (n, t) in &args {
-            let ordinal = slots.len() - usize::from(hidden.is_some());
+            let ordinal = slots.len() - usize::from(hidden.is_some()) - usize::from(this);
             let s = if failed {
                 None
             } else {
@@ -909,7 +942,7 @@ impl<'a> Exporter<'a> {
                 }
                 // an x86-64 program's parameter is name-locked whatever its name: Java's facts have
                 // `param_1` of `isspace` so (the rule in Java was not traced)
-                let namelock = self.target == Target::Elf64 || !is_default_param_name(n);
+                let namelock = self.in_memory || !is_default_param_name(n);
                 write!(o, " name=\"{}\" typelock=\"{typelock}\" namelock=\"{namelock}\"", esc(n))
                     .map_err(|e| e.to_string())?;
                 // HighSymbol.isIsolated: a type-locked symbol is not merged
@@ -917,7 +950,7 @@ impl<'a> Exporter<'a> {
                     o.push_str(" merge=\"false\"");
                 }
                 if id >> 56 == ID_BASE >> 56 {
-                    o.push_str(" hiddenretparm=\"true\"");
+                    o.push_str(if this && n == "this" { " thisptr=\"true\"" } else { " hiddenretparm=\"true\"" });
                 }
                 write!(o, " cat=\"0\" index=\"{index:#x}\">").map_err(|e| e.to_string())?;
                 let sz = self.length(*t)?;
@@ -929,7 +962,7 @@ impl<'a> Exporter<'a> {
                 addr_xml(&mut o, s, logical);
                 // a register parameter of a function in memory holds from the address before
                 // its entry, `@PC@` (the x86 export's functions are external: no range)
-                if self.target == Target::Elf64 && matches!(s, Storage::Register { .. }) {
+                if self.in_memory && matches!(s, Storage::Register { .. }) {
                     o.push_str("<rangelist><range space=\"ram\" first=\"@PC@\" last=\"@PC@\"/></rangelist></mapsym>");
                 } else {
                     o.push_str("<rangelist/></mapsym>");
@@ -1159,5 +1192,84 @@ fn close(o: &mut String, start: usize) {
         o.push_str("/>");
     } else {
         o.push_str("</type>");
+    }
+}
+
+/// `DataType.getDisplayName` of a built-in class.
+pub fn display_name(class: &str) -> Option<&'static str> {
+    builtin(class).ok().map(|b| b.name)
+}
+
+/// The data types and the functions of a PDB (`pdb::program`), written as the facts have them for a
+/// x86:LE:32:default:windows program with the functions in memory.
+pub struct Program<'a> {
+    ex: Exporter<'a>,
+    /// the bytes of text there may still be: a short record can stand for a long text many times
+    room: usize,
+}
+
+impl<'a> Program<'a> {
+    pub fn new(ar: &'a Archive, room: usize) -> Result<Program<'a>> {
+        let mut ex = Exporter::new(ar, Target::Win32)?;
+        ex.in_memory = true;
+        // ids apart from those of the types of a `--protos` or `--gdt` archive
+        ex.next_key = [super::COMPOSITE, super::TYPEDEF, super::FUNCTION_DEF, super::ENUM].map(|k| (k, 1 << 40)).into();
+        // `wchar16` as Java has it; the id of `schar` is not Java's, which was not seen
+        ex.core.entry("wchar16".into()).or_insert(0xc000_0000_0000_00d5);
+        ex.core.entry("schar".into()).or_insert(0xdf00_0000_0000_0001);
+        Ok(Program { ex, room })
+    }
+
+    /// Whether a limit cut the text: every text after that is an error.
+    pub fn is_full(&self) -> bool {
+        self.room == 0
+    }
+
+    fn within(&mut self, text: impl FnOnce(&mut Exporter<'a>) -> Result<String>) -> Result<String> {
+        if self.is_full() {
+            return Err("the text of the PDB's types and functions is over its limit".into());
+        }
+        let text = text(&mut self.ex)?;
+        self.room = self.room.saturating_sub(text.len());
+        Ok(text)
+    }
+
+    /// The `func` record's text of a definition, for `factsout` to put its place and name in.
+    pub fn function(&mut self, def: i64) -> Result<String> {
+        self.within(|ex| ex.function(def))
+    }
+
+    /// The reference to a data type and its size.
+    pub fn data(&mut self, ty: i64) -> Result<(String, u64)> {
+        self.ex.resolve(Ty::Arch(ty))?;
+        let n = self.ex.length(Ty::Arch(ty))?;
+        let size = u64::try_from(n).ok().filter(|n| *n > 0).ok_or(format!("data of {n} bytes"))?;
+        let text = self.within(|ex| {
+            let mut o = String::new();
+            ex.type_ref(&mut o, Ty::Arch(ty), n).map(|()| o)
+        })?;
+        Ok((text, size))
+    }
+
+    /// The records of the types these texts name, and of the types those name, by id.
+    pub fn records<'t>(&mut self, texts: impl Iterator<Item = &'t str>) -> HashMap<String, Result<String>> {
+        let ids = |x: &str, todo: &mut Vec<String>| {
+            for t in x.split("<typeref ").skip(1) {
+                todo.extend(t.split(" id=\"0x").nth(1).and_then(|r| r.split('"').next()).map(String::from));
+            }
+        };
+        let (mut out, mut todo) = (HashMap::new(), Vec::new());
+        texts.for_each(|t| ids(t, &mut todo));
+        while let Some(id) = todo.pop() {
+            // a core type of the decompiler needs no record of the PDB's
+            let known = u64::from_str_radix(&id, 16).ok().filter(|v| self.ex.by_prog.contains_key(&(*v as i64)));
+            let (Some(v), false) = (known, out.contains_key(&id)) else { continue };
+            let xml = self.within(|ex| ex.data_type(v).map(|x| line(&x)));
+            if let Ok(x) = &xml {
+                ids(x, &mut todo);
+            }
+            out.insert(id, xml);
+        }
+        out
     }
 }

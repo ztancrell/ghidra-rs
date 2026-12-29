@@ -60,6 +60,8 @@ impl OpFlags {
     pub(crate) const ALIAS_UPDATE: OpFlags = OpFlags(1 << 21);
     /// `no_indirect_collapse`: an INDIRECT `opCollapseIndirectsForAlias` keeps (`protectSwitchPaths`)
     pub(crate) const NO_INDIRECT_COLLAPSE: OpFlags = OpFlags(1 << 22);
+    /// `nocollapse`: constant inputs do not make the output a constant (`opMarkNoCollapse`)
+    pub(crate) const NO_COLLAPSE: OpFlags = OpFlags(1 << 26);
     /// `concat_root` (`isPartialRoot`): the output is the root of a CONCAT tree
     pub(crate) const PARTIAL_ROOT: OpFlags = OpFlags(1 << 23);
     /// `incidental_copy`: a COPY of an injection that declares its copies incidental

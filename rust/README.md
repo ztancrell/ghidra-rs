@@ -160,6 +160,13 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
   the import prototypes made from them (`--gdt`, `gdt-protos`).
 - `ghidra-rs/src/dwarf/`: Ghidra's DWARF importer: the data types and function signatures of an
   ELF's DWARF (`ghidra-rs dwarf`; "The DWARF importer" below).
+- `ghidra-rs/src/pdb/`: Microsoft PDB files: the reader (`ghidra-rs pdb`), and what `analyze` takes of a
+  PE's PDB (`--pdb`, or the file beside the program): names, prototypes, types and data, and of a 64-bit
+  one the functions and their names (`../docs/ports/pdb.md`).
+- `ghidra-rs/tests/pdb.rs`, `tests/data/pdb/`: its records, the search for the file, the facts and the C
+  of three samples, a 64-bit one, small made files, and damaged files. `tools/pdb-samples.sh` builds the samples from
+  `tools/corpus/pdb/`; `tools/pdb-check.sh` compares the reader with `llvm-pdbutil`; `tools/pdb-ref.sh`
+  makes Java's reference and `tools/pdb-c.sh` compares `print C` with it.
 - `ghidra-rs/src/factsout.rs`: `analyze --facts`: the facts of ghidra-rs's own analysis in the
   format of `tools/ghidra/ExportFacts.java` (stage S10, slices 2 and 3), for `load facts`.
 - `ghidra-rs/src/strings.rs`: Ghidra's ASCII Strings analyzer (the string search and the
@@ -5165,7 +5172,7 @@ The facts of slice 1 come from a Java Ghidra project. This slice writes the same
 ghidra-rs's own analysis of the binary, so `load facts` needs no project:
 
 ```sh
-ghidra-rs analyze <pe32> --facts <out> [--protos <file> | --gdt <archive>] [--seeds <csv> | --functions-from <csv>]
+ghidra-rs analyze <pe32> --facts <out> [--pdb <file>] [--protos <file> | --gdt <archive>] [--seeds <csv> | --functions-from <csv>]
 ghidra-rs gdt-protos <archive.gdt> <out>   # the same file as ghidra-protos.sh, from the archive
 ghidra-rs dwarf <elf> <out>                 # the DWARF import's data types and signatures, as DumpDwarf.java
 tools/facts-own.sh            # mercs2: writes rust/target/facts/mercs2.facts and compares it

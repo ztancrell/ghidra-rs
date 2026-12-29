@@ -404,7 +404,7 @@ impl Funcdata {
     /// The scope's properties of a new varnode (`Scope::queryProperties`): the global scope
     /// owns its ranges, so varnodes there are `persist` and `addrtied`; the local scope (the
     /// stack) holds no symbols the console could give.
-    fn scoped(&self, mut v: Varnode) -> Varnode {
+    fn scoped(&mut self, mut v: Varnode) -> Varnode {
         if self.in_global_scope(v.space, v.offset, v.size) {
             v.flags.set(VnFlags::PERSIST);
             v.flags.set(VnFlags::ADDRTIED);
@@ -420,11 +420,27 @@ impl Funcdata {
         v
     }
 
+    /// `SymbolEntry::getSizedType` of the locked stack parameter or local of a structure or array
+    /// type that holds the range: the component of that size, or a piece of the structure.
+    fn locked_piece(&mut self, off: u64, size: u32) -> Option<super::types::TypeId> {
+        let params = self.proto.locked.iter().flat_map(|l| &l.inputs).filter_map(|p| match p.storage {
+            Some(super::fspec::Storage::Stack { offset, .. }) => Some((offset, p.ty)),
+            _ => None,
+        });
+        let mut all = params.chain(self.locked_locals.iter().map(|l| (l.offset, l.ty)));
+        let (at, ty) = all.find(|&(at, ty)| {
+            let end = at + u64::from(self.types.size(ty));
+            at <= off && off + u64::from(size) <= end && self.types.is_piece_structured(ty)
+        })?;
+        // `heritage::check_locked_param_pieces` fails for a piece without a data-type here
+        self.types.exact_piece(ty, (off - at) as i64, size).ok().flatten()
+    }
+
     /// `Scope::queryProperties` for a stack varnode: the local scope makes it `addrtied` in its
     /// ranges, and a locked parameter of the function (its one kind of symbol) types it
-    /// (`setSymbolProperties` with `SymbolEntry::updateType`; a piece of one fails in heritage,
+    /// (`setSymbolProperties` with `SymbolEntry::updateType`; a piece of one that is no structure or array fails in heritage,
     /// `check_locked_param_pieces`).
-    fn scoped_stack(&self, v: &mut Varnode) {
+    fn scoped_stack(&mut self, v: &mut Varnode) {
         // A symbol of `restructureVarnode` holding the varnode gives its flags
         // (`setSymbolProperties`: `SymbolEntry::getAllFlags`, whatever `updateType` returns):
         // `mapped`, `addrtied`, and `nolocalalias` once `markUnaliased` set it. So the next
@@ -447,6 +463,15 @@ impl Funcdata {
             if self.types.meta(l.ty) != super::types::Meta::Unknown {
                 v.flags.set(VnFlags::TYPELOCK);
             }
+        }
+        if let Some(ty) = self.locked_piece(v.offset, v.size) {
+            v.flags.set(VnFlags::ADDRTIED.with(VnFlags::MAPPED));
+            v.ty = Some(ty);
+            // SymbolEntry::updateType, Varnode::updateType: an unknown type is not locked
+            if self.types.meta(ty) != super::types::Meta::Unknown {
+                v.flags.set(VnFlags::TYPELOCK);
+            }
+            return;
         }
         let Some(l) = &self.proto.locked else { return };
         let hit = l.inputs.iter().find(|p| {
@@ -1783,5 +1808,22 @@ mod tests {
         assert!(fd.find_add_join(vec![(4, 8, 4), (4, 0, 4)], 8).is_err());
         let pair = fd.join_pieces(vec![(4, 8, 4), (4, 0, 4)]).unwrap();
         assert!(!fd.joins[pair as usize].is_float_extension());
+    }
+
+    /// createReplaceVarnode: the replacement has the data-type, and once highs are on the place of the
+    /// original in its high variable.
+    #[test]
+    fn a_replacement_has_the_type() {
+        let mut fd = Funcdata::new(0);
+        let i4 = fd.types.base(4, super::super::types::Meta::Int);
+        let old = fd.new_varnode(4, Space::Sleigh(4), 0x10);
+        fd.vn_mut(old).ty = Some(i4);
+        let new = super::super::variable::create_replace_varnode(&mut fd, old, false);
+        assert_eq!((fd.vn(new).ty, fd.vn(new).offset), (Some(i4), 0x10));
+        super::super::variable::set_high_level(&mut fd);
+        let high = super::super::variable::assign_high(&mut fd, old);
+        let new = super::super::variable::create_replace_varnode(&mut fd, old, true);
+        assert_eq!((fd.vn(new).ty, fd.highs.of(new)), (Some(i4), high));
+        assert_ne!(fd.highs.of(old), high);
     }
 }

@@ -344,6 +344,7 @@ fn link_symbol(fd: &mut Funcdata, arch: &Arch, vn: VarnodeId) -> Result<Option<S
         }
     };
     let uselimit = entry.uselimit.clone();
+    let ty = fd.types.stripped(ty).unwrap_or(ty);
     let sym = fd.symtab.add_symbol(LOCAL, "", Some(ty), None, Some(entry))?;
     if space == Space::Join {
         // Scope::addMap: each piece of the join is mapped too, in the byte order of the join
