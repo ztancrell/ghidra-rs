@@ -440,6 +440,8 @@ struct RttiData {
     ty: String,
     ns: Vec<String>,
     string: Option<usize>,
+    /// the analyzer made no symbol there: `name` is the label of the data-type
+    dynamic: bool,
 }
 
 /// The data the RTTI analyzer lays down (`Analysis::rtti`), with its symbols in the namespaces of the
@@ -485,26 +487,39 @@ fn rtti_data(img: &Image, an: &Analysis, pointer: &str) -> BTreeMap<u64, Result<
             (None, Kind::Pointer) => Ok((format!("PTR_{a:08x}"), Vec::new())),
             _ => Err(()),
         };
-        out.insert(a, rec.map(|(name, ns)| RttiData { name, size, ty, ns, string }));
+        out.insert(a, rec.map(|(name, ns)| RttiData { name, size, ty, ns, string, dynamic: label.is_none() }));
     }
     out
 }
 
 /// The names of the PDB on the RTTI analyzer's data: that analyzer makes its symbol the primary one, and the
-/// demangler, which runs later, that of a mangled public symbol there (`DemangledVariable.applyTo`).
+/// demangler, which runs later, that of a mangled public symbol there (`DemangledVariable.applyTo`), also
+/// where a global or a C symbol has the address too. Any name of the PDB stays where the analyzer makes no
+/// symbol (`CreateVfTableBackgroundCmd.createTableTerminator`), and on a type descriptor one that has the
+/// analyzer's name in it, in the namespace of the class (`EHDataTypeUtilities.createSymbolIfNeeded`).
 // lean: not on a class whose own name is not derived, whose record has no type here. Upgrade: `rtti_data` keeps it
 fn public_names(rtti: &mut BTreeMap<u64, Result<RttiData, ()>>, debug: &BTreeMap<u64, crate::pdb::applied::Data>) {
     for (a, rec) in rtti.iter_mut() {
-        let (Ok(rec), Some(PdbName::Raw(raw))) = (rec, debug.get(a).map(|d| &d.name)) else { continue };
-        let (ns, name) = pdb_data_name(&PdbName::Raw(raw.clone()), None);
-        if raw.starts_with('?') && name != *raw {
-            (rec.ns, rec.name) = (ns, name);
+        let (Ok(rec), Some(d)) = (rec, debug.get(a)) else { continue };
+        let demangled = d.mangled.as_ref().and_then(|raw| {
+            let (ns, name) = pdb_data_name(&PdbName::Raw(raw.clone()), None);
+            (name != *raw).then_some((ns, name))
+        });
+        let kept = || {
+            let (ns, name) = pdb_data_name(&d.name, None);
+            let same = rec.name.ends_with("RTTI_Type_Descriptor") && ns == rec.ns && name.contains(&rec.name);
+            (rec.dynamic || same).then_some((ns, name))
+        };
+        if let Some(name) = demangled.or_else(kept) {
+            (rec.ns, rec.name) = name;
         }
     }
 }
 
 /// Whether the RTTI analyzer laid data down in these addresses: it clears what the PDB defined there
 /// (`DataApplyOptions.clearDefinedData`).
+// lean: by the data that is left. What a later structure took away again (`Maker::lay`) had cleared the PDB's
+// type in Java too, and does not here: only where RTTI structures overlap. Upgrade: `lay` keeps its ranges
 fn under_rtti(an: &Analysis, ptr: u64, (at, end): (u64, u64)) -> bool {
     an.rtti.data.range(..end).next_back().is_some_and(|(&r, kind)| r + kind.size(ptr) > at)
 }
@@ -2398,9 +2413,11 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     let mut rtti = rtti_data(img, an, &pointer);
     // the data the PDB has a type for; what the analyzers would define in it is not made
     let debug = img.pdb.as_deref().map(|p| &p.data).filter(|d| !d.is_empty());
-    let typed: Vec<(u64, u64)> = debug.map_or_else(Vec::new, |d| {
+    // `cleared`: what the RTTI analyzer took away of it. The PDB's type lay there when constant propagation
+    // ran, so that one sized nothing in it
+    let (cleared, typed): (Vec<(u64, u64)>, Vec<_>) = debug.map_or_else(Default::default, |d| {
         let ranges = d.iter().filter_map(|(&a, d)| Some((a, a + d.ty.as_ref()?.1)));
-        ranges.filter(|r| img.block_of(r.0).is_some() && !under_rtti(an, ex.ptr, *r)).collect()
+        ranges.filter(|r| img.block_of(r.0).is_some()).partition(|r| under_rtti(an, ex.ptr, *r))
     });
     if let Some(debug) = debug {
         public_names(&mut rtti, debug);
@@ -2438,7 +2455,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
             continue;
         }
         match rtti.get(&a) {
-            Some(Ok(RttiData { name, size, ty, ns, string })) => {
+            Some(Ok(RttiData { name, size, ty, ns, string, .. })) => {
                 if let Some(chars) = string {
                     writeln!(out, "string\t{a:x}\t{size}\t{chars}")?;
                 }
@@ -2512,6 +2529,10 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
             }
             _ => None,
         }
+        .filter(|_| {
+            let before = cleared.partition_point(|r| r.0 <= a);
+            before == 0 || cleared[before - 1].1 <= a
+        })
         .unwrap_or(0);
         let def = defs.get(&a).filter(|d| rtti.range(a + 1..a.saturating_add(d.len(ex.ptr))).next().is_none());
         let (name, size, ty) = match def {
@@ -2526,7 +2547,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
                     _ if img.elf_named.contains(&a) => None,
                     Some(x) => x.map(|x| format!("PTR_{}_{a:08x}", x.name)),
                     None if img.block_of(*to).is_none() => Some(format!("PTR_{a:08x}")),
-                    None => Some(format!("PTR_{}_{a:08x}", pointee_name(&ex, &defs, *to))),
+                    None => Some(format!("PTR_{}_{a:08x}", pointee_name(&ex, &defs, &rtti, *to))),
                 };
                 let Some(name) = name else {
                     ex.underived.insert((a, Underived::Label));
@@ -2534,7 +2555,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
                 };
                 (name, ex.ptr, pointer.clone())
             }
-            Some(Def::Ptr(to)) => (format!("PTR_{}_{a:08x}", pointee_name(&ex, &defs, *to)), 4, pointer.clone()),
+            Some(Def::Ptr(to)) => (format!("PTR_{}_{a:08x}", pointee_name(&ex, &defs, &rtti, *to)), 4, pointer.clone()),
             Some(Def::Str { len, wide, label }) => {
                 let (elem, n) = if *wide { ("wchar_t", len / 2) } else { ("char", *len) };
                 let ty = format!(
@@ -2679,13 +2700,21 @@ fn function_name(name: &PdbName) -> String {
 
 /// The part of a pointer's name that names what it points to: the label there without its
 /// address (`SymbolUtilities.getDynamicName`: `PTR_FUN_`, `PTR_DAT_`, `PTR_LAB_`, `PTR_PTR_`).
-fn pointee_name(ex: &Exporter, defs: &BTreeMap<u64, Def>, to: u64) -> String {
+fn pointee_name(
+    ex: &Exporter,
+    defs: &BTreeMap<u64, Def>,
+    rtti: &BTreeMap<u64, Result<RttiData, ()>>,
+    to: u64,
+) -> String {
     if let Some(f) = ex.funcs.get(&to).filter(|_| ex.an.bodies.contains_key(&to)) {
         return if f.name.ends_with(&format!("_{to:08x}")) {
             f.name[..f.name.len() - 9].to_string()
         } else {
             f.name.clone()
         };
+    }
+    if let Some(Ok(rec)) = rtti.get(&to) {
+        return rec.name.strip_suffix(&format!("_{to:08x}")).unwrap_or(&rec.name).to_string();
     }
     if let Some(d) = ex.img.pdb.as_deref().and_then(|p| p.data.get(&to)) {
         return pdb_data_name(&d.name, defs.get(&to)).1;
@@ -2787,23 +2816,37 @@ mod tests {
             .starts_with("<type name=\"\" metatype=\"array\" size=\"12\" arraysize=\"12\"><type name=\"char\""));
         assert_eq!((rec(0x1020).size, rec(0x1030).size), (8, 4));
         assert_eq!((rec(0x1034).name.as_str(), rec(0x1034).ns.len()), ("PTR_00001034", 0));
-        // a PDB: the demangler's name of a public symbol wins, any other name is the analyzer's
-        let debug = |name| crate::pdb::applied::Data { name, ty: None };
-        let raw = |name: &str| debug(PdbName::Raw(name.into()));
-        let public = BTreeMap::from([
-            (0x1000, raw("??_R0?AVBase@outer@@@8")),
-            (0x1020, debug(PdbName::Path(Vec::new(), "bases".into()))),
+        // a PDB: the demangler's name of a mangled symbol wins, also with another symbol there; any other
+        // name is the analyzer's where it makes a symbol, which it does not behind a vftable
+        let debug = |name, mangled: Option<&str>| crate::pdb::applied::Data {
+            name,
+            ty: None,
+            mangled: mangled.map(Into::into),
+        };
+        let raw = |name: &str| debug(PdbName::Raw(name.into()), Some(name).filter(|n| n.starts_with('?')));
+        let path = |ns: &[&str], name: &str| PdbName::Path(ns.iter().map(|n| n.to_string()).collect(), name.into());
+        let names = |public: Vec<_>| {
+            let mut named = rtti_data(&img, &an, "<ptr/>");
+            public_names(&mut named, &public.into_iter().collect());
+            named
+        };
+        let named = names(vec![
+            (0x1000, debug(path(&[], "typed"), Some("??_R0?AVBase@outer@@@8"))),
+            (0x1020, debug(path(&[], "bases"), None)),
             (0x1030, raw("??_7Base@outer@@6BOther@@@")),
             (0x1034, raw("_plain")),
         ]);
-        let mut named = rtti_data(&img, &an, "<ptr/>");
-        public_names(&mut named, &public);
         let name = |a: u64| named[&a].as_ref().map(|r| (r.ns.join("::"), r.name.clone())).unwrap();
         let pair = |ns: &str, name: &str| (ns.to_string(), name.to_string());
         assert_eq!(name(0x1000), pair("", "class_outer::Base_`RTTI_Type_Descriptor'"));
         assert_eq!(name(0x1020), pair("outer::Base", "RTTI_Base_Class_Array"));
         assert_eq!(name(0x1030), pair("outer::Base", "`vftable'{for_`Other'}"));
-        assert_eq!(name(0x1034), pair("", "PTR_00001034"));
+        assert_eq!(name(0x1034), pair("", "_plain"));
+        // a descriptor's own name of the PDB stays in the namespace of the class alone
+        for (ns, kept) in [(&["outer", "Base"][..], "`RTTI_Type_Descriptor'"), (&["outer"], "RTTI_Type_Descriptor")] {
+            let named = names(vec![(0x1000, debug(path(ns, "`RTTI_Type_Descriptor'"), None))]);
+            assert_eq!(named[&0x1000].as_ref().map(|r| r.name.as_str()), Ok(kept), "{ns:?}");
+        }
         // typed data of the PDB goes where the analyzer's lies
         let under = [(0x1014, 0x1020), (0x1014, 0x1021), (0x1027, 0x1028), (0x1028, 0x1030)];
         assert_eq!(under.map(|r| under_rtti(&an, 4, r)), [false, true, true, false]);

@@ -40,6 +40,8 @@ pub struct Function {
 pub struct Data {
     pub name: Result<Path, String>,
     pub ty: Option<i64>,
+    /// the first mangled public symbol there, which `name` can be another symbol than
+    pub mangled: Option<String>,
 }
 
 /// A PDB applied to a program at an image base.
@@ -1301,7 +1303,7 @@ pub fn apply(pdb: &Pdb, name: &str, base: u64, is_code: &dyn Fn(u64) -> bool) ->
         // DataSymbolApplier: no data for a table, which has a name only
         if let Some(a) = address(at).filter(|_| !name.contains("`vftable'") && !name.contains("`vbtable'")) {
             let ty = Some(t.get(&recs, ty).id).filter(|t| *t != gdt::DEFAULT_ID);
-            data.entry(a).or_insert(Data { name: Ok(valid(split(&name))), ty });
+            data.entry(a).or_insert(Data { name: Ok(valid(split(&name))), ty, mangled: None });
         }
     }
     for s in &publics {
@@ -1312,7 +1314,10 @@ pub fn apply(pdb: &Pdb, name: &str, base: u64, is_code: &dyn Fn(u64) -> bool) ->
         if flags & FUNCTION != 0 && is_code(a) {
             functions.entry(a).or_insert_with(|| raw(name, 0));
         } else if !functions.contains_key(&a) && !is_code(a) {
-            data.entry(a).or_insert(Data { name: Err(name.clone()), ty: None });
+            let d = data.entry(a).or_insert_with(|| Data { name: Err(name.clone()), ty: None, mangled: None });
+            if d.mangled.is_none() && name.starts_with('?') {
+                d.mangled = Some(name.clone());
+            }
         }
     }
     for (place, len, name) in thunks {

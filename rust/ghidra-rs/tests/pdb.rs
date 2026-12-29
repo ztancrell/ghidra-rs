@@ -461,6 +461,49 @@ fn small_forms_are_as_java_has_them() {
     assert_eq!((varargs(0x40_1190), varargs(0x40_11d0)), ((0, true), (0, false)));
 }
 
+/// A program with a PDB and RTTI: the sizes and names of the data as Java 12.3 has them, where the symbols and
+/// types of both meet (`tools/corpus/pdb/rtti.cpp`; docs/ports/pdb.md, "With RTTI").
+#[test]
+fn rtti_data_has_the_names_java_ends_with() {
+    let (facts, _) = analyzed("rtti", "rtti", true, &[]);
+    let between = |s: &str, a: &str, b: &str| Some(s.split_once(a)?.1.split_once(b)?.0.replace("&apos;", "'"));
+    let namespace = |id: &str| {
+        let line = facts.lines().find_map(|l| l.strip_prefix(&format!("ns\t{}\t", id.trim_start_matches("0x"))));
+        let vals = line.unwrap_or_default().split("</val>").filter_map(|v| Some(v.split_once("\">")?.1));
+        vals.map(|v| format!("{v}::")).collect::<String>()
+    };
+    for (at, size, name) in [
+        // a C symbol there: alone, and beside the mangled one
+        ("402000", 4, "Last::RTTI_Base_Class_Array"),
+        ("402020", 20, "shape::Box::`RTTI_Complete_Object_Locator'{for_`shape::Root'}"),
+        ("402018", 4, "PTR_00402018"),
+        // the PDB has `shape::Side::`vftable'` too
+        ("402158", 4, "shape::Side::`vftable'"),
+        // read as 4 bytes, and typed `int[2]` over the meta pointer behind it
+        ("4021d0", 1, "before"),
+        ("4021d4", 4, "shape::Root::vftable_meta_ptr"),
+        // pointers have the names of what they point to
+        ("4021e0", 4, "PTR_struct_Last_`RTTI_Type_Descriptor'_004021e0"),
+        ("4021e4", 4, "PTR_RTTI_Type_Descriptor_004021e4"),
+        ("4021e8", 4, "PTR_`RTTI_Complete_Object_Locator'{for_`shape::Root'}_004021e8"),
+        ("4021ec", 4, "PTR_RTTI_Base_Class_Array_004021ec"),
+        ("4021f0", 4, "PTR_behind_004021f0"),
+        ("4021f4", 4, "PTR_`vftable'_004021f4"),
+        // the zero word behind a vftable
+        ("402204", 4, "behind"),
+        ("402208", 4, "after"),
+        // type descriptors: the PDB's name in the class, and out of it; `typed` beside the mangled one
+        ("403020", 8, "shape::Root::`RTTI_Type_Descriptor'"),
+        ("403040", 8, "shape::Side::RTTI_Type_Descriptor"),
+        ("403080", 8, "struct_Last_`RTTI_Type_Descriptor'"),
+    ] {
+        let line = facts.lines().find(|l| l.starts_with(&format!("data\t{at}\t"))).unwrap_or_default();
+        let ns = between(line, "<doc id=\"", "\"").map(|id| namespace(&id)).unwrap_or_default();
+        let found = ns + &between(line, " name=\"", "\"").unwrap_or_default();
+        assert_eq!((line.split('\t').nth(2), found.as_str()), (Some(size.to_string().as_str()), name), "{line}");
+    }
+}
+
 /// A line end or a tab in a name would make records of its own in the facts.
 #[test]
 fn a_name_has_no_control_characters() {
