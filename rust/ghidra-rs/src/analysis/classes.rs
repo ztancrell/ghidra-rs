@@ -110,7 +110,7 @@ pub fn dump(img: &Image, rtti: &Rtti) -> String {
             Kind::CompleteObjectLocator => "RTTICompleteObjectLocator".into(),
             Kind::ClassHierarchyDescriptor => "RTTIClassHierarchyDescriptor".into(),
             Kind::BaseClassArray(n) if ptr == 4 => format!("RTTIBaseClassDescriptor *[{n}]"),
-            Kind::BaseClassArray(n) => format!("RTTIBaseClassDescriptor *32 __ibo[{n}]"),
+            Kind::BaseClassArray(n) => format!("RTTIBaseClassDescriptor *32 __((image-base-relative))[{n}]"),
             Kind::BaseClassDescriptor => "RTTIBaseClassDescriptor".into(),
             Kind::VfTable(n) => format!("pointer[{n}]"),
             Kind::Pointer => "pointer".into(),

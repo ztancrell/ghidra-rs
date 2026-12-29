@@ -22,7 +22,8 @@ the analysis. Now `analysis/rtti.rs` is the analyzer.
    descriptor's address, 12 bytes on, if everything behind it is valid: the class hierarchy (RTTI 3), its
    array (RTTI 2) and every base class (RTTI 1). For the array Java multiplies the length by the entries once
    more, so an array of `n` words needs room for `4 * n * n` bytes to the end of its block, without an
-   instruction in them (`Rtti2::bases`; `AbstractCreateDataTypeModel.java:221-227`, `:329-338`). A deep
+   instruction in them (`Program::room`; `AbstractCreateDataTypeModel.java:221-227`, `:329-338`). The block is
+   the section rounded up to the section alignment (`SectionHeader.getAlignedVirtualSize`). A deep
    hierarchy in a small file has no RTTI for that reason.
    Superseded: until `f997e6d9ec` the check asked for the `4 * n` bytes of the array.
 4. **The data**: the locator, then what it leads to, class after class (`Maker::make_rtti4` .. `make_rtti0`).
@@ -172,7 +173,7 @@ and 230 MB, most of it for the `.sla`, where nothing else is said:
 | `locators5000_16000.exe`: 5,000 locators, a name of 16,000 characters | 2 | 1 (the name, below) | |
 
 - In `locators5000_16000.exe` Java lists the type descriptor only and none of the locators, and so does
-  ghidra-rs: the array of 1,000 bases asks for 4 MB in a block of 108,192 bytes. The line that differs is the name of
+  ghidra-rs: the array of 1,000 bases asks for 4 MB in a block of 110,592 bytes. The line that differs is the name of
   the descriptor, of which Java keeps the last 100 characters too.
   Superseded: "The reason is not known", with 5,005 structures here at `f997e6d9ec`.
 - Damaged files: 1,200 copies of `edge.exe` and `virt.exe`, with changed words, structures copied over others and

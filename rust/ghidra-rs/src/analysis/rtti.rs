@@ -160,6 +160,8 @@ pub(super) struct Program<'a> {
     /// the size of a pointer: 8 in a 64-bit program, whose structures hold image-base offsets
     pub(super) ptr: u64,
     base: u64,
+    /// SectionAlignment of the optional header
+    alignment: u64,
     /// the checks of the type descriptors, and of the base class arrays by address and length: many
     /// locators may lead to one, and nothing changes them while the analyzer runs
     descriptors: RefCell<HashMap<u64, Check<u64>>>,
@@ -177,7 +179,9 @@ impl<'a> Program<'a> {
         let base = img.section("Headers").map_or(0, |s| s.addr);
         let (descriptors, arrays) = Default::default();
         let ptr = img.ptr_size().into();
-        Program { img, code_in, described: HashMap::new(), ptr, base, descriptors, arrays }
+        let word = |at: u64| img.read_u32(base + at).unwrap_or(0).into();
+        let alignment = u64::max(word(word(0x3c) + 24 + 32), 1);
+        Program { img, code_in, described: HashMap::new(), ptr, base, alignment, descriptors, arrays }
     }
 
     fn has(&self, a: u64) -> bool {
@@ -209,6 +213,23 @@ impl<'a> Program<'a> {
 
     /// `AbstractCreateDataTypeModel.doValidate`: `len` bytes at `at` in one block of the file, at a
     /// multiple of `align`, that no instruction has.
+    /// The room Java asks for from an array of `count` words on, which `fits`: it multiplies the length of the
+    /// array by its entries once more (AbstractCreateDataTypeModel.java:221, :329). Its block is a section
+    /// rounded up to the section alignment (SectionHeader.getAlignedVirtualSize); `Section::data` is not.
+    fn room(&self, at: u64, count: u32) -> Check<()> {
+        let bad = |why| Err(Invalid { at, why });
+        let len = (4 * u64::from(count)).saturating_mul(count.into());
+        let block =
+            self.img.block_of(at).map_or(0, |s| (s.data.len() as u64).next_multiple_of(self.alignment) + s.addr);
+        if len > block.saturating_sub(at) {
+            return bad("doesn't fit in a single memory block");
+        }
+        if (self.code_in)(at, at + len - 1) {
+            return bad("has instructions in the way");
+        }
+        Ok(())
+    }
+
     fn fits(&self, at: u64, len: u64, align: u64) -> Check<()> {
         let bad = |why| Err(Invalid { at, why });
         let Some(s) = self.img.block_of(at).filter(|s| initialized(s)) else {
@@ -334,9 +355,8 @@ impl Rtti2 {
     pub(super) fn bases(&mut self, px: &Program) -> Check<&mut Vec<Rtti1>> {
         let (at, count, follow, checked) = (self.at, self.count, self.follow, self.checked);
         let check = || {
-            // Java multiplies the length of the array by its entries once more, so an array of `count` words
-            // asks for the room of `count` arrays (AbstractCreateDataTypeModel.java:221, :329)
-            px.fits(at, (4 * u64::from(count)).saturating_mul(count.into()), 4)?;
+            px.fits(at, 4 * u64::from(count), 4)?;
+            px.room(at, count)?;
             if !px.valid_ref(at) {
                 return Err(Invalid { at, why: "isn't valid" });
             }
@@ -1324,22 +1344,38 @@ mod tests {
         assert!(r.ended.as_ref().is_some_and(|e| e.1.contains("overlap")), "{:?}", r.warnings());
     }
 
+    /// The data-type of an array of a 64-bit program has Java's name (IBO32DataType).
+    #[test]
+    fn the_name_of_an_array_of_offsets() {
+        let b = Build::two_classes(true);
+        let text = crate::analysis::classes::dump(&b.img, &b.find());
+        assert!(text.contains(" RTTIBaseClassDescriptor *32 __((image-base-relative))["), "{text}");
+    }
+
     /// An array of 12 words asks for 12 x 48 bytes to the end of its block, without an instruction in them,
-    /// as Java counts; the data laid down has its 48.
+    /// as Java counts; the data laid down has its 48. The block ends at a multiple of the section alignment
+    /// (the review's `deep12.exe`: the last array is 0x60 bytes before the end of `.rdata`, and Java takes it).
     #[test]
     fn an_array_asks_for_the_room_of_its_square() {
-        let array = |room: u64, code: u64| {
+        let array = |room: u64, code: u64, cut: Option<u32>| {
             let mut b = Build::new(false);
             let at = RDATA + 0x1000 - room;
             b.descriptor(DATA, ".?AVa@@");
             b.base(RDATA, DATA, 0, [0, -1, 0], 0x40, at - 0x10);
             b.hierarchy(at - 0x10, &[RDATA; 12]);
             b.locator(RDATA + 0x100, 0, DATA, at - 0x10);
+            if let Some(alignment) = cut {
+                b.words(BASE + 0x3c, &[0x78]);
+                b.words(BASE + 0x78 + 24 + 32, &[alignment]);
+                b.img.sections[2].data.truncate(0xf10);
+            }
             let r = Rtti::find(&b.img, &|lo, hi| (lo..=hi).contains(&(at + code)), &mut |_, _| 0);
             r.data.get(&at).map(|k| k.size(4))
         };
-        assert_eq!((array(576, 0x8000), array(572, 0x8000)), (Some(48), None));
-        assert_eq!((array(0x300, 576), array(0x300, 575)), (Some(48), None));
+        assert_eq!((array(576, 0x8000, None), array(572, 0x8000, None)), (Some(48), None));
+        assert_eq!((array(0x300, 576, None), array(0x300, 575, None)), (Some(48), None));
+        // 0xd00 + 576 is 0xf40: past 0xf10 and 0xf20, and before 0x1000
+        assert_eq!((array(0x300, 0x8000, Some(0x1000)), array(0x300, 0x8000, Some(0x20))), (Some(48), None));
     }
 
     /// Many locators to one hierarchy of many bases: what is valid is looked at once, not once a locator.
