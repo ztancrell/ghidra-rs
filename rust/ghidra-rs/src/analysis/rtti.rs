@@ -1009,7 +1009,7 @@ impl Maker<'_> {
 
 /// `PEUtil.isVisualStudioOrClangPe`, `RttiAnalyzer.canAnalyze`: the compiler the loader's rules tell from
 /// the "Headers" block and the names of the blocks (`pe::compiler`).
-pub(super) fn visual_studio_or_clang(img: &Image) -> bool {
+pub(crate) fn visual_studio_or_clang(img: &Image) -> bool {
     let Some(headers) = img.section("Headers") else { return false };
     let int = |at: u32| img.read_u32(headers.addr + u64::from(at));
     let word = |at| int(at).unwrap_or(0);

@@ -24,6 +24,19 @@ const CORE_TYPES: &str = include_str!("facts_coretypes.xml");
 /// `tools/ghidra/ExportFacts.java` on `tools/corpus/elf64/t1.c`.
 const CORE_TYPES64: &str = include_str!("facts_coretypes64.xml");
 
+/// The same for x86:LE:64 with the Windows compiler spec (`long` 4 bytes, `wchar_t` 2), copied from
+/// an export on a 64-bit PE; three programs gave the same text.
+const CORE_TYPES64_WIN: &str = include_str!("facts_coretypes64win.xml");
+
+/// The core types of a program: by its compiler spec and pointer size.
+fn core_types(img: &Image) -> &'static str {
+    match (img.is_elf(), img.ptr_size()) {
+        (true, _) => CORE_TYPES64,
+        (false, 8) => CORE_TYPES64_WIN,
+        _ => CORE_TYPES,
+    }
+}
+
 /// `undefined`, the data-type of a byte without one: built into Ghidra, but no core type, so
 /// Java sends it as a `type` record (its id and text).
 const UNDEFINED: (&str, &str) =
@@ -33,12 +46,40 @@ const UNDEFINED: (&str, &str) =
 /// program (a block of its own) and the value it gives `FS_OFFSET` everywhere.
 pub(crate) const TEB: (u64, u64) = (0xffdf_f000, 0x1000);
 
+/// The same of a 64-bit program, where `GS_OFFSET` gets the address (`TEBAnalyzer.findBlockLocation`,
+/// java:63-84, and `ThreadEnvironmentBlock.getBlockSize`).
+const TEB64: (u64, u64) = (0xff_0000_0000, 0x1850);
+
+/// The TEB block of a program, its address and size. A 64-bit PE has one where Java tells its
+/// compiler for Visual Studio or Clang (`TEBAnalyzer.canAnalyze`), behind the last block where
+/// memory is in its place already.
+// lean: a 32-bit PE has it always and at the one address, as before. Upgrade: the same two rules
+fn teb_block(img: &Image) -> Option<(u64, u64)> {
+    if img.is_elf() {
+        return None;
+    }
+    if img.ptr_size() == 4 {
+        return Some(TEB);
+    }
+    if !crate::analysis::rtti::visual_studio_or_clang(img) {
+        return None;
+    }
+    let (at, size) = TEB64;
+    // a block's last address
+    let last = |s: &crate::analysis::Section| s.addr + s.data.len() as u64 - 1;
+    match img.sections.iter().any(|s| s.addr < at + size && last(s) >= at) {
+        true => Some((img.sections.iter().map(last).fold(at, u64::max) + 1, size)),
+        false => Some(TEB64),
+    }
+}
+
 /// A TEB field's data-type, or the element of its array (`ThreadEnvironmentBlock.setupDataTypes`,
 /// java:193-218).
 #[derive(Clone, Copy)]
 enum E {
-    /// `PVOID`, `HANDLE`, `ULONG_PTR`: a 32-bit pointer to void
+    /// `PVOID`, `HANDLE`, `ULONG_PTR`: a pointer to void
     Ptr,
+    Qword,
     /// `DWORD`, `ULONG`, `LONG`, `DWORDsize`
     Dword,
     Ushort,
@@ -65,11 +106,16 @@ const TEB_TYPES: [(&str, &str); 3] = [
     ),
 ];
 
+/// `CLIENT_ID` in a 64-bit program.
+const CLIENT_ID64: &str =
+    "<type name=\"CLIENT_ID\" id=\"0xde00000000000001\" metatype=\"struct\" size=\"16\" alignment=\"1\">\
+     <field name=\"UniqueProcess\" offset=\"0\"><type name=\"\" metatype=\"ptr\" size=\"8\"><void/></type></field>\
+     <field name=\"UniqueThread\" offset=\"8\"><type name=\"\" metatype=\"ptr\" size=\"8\"><void/></type></field></type>";
+
 /// The fields `ThreadEnvironmentBlock.create` (java:226-682) lays down in a 32-bit program for
 /// Windows 7 (`winVersion` 60001), the default of the analyzer's version option
 /// (`TEBAnalyzer.java:44`): offset, name, data-type and array length (0: no array).
-/// lean: the other Windows versions (an analysis option) and the 64-bit offsets are not ported;
-/// porting them means the `winVersion` conditions of `create` in place of this table.
+/// lean: the other Windows versions (an analysis option) are not ported; porting them means the `winVersion` conditions of `create` in place of this table.
 const TEB_FIELDS: [(u64, &str, E, u64); 86] = [
     (0x0, "ExceptionList", E::Ptr, 0),
     (0x4, "StackBase", E::Ptr, 0),
@@ -159,12 +205,109 @@ const TEB_FIELDS: [(u64, &str, E, u64); 86] = [
     (0xfe0, "ResourceRetValue", E::Ptr, 0),
 ];
 
-/// The TEB's data as `LayDownFlat.addEntry` creates it (java:162-179): address, size, name and
-/// data-type of each field.
-fn teb_fields() -> impl Iterator<Item = (u64, u64, &'static str, String)> {
-    TEB_FIELDS.iter().map(|&(off, name, elem, n)| {
+/// The same in a 64-bit program.
+const TEB_FIELDS64: [(u64, &str, E, u64); 89] = [
+    (0x0, "ExceptionList", E::Ptr, 0),
+    (0x8, "StackBase", E::Ptr, 0),
+    (0x10, "StackLimit", E::Ptr, 0),
+    (0x18, "SubSystemTib", E::Ptr, 0),
+    (0x20, "FiberData", E::Ptr, 0),
+    (0x28, "ArbitraryUserPointer", E::Ptr, 0),
+    (0x30, "Self", E::Ptr, 0),
+    (0x38, "EnvironmentPointer", E::Ptr, 0),
+    (0x40, "ClientId", E::ClientId, 0),
+    (0x50, "ActiveRpcHandle", E::Ptr, 0),
+    (0x58, "ThreadLocalStoragePointer", E::Ptr, 0),
+    (0x60, "ProcessEnvironmentBlock", E::Ptr, 0),
+    (0x68, "LastErrorValue", E::Dword, 0),
+    (0x6c, "CountOfOwnedCriticalSections", E::Dword, 0),
+    (0x70, "CsrClientThread", E::Ptr, 0),
+    (0x78, "Win32ThreadInfo", E::Ptr, 0),
+    (0x80, "User32Reserved", E::Dword, 26),
+    (0xe8, "UserReserved", E::Dword, 5),
+    (0x100, "WOW32Reserved", E::Ptr, 0),
+    (0x108, "CurrentLocale", E::Dword, 0),
+    (0x10c, "FpSoftwareStatusRegister", E::Dword, 0),
+    (0x110, "SystemReserved1", E::Ptr, 54),
+    (0x2c0, "ExceptionCode", E::Dword, 0),
+    (0x2c8, "ActivationContextStackPointer", E::Ptr, 0),
+    (0x2d0, "SpareBytes", E::Uchar, 24),
+    (0x2e8, "TxFsContext", E::Dword, 0),
+    (0x2ee, "Padding1", E::Uchar, 2),
+    (0x2f0, "GdiTebBatch", E::Qword, 0),
+    (0x748, "GuaranteedStackBytes", E::Dword, 0),
+    (0x7d8, "RealClientId", E::ClientId, 0),
+    (0x7e8, "GdiCachedProcessHandle", E::Ptr, 0),
+    (0x7f0, "GdiClientPID", E::Dword, 0),
+    (0x7f4, "GdiCLientTID", E::Dword, 0),
+    (0x7f8, "GdiThreadLocalInfo", E::Ptr, 0),
+    (0x800, "Win32ClientInfo", E::Ptr, 62),
+    (0x9f0, "glDispatchTable", E::Ptr, 233),
+    (0x1138, "glReserved1", E::Ptr, 29),
+    (0x1220, "glReserved2", E::Ptr, 0),
+    (0x1228, "glSectionInfo", E::Ptr, 0),
+    (0x1230, "glSection", E::Ptr, 0),
+    (0x1238, "glTable", E::Ptr, 0),
+    (0x1240, "glCurrentRC", E::Ptr, 0),
+    (0x1248, "glContext", E::Ptr, 0),
+    (0x1250, "LastStatusValue", E::Dword, 0),
+    (0x1268, "StaticUnicodeBuffer", E::Wchar16, 261),
+    (0x1478, "DeallocationStack", E::Ptr, 0),
+    (0x1480, "TlsSlots", E::Ptr, 64),
+    (0x1680, "TlsLinks.Flink", E::Ptr, 0),
+    (0x1688, "TlsLinks.Blink", E::Ptr, 0),
+    (0x1690, "Vdm", E::Ptr, 0),
+    (0x1698, "ReservedForNtRpc", E::Ptr, 0),
+    (0x16a0, "DbgSsReserved", E::Ptr, 2),
+    (0x16b0, "HardErrorMode", E::Dword, 0),
+    (0x16b8, "Instrumentation", E::Ptr, 11),
+    (0x1710, "ActivityId", E::Guid, 0),
+    (0x1720, "SubProcessTag", E::Ptr, 0),
+    (0x1728, "EtwLocalData", E::Ptr, 0),
+    (0x1730, "EtwTraceData", E::Ptr, 0),
+    (0x1738, "WinSockData", E::Ptr, 0),
+    (0x1740, "GdiBatchCount", E::Dword, 0),
+    (0x1744, "IdealProcessorValue", E::Dword, 0),
+    (0x1750, "ReservedForPerf", E::Ptr, 0),
+    (0x1758, "ReservedForOle", E::Ptr, 0),
+    (0x1760, "WaitingOnLoaderLock", E::Dword, 0),
+    (0x1768, "SavedPriorityState", E::Ptr, 0),
+    (0x1770, "SoftPatchPtr1", E::Ptr, 0),
+    (0x1778, "ThreadPoolData", E::Ptr, 0),
+    (0x1780, "TlsExpansionSlots", E::Ptr, 0),
+    (0x1788, "DeallocationBStore", E::Ptr, 0),
+    (0x1790, "BStoreLimit", E::Ptr, 0),
+    (0x1798, "MuiGeneration", E::Dword, 0),
+    (0x179c, "IsImpersonating", E::Dword, 0),
+    (0x17a0, "NlsCache", E::Ptr, 0),
+    (0x17a8, "pShimData", E::Ptr, 0),
+    (0x17b0, "HeapVirtualAffinity", E::Dword, 0),
+    (0x17b8, "CurrentTransactionHandle", E::Ptr, 0),
+    (0x17c0, "ActiveFrame", E::Ptr, 0),
+    (0x17c8, "FlsData", E::Ptr, 0),
+    (0x17d0, "PreferredLanguages", E::Ptr, 0),
+    (0x17d8, "UserPrefLanguages", E::Ptr, 0),
+    (0x17e0, "MergedPrefLanguages", E::Ptr, 0),
+    (0x17e8, "MuiImpersonation", E::Dword, 0),
+    (0x17ec, "CrossTebFlags", E::Ushort, 0),
+    (0x17ee, "SameTebFlags", E::Ushort, 0),
+    (0x17f0, "TxnScopeEnterCallback", E::Ptr, 0),
+    (0x17f8, "TxnScopeExitCallback", E::Ptr, 0),
+    (0x1800, "TxnScopeContext", E::Ptr, 0),
+    (0x1808, "LockCount", E::Dword, 0),
+    (0x1810, "ResourceRetValue", E::Ptr, 0),
+];
+
+/// The TEB's data as `LayDownFlat.addEntry` creates it (java:162-179) in the block at `teb`, in a
+/// program with pointers of `ptr` bytes: address, size, name and data-type of each field.
+fn teb_fields(teb: u64, ptr: u64) -> impl Iterator<Item = (u64, u64, &'static str, String)> {
+    let fields = if ptr == 8 { &TEB_FIELDS64[..] } else { &TEB_FIELDS[..] };
+    fields.iter().map(move |&(off, name, elem, n)| {
         let (size, ty) = match elem {
-            E::Ptr => (4, "<type name=\"\" metatype=\"ptr\" size=\"4\"><void/></type>".to_string()),
+            E::Ptr => (ptr, format!("<type name=\"\" metatype=\"ptr\" size=\"{ptr}\"><void/></type>")),
+            E::Qword => {
+                (8, "<type name=\"qword\" id=\"0xc0000000000000a7\" metatype=\"uint\" size=\"8\"/>".to_string())
+            }
             E::Dword => {
                 (4, "<type name=\"dword\" id=\"0xc00000000000007f\" metatype=\"uint\" size=\"4\"/>".to_string())
             }
@@ -178,14 +321,14 @@ fn teb_fields() -> impl Iterator<Item = (u64, u64, &'static str, String)> {
             ),
             E::Wchar16 => (2, format!("<typeref name=\"wchar16\" id=\"0x{}\"/>", TEB_TYPES[0].0)),
             E::Guid => (16, format!("<typeref name=\"GUID\" id=\"0x{}\"/>", TEB_TYPES[1].0)),
-            E::ClientId => (8, format!("<typeref name=\"CLIENT_ID\" id=\"0x{CLIENT_ID_ID}\"/>")),
+            E::ClientId => (2 * ptr, format!("<typeref name=\"CLIENT_ID\" id=\"0x{CLIENT_ID_ID}\"/>")),
         };
         if n == 0 {
-            return (TEB.0 + off, size, name, ty);
+            return (teb + off, size, name, ty);
         }
         let all = size * n;
         (
-            TEB.0 + off,
+            teb + off,
             all,
             name,
             format!("<type name=\"\" metatype=\"array\" size=\"{all}\" arraysize=\"{n}\">{ty}</type>"),
@@ -214,6 +357,17 @@ pub enum Underived {
     /// the prototype overrides at the call sites in a function's body, which only its own
     /// decompile reads (FormatStringAnalyzer)
     Overrides,
+    /// the data from the record's address to this last one: its name and data-type (64-bit PE)
+    Data(u64),
+}
+
+impl std::fmt::Display for Underived {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Underived::Data(last) => write!(f, "{}\t{last:x}", self.word()),
+            _ => f.write_str(self.word()),
+        }
+    }
 }
 
 impl Underived {
@@ -224,6 +378,7 @@ impl Underived {
             Underived::Label => "label",
             Underived::Locals => "locals",
             Underived::Overrides => "overrides",
+            Underived::Data(_) => "data",
         }
     }
 }
@@ -278,9 +433,10 @@ struct Func {
 impl Func {
     /// Take the name of a symbol through the demangler Ghidra picks by the program's format
     /// (`DemanglerAnalyzer`: GnuDemangler for ELF, MicrosoftDemangler for PE).
-    fn name_from(&mut self, raw: &str, elf: bool) {
-        if !elf {
-            return self.named(raw);
+    /// `arch`: the pointer width of a PE, none for ELF (`ms_arch`).
+    fn name_from(&mut self, raw: &str, arch: Option<u32>) {
+        if let Some(arch) = arch {
+            return self.named(raw, arch);
         }
         // a GNU name: Java takes the demangled name, puts it in its namespaces and gives the
         // function the signature of its mangling (DemangledFunction.applyTo); that signature
@@ -298,11 +454,19 @@ impl Func {
     /// Take the name of a symbol as Ghidra's demangler leaves it: `@name@4` is `name` with
     /// `__fastcall` locked, `_name` is `name` with `__cdecl` locked, `_name@12` and `__name`
     /// stay; a C++ name is not derived (Java has its namespace and the prototype of its
-    /// mangling).
-    fn named(&mut self, raw: &str) {
+    /// mangling). In a 64-bit program a C name stays as it is (`MDObjectC.parseInternal`), but for
+    /// `name@@8`: that is `name` with `__vectorcall`, which the Windows compiler spec has no
+    /// prototype of, so the function is not derived.
+    fn named(&mut self, raw: &str, arch: u32) {
         let sized = |s: &str| s.rsplit_once('@').is_some_and(|(_, n)| n.bytes().all(|b| b.is_ascii_digit()));
-        if raw.starts_with('?') || raw.contains("::") || raw.contains('`') || raw.contains('<') {
+        if cpp_name(raw) {
             self.underived = true;
+        } else if arch != 32 {
+            self.name = raw.to_string();
+            if let Some(d) = c_function(raw, arch).filter(|d| d.calling_convention.as_deref() == Some("__vectorcall")) {
+                self.name = d.name.unwrap_or_else(|| raw.to_string());
+                self.underived = true;
+            }
         } else if let Some(n) = raw.strip_prefix('@').filter(|n| sized(n)) {
             (self.name, self.model) = (n.rsplit_once('@').map_or(n, |x| x.0).to_string(), Some("__fastcall"));
         } else if let Some(n) = raw.strip_prefix('_').filter(|n| !n.starts_with('_') && !n.contains('@')) {
@@ -316,15 +480,28 @@ impl Func {
     }
 }
 
+/// Whether the symbol of a PE's function is a C++ name, which `Func::named` leaves without a name.
+fn cpp_name(raw: &str) -> bool {
+    raw.starts_with('?') || raw.contains("::") || raw.contains('`') || raw.contains('<')
+}
+
 /// Whether `MicrosoftDemangler.demangle` at a function makes `_name` a `__cdecl` C function
 /// (`MDObjectC`, `MicrosoftDemanglerUtil.processItem`). It does not where MDMang reads the name
 /// as something else: `_CIpow` starts as the reserved `_C…` names do and stays as it is.
 fn cdecl_c_name(raw: &str) -> bool {
-    let ctx = crate::mdmang::Context { arch: 32, is_function: true };
-    matches!(
-        crate::mdmang::microsoft_demangle(raw, ctx),
-        Ok(Some(d)) if d.kind == crate::mdmang::Kind::Function && d.calling_convention.as_deref() == Some("__cdecl")
-    )
+    c_function(raw, 32).is_some_and(|d| d.calling_convention.as_deref() == Some("__cdecl"))
+}
+
+/// What the Microsoft demangler makes of the symbol of a function, where it takes it for one.
+fn c_function(raw: &str, arch: u32) -> Option<crate::mdmang::GhidraDemangled> {
+    let ctx = crate::mdmang::Context { arch, is_function: true };
+    let d = crate::mdmang::microsoft_demangle(raw, ctx).ok()??;
+    (d.kind == crate::mdmang::Kind::Function).then_some(d)
+}
+
+/// The architecture the Microsoft demangler is asked with, none for ELF (the GNU demangler's names).
+fn ms_arch(img: &Image) -> Option<u32> {
+    (!img.is_elf()).then(|| 8 * img.ptr_size())
 }
 
 /// The namespaces Java's demangler puts a symbol in, the outermost first
@@ -346,8 +523,8 @@ pub(crate) fn ensure_name_length(name: &str) -> String {
 /// The type records of the RTTI analyzer's structures, by name, id and record: the ones Java makes
 /// with `MSDataTypeUtils` and the `getDataType` of each model, in a program with 4-byte pointers.
 /// The ids are this file's own, clear of the archives'.
-// lean: 32-bit only, as `--facts` is on a PE. Upgrade: the image-base offsets (`ImageBaseOffset32`)
-// and the packing of 8 of a 64-bit program, with its facts
+// lean: 32-bit only; in a 64-bit program `rtti_data` has none of it derived. Upgrade: its image-base
+// offsets (`ImageBaseOffset32`) and its packing of 8
 const RTTI_TYPES: [(&str, &str, &str); 9] = [
     (
         "TypeDescriptor",
@@ -447,8 +624,8 @@ struct RttiData {
 /// The data the RTTI analyzer lays down (`Analysis::rtti`), with its symbols in the namespaces of the
 /// classes. The name behind a type descriptor and the zero behind a vftable have no symbol of their
 /// own: they get the label of their data-type (`s_<text>_<address>`, `PTR_<address>`), as Java's
-/// dynamic symbols. `Err`: a class whose name is not derived (`mdmang::microsoft_demangle_type`), or
-/// data without a symbol.
+/// dynamic symbols. `Err`: a class whose name is not derived (`mdmang::microsoft_demangle_type`),
+/// data without a symbol, and all of it in a 64-bit program (`RTTI_TYPES`).
 fn rtti_data(img: &Image, an: &Analysis, pointer: &str) -> BTreeMap<u64, Result<RttiData, ()>> {
     use crate::analysis::rtti::Kind;
     let ptr = u64::from(img.ptr_size());
@@ -477,6 +654,7 @@ fn rtti_data(img: &Image, an: &Analysis, pointer: &str) -> BTreeMap<u64, Result<
         let label = an.rtti.labels.get(&a).and_then(|l| l.last());
         let mut string = None;
         let rec = match (label, kind) {
+            _ if ptr == 8 => Err(()),
             (Some(l), _) if !underived.contains(&l.ns) => Ok((l.name.clone(), an.rtti.namespaces[l.ns].clone())),
             (None, Kind::TypeName(_)) => {
                 let text = img.block_of(a).map_or(&[][..], |s| &s.data[(a - s.addr) as usize..]);
@@ -502,11 +680,11 @@ fn public_names(rtti: &mut BTreeMap<u64, Result<RttiData, ()>>, debug: &BTreeMap
     for (a, rec) in rtti.iter_mut() {
         let (Ok(rec), Some(d)) = (rec, debug.get(a)) else { continue };
         let demangled = d.mangled.as_ref().and_then(|raw| {
-            let (ns, name) = pdb_data_name(&PdbName::Raw(raw.clone()), None);
+            let (ns, name) = pdb_data_name(&PdbName::Raw(raw.clone()), None, 32);
             (name != *raw).then_some((ns, name))
         });
         let kept = || {
-            let (ns, name) = pdb_data_name(&d.name, None);
+            let (ns, name) = pdb_data_name(&d.name, None, 32);
             let same = rec.name.ends_with("RTTI_Type_Descriptor") && ns == rec.ns && name.contains(&rec.name);
             (rec.dynamic || same).then_some((ns, name))
         };
@@ -614,8 +792,10 @@ struct Exporter<'a> {
     /// ids of the `type` records the written records refer to
     types: BTreeSet<String>,
     core: HashMap<String, String>,
-    /// the size of a pointer: 4, or 8 on ELF x86-64
+    /// the size of a pointer: 4, or 8 on x86-64
     ptr: u64,
+    /// the TEB block (`teb_block`)
+    teb: Option<(u64, u64)>,
     /// ELF: the `type` records of the DWARF import (`Inputs::dwarf_types`)
     dwarf_types: &'a HashMap<String, Result<String, String>>,
     /// the ids of those records that are not written or refer to one, directly or not
@@ -729,7 +909,8 @@ pub(crate) fn early_fixups(
 
 impl Exporter<'_> {
     fn writable(&self, a: u64) -> bool {
-        (!self.img.is_elf() && a >= TEB.0) || self.img.block_of(a).is_some_and(|s| !s.readonly && s.name != "Headers")
+        self.teb.is_some_and(|(at, size)| (at..at + size).contains(&a))
+            || self.img.block_of(a).is_some_and(|s| !s.readonly && s.name != "Headers")
     }
 
     /// The body range holding `a`: (first, last, entry).
@@ -838,11 +1019,12 @@ impl Exporter<'_> {
         }
         let name = esc(&f.name);
         let nr = if noreturn { " noreturn=\"true\"" } else { "" };
-        // without a purge, the default model's extrapop: x86win.cspec's "unknown", x86-64-gcc.cspec's
-        // 8 (FunctionPrototype; the callee purge analyzer does not run on x86-64)
+        // without a purge, the default model's extrapop: x86win.cspec's "unknown", 8 in
+        // x86-64-gcc.cspec and x86-64-win.cspec (FunctionPrototype; the callee purge analyzer does
+        // not run on x86-64: X86FunctionPurgeAnalyzer.canAnalyze, java:49-54)
         let extrapop = match purge {
+            _ if self.ptr == 8 => "8".to_string(),
             Some(p) => (u64::from(p) + self.ptr).to_string(),
-            None if self.img.is_elf() => "8".to_string(),
             None => "unknown".to_string(),
         };
         let (mut model, mut lock) = f.model.map_or(("unknown", ""), |m| (m, " modellock=\"true\""));
@@ -1119,7 +1301,7 @@ impl Exporter<'_> {
         let defined = |defs: &BTreeMap<u64, Def>, first: u64, last: u64| -> Option<u64> {
             let ins = an.insns.range(..=last).next_back().filter(|(&a, i)| a + i.len as u64 > first).map(|(&a, _)| a);
             let def = defs.range(..=last).next_back().filter(|(&a, d)| a + d.len(self.ptr) > first).map(|(&a, _)| a);
-            let slot = slots.range(..=last).next_back().filter(|&&a| a + 4 > first).copied();
+            let slot = slots.range(..=last).next_back().filter(|&&a| a + self.ptr > first).copied();
             ins.or(def).or(slot)
         };
         // the ranges of initialized memory: sections that follow one another without a gap
@@ -1200,6 +1382,13 @@ impl Exporter<'_> {
         let (x64, w) = (self.ptr == 8, self.ptr);
         let sp_name = if x64 { "RSP" } else { "ESP" };
         let sp = list.iter().find(|r| r.0 == sp_name).map_or(4 * w, |r| r.1);
+        // the stack pentry's offset, where the parameters start (getBaseStackParamOffset): 4,
+        // x86-64-gcc.cspec 8, x86-64-win.cspec 40 (behind the home space of the registers)
+        let first_param: i32 = match (x64, self.img.is_elf()) {
+            (true, false) => 40,
+            (true, true) => 8,
+            _ => 4,
+        };
         // offset -> (bytes, of no data-type)
         type Vars = BTreeMap<i32, (u32, bool)>;
         // the stack references of each instruction at its first walk; every reference in walk
@@ -1214,9 +1403,8 @@ impl Exporter<'_> {
         // an indexed stack operand without a reference (below)
         let mut indexed = false;
         let accumulate = |vars: &mut Vars, offset: i32, ref_size: u32| {
-            // MAX_LOCAL_OFFSET, MAX_PARAM_OFFSET; from the return address up (the stack
-            // pentry's offset, getBaseStackParamOffset: 4, x86-64-gcc.cspec 8) are parameters
-            if !(-(64 * 1024)..w as i32).contains(&offset) {
+            // MAX_LOCAL_OFFSET, MAX_PARAM_OFFSET; from `first_param` up are parameters
+            if !(-(64 * 1024)..first_param).contains(&offset) {
                 return;
             }
             let size = ref_size.max(1) as i32;
@@ -1382,8 +1570,8 @@ impl Exporter<'_> {
 /// not ported), then the Demangler analyzer's of the function's symbol `raw`
 /// (`DemangledObject.applyPlateCommentOnly`: the original demangled string, appended on a line
 /// of its own unless the comment already holds it). `Err` where a part is not derived.
-fn plate_comment(fid: Option<&Option<String>>, raw: Option<&str>) -> Result<Option<String>, ()> {
-    let ctx = crate::mdmang::Context { arch: 32, is_function: true };
+fn plate_comment(fid: Option<&Option<String>>, raw: Option<&str>, arch: u32) -> Result<Option<String>, ()> {
+    let ctx = crate::mdmang::Context { arch, is_function: true };
     let demangled = match raw.map(|r| crate::mdmang::microsoft_demangle(r, ctx)) {
         Some(Err(e)) if e.is_not_ported() => return Err(()),
         Some(Ok(Some(d))) if !d.original.is_empty() => Some(d.original),
@@ -1402,24 +1590,27 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u64, Applied>, prot
     let mut exports: HashMap<u64, &str> = img.exports.iter().map(|(a, n)| (*a, n.as_str())).collect();
     // ELF: the symbol tables name every function, local ones too (ElfProgramBuilder), ahead of
     // the names of the entries
-    exports.extend(img.elf_funcs.iter().map(|(a, n)| (*a, n.as_str())));
+    // (a function of a PE's exception directory has no name)
+    exports.extend(img.elf_funcs.iter().filter(|(_, n)| !n.is_empty()).map(|(a, n)| (*a, n.as_str())));
     let mut funcs: BTreeMap<u64, Func> = BTreeMap::new();
     for &f in &an.funcs {
         let mut func = Func { name: format!("FUN_{f:08x}"), ..Func::default() };
         // the PDB's name; a public symbol's only where nothing else has one
         let debug = img.pdb.as_deref().and_then(|p| p.functions.get(&f)).map(|d| &d.name);
-        if let Some(PdbName::Path(ns, name)) = debug {
+        let entry = is_entry(img, f);
+        if let Some(PdbName::Path(ns, name)) = debug.filter(|_| !entry) {
             (func.name, func.ns) = (name.clone(), ns.clone());
             funcs.insert(f, func);
             continue;
         }
         let public = debug.and_then(|n| if let PdbName::Raw(n) = n { Some(n.as_str()) } else { None });
         let raw = exports.get(&f).copied().or(public).or_else(|| fid.get(&f).map(|a| a.name.as_str()));
-        if let Some(raw) = raw {
-            func.name_from(raw, img.is_elf());
+        // `entry` is a label only: the function can be a thunk
+        if let Some(raw) = raw.filter(|_| !entry) {
+            func.name_from(raw, ms_arch(img));
             // a C++ name only the PDB has: the demangled one, without the signature of its mangling
-            if func.underived && public == Some(raw) {
-                (func.ns, func.name) = pdb_data_name(&PdbName::Raw(raw.into()), None);
+            if cpp_name(raw) && public == Some(raw) {
+                (func.ns, func.name) = pdb_data_name(&PdbName::Raw(raw.into()), None, 8 * img.ptr_size());
             }
         } else if let Some(&mark) = an.thunks.get(&f).filter(|t| t.is_none_or(|t| t != f && an.funcs.contains(&t))) {
             // the mark of the store wins (`Project::thunked`)
@@ -1443,11 +1634,15 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u64, Applied>, prot
                 func.thunked = an.stored_thunk(f);
             }
         }
+        if entry {
+            func.name = "entry".into();
+        }
         // the label of a labelled start pattern is the primary symbol, ahead of Function ID's
         // name (`Analysis::start_labels`); a symbol that has the label in its name keeps it
         // (`setFunctionLabel`, FunctionStartAnalyzer.java:356-361)
         if let Some(label) = an.start_labels.get(&f).map(String::as_str) {
-            if func.name != label && !exports.get(&f).is_some_and(|e| e.contains(label)) {
+            let symbol = if entry { Some("entry") } else { exports.get(&f).copied() };
+            if func.name != label && !symbol.is_some_and(|e| e.contains(label)) {
                 func.name = label.to_string();
             }
         }
@@ -1456,6 +1651,13 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u64, Applied>, prot
     // a thunk takes the name of the function at the end of its chain, `thunk_` before a
     // default one
     let entries: Vec<u64> = funcs.keys().copied().collect();
+    // each function of a chain is asked for a name of its own in turn (FunctionSymbol.doGetName,
+    // doGetParentNamespace): a chain through the loader's `entry` has that name, without a namespace.
+    // Found before the loop, which shortens the chains
+    let label = img.entry.filter(|&e| is_entry(img, e)).and_then(|e| Some((e, funcs.get(&e)?.name.clone())));
+    let through = |f: u64, e: u64| std::iter::successors(Some(f), |t| funcs[t].thunked).take(17).any(|t| t == e);
+    let labelled: Option<(BTreeSet<u64>, String)> =
+        label.map(|(e, name)| (entries.iter().copied().filter(|&f| through(f, e)).collect(), name));
     for f in entries {
         let (mut t, mut hops) = (f, 0);
         while let Some(next) = funcs[&t].thunked.filter(|_| hops < 16) {
@@ -1477,11 +1679,33 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u64, Applied>, prot
             me.name = raw.clone();
             // a name the archive has stays as it is (`_cexit`); the demangler has the others
             if !protos.by_name.contains_key(raw) {
-                me.name_from(raw, img.is_elf());
+                me.name_from(raw, ms_arch(img));
             }
+        }
+        if let Some((_, name)) = labelled.as_ref().filter(|(of, _)| of.contains(&f)) {
+            let me = funcs.get_mut(&f).unwrap();
+            (me.name, me.ns) = (name.clone(), Vec::new());
         }
     }
     funcs
+}
+
+/// Whether the loader's label `entry` (PeLoader.java:769) is the primary symbol of the function `f`:
+/// ahead of Function ID's name, behind an export's, which the loader makes first. A PDB's symbol takes
+/// its place with a signature, a namespace or a mangled name; a public C name does not
+/// (`DefaultPdbApplicator.createSymbolInternal`).
+// lean: a 32-bit PE is without it, in the facts and in `--functions`. Upgrade: drop the test of the
+// pointer size
+fn is_entry(img: &Image, f: u64) -> bool {
+    let of_pdb = |d: &crate::pdb::applied::Function| match &d.name {
+        PdbName::Path(ns, _) => d.signature.is_some() || !ns.is_empty(),
+        PdbName::Raw(raw) => raw.starts_with('?'),
+    };
+    img.entry == Some(f)
+        && !img.is_elf()
+        && img.ptr_size() == 8
+        && !img.exports.iter().any(|e| e.0 == f)
+        && !img.pdb.as_deref().and_then(|p| p.functions.get(&f)).is_some_and(of_pdb)
 }
 
 /// Java's CALL_RETURN flow override at the instruction `i` at `a`, of function `f`: a jump to another
@@ -1627,8 +1851,12 @@ impl Exports {
 
 /// The purge the loader gave the external function of an import slot (`Exports::purge`).
 /// `Err`: not derived, without the libraries' tables (`--exports`) or where `purge` is not
-/// ported.
+/// ported, and in a 64-bit program, where the prototype of an import is not derived at all
+/// (`windows_vs12_64`, the archive of a 64-bit program, is not read).
 fn loader_purge(img: &Image, exports: Option<&Exports>, slot: u64) -> Result<Option<u32>, ()> {
+    if img.ptr_size() == 8 {
+        return Err(());
+    }
     let (Some(exports), Some((library, name))) = (exports, img.imports.get(&slot)) else { return Err(()) };
     exports.purge(library, name)
 }
@@ -1773,19 +2001,22 @@ fn dwarf_signature<'a>(
 /// X86 Function Callee Purge gave the function at its turn (`Inputs::purges`), which only a
 /// function of auto-analysis has. A thunk has its target's.
 pub fn call_purges(img: &Image, an: &Analysis, inputs: &Inputs) -> HashMap<u64, u32> {
+    // x86-64: every model of both compiler specs has the extrapop 8
+    if img.ptr_size() == 8 {
+        return HashMap::new();
+    }
     let none = Protos::default();
     let protos = inputs.protos.unwrap_or(&none);
     // the prototype of the function itself comes after its symbols
     let proto_purge = |name: &str| {
-        // x86-64: no purge from a prototype (every model of x86-64-gcc.cspec has an extrapop)
-        let xml = protos.by_name.get(name).filter(|_| !img.is_elf())?;
+        let xml = protos.by_name.get(name)?;
         let at = xml.find("</localdb><prototype extrapop=\"")? + "</localdb><prototype extrapop=\"".len();
         xml[at..].split('"').next()?.parse::<u32>().ok()?.checked_sub(4)
     };
     let mut out = HashMap::new();
     for (&slot, (_, name)) in &img.imports {
         // without a prototype, the purge the loader gave the external function
-        let loader = || loader_purge(img, inputs.exports, slot).ok().flatten().filter(|_| !img.is_elf());
+        let loader = || loader_purge(img, inputs.exports, slot).ok().flatten();
         if let Some(n) = proto_purge(name).or_else(loader) {
             out.insert(slot, n);
         }
@@ -1821,8 +2052,9 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         fixups: callfixups(cspec),
         underived: BTreeSet::new(),
         types: BTreeSet::new(),
-        core: core_ids(if img.is_elf() { CORE_TYPES64 } else { CORE_TYPES }),
+        core: core_ids(core_types(img)),
         ptr: img.ptr_size().into(),
+        teb: teb_block(img),
         dwarf_types,
         dwarf_bad: bad_types(dwarf_types),
         ns_ids: HashMap::new(),
@@ -1908,7 +2140,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     let (eh_pre, eh_post) = crate::gccexcept::comments(eh_sites.unwrap_or(&[]), unit, pre0);
 
     writeln!(out, "ghidra-rs-facts 2")?;
-    writeln!(out, "coretypes\t{}", (if img.is_elf() { CORE_TYPES64 } else { CORE_TYPES }).trim_end())?;
+    writeln!(out, "coretypes\t{}", core_types(img).trim_end())?;
 
     // every address something refers to, in the order of the functions and their instructions
     let mut targets: BTreeMap<u64, Target> = BTreeMap::new();
@@ -1963,7 +2195,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
             for &(x, size, write, known) in &fold.data {
                 if img.block_of(x).is_none() {
                     // the TEB block (PE) is memory
-                    if known && (img.is_elf() || !(TEB.0..=TEB.0 + (TEB.1 - 1)).contains(&x)) {
+                    if known && ex.teb.is_none_or(|(at, size)| !(at..at + size).contains(&x)) {
                         outside.insert(x);
                     }
                     continue;
@@ -1992,8 +2224,8 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         writeln!(out, "block\t{:x}\t{last:x}\t{}", s.addr, if ex.writable(s.addr) { "w" } else { "r" })?;
     }
     // the TEB block is the Windows x86 Thread Environment Block analyzer's (PE only)
-    if !img.is_elf() {
-        writeln!(out, "block\t{:x}\t{:x}\tw", TEB.0, TEB.0 + (TEB.1 - 1))?;
+    if let Some((at, size)) = ex.teb {
+        writeln!(out, "block\t{at:x}\t{:x}\tw", at + (size - 1))?;
     }
     // ELF: the EXTERNAL block, writable (ElfProgramBuilder.java:1553-1557)
     if let Some((first, last)) = img.external_block {
@@ -2008,8 +2240,9 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     // functions
     let (_, regs) = sl.registers();
     let mut sets: Vec<(u64, u32, u64)> = Vec::new();
+    let segment = if ex.ptr == 8 { "GS_OFFSET" } else { "FS_OFFSET" };
     for (name, val) in
-        sl.tracked.iter().map(|(n, v)| (n.as_str(), *v as u64)).chain((!img.is_elf()).then_some(("FS_OFFSET", TEB.0)))
+        sl.tracked.iter().map(|(n, v)| (n.as_str(), *v as u64)).chain(ex.teb.map(|(at, _)| (segment, at)))
     {
         if let Some(r) = regs.iter().find(|r| r.0 == name) {
             sets.push((r.1, r.2, val));
@@ -2127,7 +2360,10 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         }
         let proto = sig.as_ref().and_then(|s| s.as_ref().ok()).copied();
         let noreturn = noreturn || proto.is_some_and(|p| p.0.noreturn);
-        let debug = img.pdb.as_deref().and_then(|p| p.functions.get(&f)).and_then(|d| d.signature.as_ref());
+        // lean: a signature of the PDB is written with 4-byte pointers, so in a 64-bit program its function
+        // is not derived. Upgrade: `pdb::applied` for 64 bits
+        let signed = img.pdb.as_deref().and_then(|p| p.functions.get(&f)).and_then(|d| d.signature.as_ref());
+        let debug = signed.filter(|_| ex.ptr == 4);
         let xml = match debug {
             Some(Ok(text)) => ex.pdb_function_xml(text, &shown, f, size, noreturn, &locals),
             _ => ex.function_xml(&shown, f, size, purge, noreturn, &locals, archive_proto, proto),
@@ -2201,7 +2437,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
             }
         }
         if (dw.is_some() && !dwarf_ok)
-            || debug.is_some_and(|d| d.is_err() || types_ok.is_err())
+            || signed.is_some_and(|d| ex.ptr == 8 || d.is_err() || types_ok.is_err())
             || (dw.is_none() && func.underived)
             || def.is_err()
             || (!img.is_elf() && loader.is_err())
@@ -2255,6 +2491,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
                         _ => None,
                     })
                     .or(fid.get(&f).map(|a| a.name.as_str())),
+                8 * img.ptr_size(),
             ),
         };
         // the exception tables not read: no function's comments are known
@@ -2304,7 +2541,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         }
         let mut func = Func { name: raw.clone(), import: Some(slot), ..Func::default() };
         if !ex.protos.by_name.contains_key(raw) {
-            func.name_from(raw, img.is_elf());
+            func.name_from(raw, ms_arch(img));
         }
         let name = &func.name;
         let sym = format!(
@@ -2342,7 +2579,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     for x in img.externals.iter().filter(|x| x.func) {
         let a = x.addr;
         let mut func = Func::default();
-        func.name_from(&x.name, true);
+        func.name_from(&x.name, None);
         let def = archived(&ex, Some(a), &func.name);
         let proto = def.unwrap_or(None).map(|d| (d, false));
         let xml = ex.function_xml(&func, a, 1, None, ext_noreturn.contains(&a), "", proto, None);
@@ -2467,7 +2704,13 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
                 continue;
             }
             Some(Err(())) => {
-                ex.underived.insert((a, Underived::Label));
+                if ex.ptr == 8 {
+                    covered = a + an.rtti.data[&a].size(ex.ptr).max(1);
+                    ex.underived.insert((a, Underived::Data(covered - 1)));
+                    defined.push((a, covered));
+                } else {
+                    ex.underived.insert((a, Underived::Label));
+                }
                 continue;
             }
             None => {}
@@ -2479,11 +2722,18 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         let debug = debug.and_then(|d| d.get(&a));
         let of_type =
             debug.and_then(|d| Some((d, d.ty.as_ref()?))).filter(|(_, t)| !under_rtti(an, ex.ptr, (a, a + t.1)));
+        if let Some((_, (_, size))) = of_type.filter(|_| ex.ptr == 8) {
+            // the types of the PDB are written with 4-byte pointers, as its signatures
+            covered = a + (*size).max(1);
+            ex.underived.insert((a, Underived::Data(covered - 1)));
+            defined.push((a, covered));
+            continue;
+        }
         if let Some((d, (ty, size))) = of_type {
             if ex.note_types(ty).is_err() {
                 ex.underived.insert((a, Underived::Label));
             }
-            let (ns, name) = pdb_data_name(&d.name, None);
+            let (ns, name) = pdb_data_name(&d.name, None, 8 * img.ptr_size());
             let doc = format!("<doc id=\"0x{:x}\">", ex.ns_id(&ns));
             let sym = ex.symbol_xml(&name, a, *size, ty).replacen("<doc id=\"0x0\">", &doc, 1);
             writeln!(out, "data\t{a:x}\t{size}\t{sym}")?;
@@ -2555,7 +2805,16 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
                 };
                 (name, ex.ptr, pointer.clone())
             }
-            Some(Def::Ptr(to)) => (format!("PTR_{}_{a:08x}", pointee_name(&ex, &defs, &rtti, *to)), 4, pointer.clone()),
+            Some(Def::Ptr(to)) if ex.ptr == 8 && matches!(rtti.get(to), Some(Err(()))) => {
+                // named after RTTI data whose name is not derived
+                covered = a + ex.ptr;
+                ex.underived.insert((a, Underived::Data(covered - 1)));
+                defined.push((a, covered));
+                continue;
+            }
+            Some(Def::Ptr(to)) => {
+                (format!("PTR_{}_{a:08x}", pointee_name(&ex, &defs, &rtti, *to)), ex.ptr, pointer.clone())
+            }
             Some(Def::Str { len, wide, label }) => {
                 let (elem, n) = if *wide { ("wchar_t", len / 2) } else { ("char", *len) };
                 let ty = format!(
@@ -2574,7 +2833,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
             None => (format!("DAT_{a:08x}"), 1, undefined.clone()),
         };
         let (ns, name) = match debug {
-            Some(d) => pdb_data_name(&d.name, def),
+            Some(d) => pdb_data_name(&d.name, def, 8 * img.ptr_size()),
             None => (Vec::new(), name),
         };
         let doc = format!("<doc id=\"0x{:x}\">", ex.ns_id(&ns));
@@ -2589,8 +2848,8 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     // the fields of the TEB block (`ThreadEnvironmentBlock.createBlocksAndSymbols`,
     // java:793-815): the block's bytes are zero, so a character array is an empty string, and
     // `Self` is marked constant (`markDataAsConstant`)
-    if !img.is_elf() {
-        for (a, size, name, ty) in teb_fields() {
+    if let Some((teb, _)) = ex.teb {
+        for (a, size, name, ty) in teb_fields(teb, ex.ptr) {
             if ty.contains("char") {
                 writeln!(out, "string\t{a:x}\t{size}\t0")?;
             }
@@ -2637,7 +2896,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         writeln!(out, "ns\t{id:x}\t{x}</parent>")?;
     }
     for (a, what) in &ex.underived {
-        writeln!(out, "underived\t{a:x}\t{}", what.word())?;
+        writeln!(out, "underived\t{a:x}\t{what}")?;
     }
     for id in &ex.types {
         match (ex.protos.types.get(id), dwarf_types.get(id)) {
@@ -2648,13 +2907,14 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     if !ex.types.contains(UNDEFINED.0) {
         writeln!(out, "type\t{}\t{}", UNDEFINED.0, UNDEFINED.1)?;
     }
-    if !rtti.is_empty() {
+    if !rtti.is_empty() && ex.ptr == 4 {
         for (_, id, rec) in RTTI_TYPES {
             writeln!(out, "type\t{id}\t{}", rec.replace("DWORD", DWORD))?;
         }
     }
-    if !img.is_elf() {
+    if ex.teb.is_some() {
         for (id, rec) in TEB_TYPES.iter().filter(|t| !ex.types.contains(t.0)) {
+            let rec = if ex.ptr == 8 && *id == CLIENT_ID_ID { CLIENT_ID64 } else { rec };
             writeln!(out, "type\t{id}\t{rec}")?;
         }
     }
@@ -2662,8 +2922,8 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
 }
 
 /// The namespaces and the name the data of a PDB symbol has: a mangled name as the Demangler analyzer
-/// leaves it, a string's by its text (`DemangledString`).
-fn pdb_data_name(name: &PdbName, def: Option<&Def>) -> (Vec<String>, String) {
+/// leaves it, a string's by its text (`DemangledString`). `arch`: as `ms_arch`.
+fn pdb_data_name(name: &PdbName, def: Option<&Def>, arch: u32) -> (Vec<String>, String) {
     let raw = match name {
         PdbName::Path(ns, name) => return (ns.clone(), name.clone()),
         PdbName::Raw(raw) => raw,
@@ -2671,7 +2931,7 @@ fn pdb_data_name(name: &PdbName, def: Option<&Def>) -> (Vec<String>, String) {
     if let (true, Some(Def::Str { label, .. })) = (raw.starts_with("??_C@"), def) {
         return (Vec::new(), label.clone());
     }
-    let ctx = crate::mdmang::Context { arch: 32, is_function: false };
+    let ctx = crate::mdmang::Context { arch, is_function: false };
     match crate::mdmang::microsoft_demangle(raw, ctx) {
         Ok(Some(d)) if raw.starts_with('?') => {
             let ns = d.namespace.iter().rev().map(|n| ensure_name_length(&n.name)).collect();
@@ -2681,19 +2941,21 @@ fn pdb_data_name(name: &PdbName, def: Option<&Def>) -> (Vec<String>, String) {
     }
 }
 
-/// The name a function has by the PDB: of its own symbol, else of a public one, as the facts have it.
+/// The name a function of the PDB has: of its own symbol, else of a public one, as the facts have it
+/// (`entry` where the loader's label stays in front, `is_entry`).
 pub(crate) fn pdb_function_name(img: &Image, f: u64) -> Option<String> {
-    Some(function_name(&img.pdb.as_deref()?.functions.get(&f)?.name))
+    let function = img.pdb.as_deref()?.functions.get(&f)?;
+    Some(if is_entry(img, f) { "entry".into() } else { function_name(&function.name, 8 * img.ptr_size()) })
 }
 
-fn function_name(name: &PdbName) -> String {
+fn function_name(name: &PdbName, arch: u32) -> String {
     let mut func = Func::default();
     if let PdbName::Raw(raw) = name {
-        func.name_from(raw, false);
+        func.name_from(raw, Some(arch));
     }
     let (ns, name) = match name {
-        PdbName::Raw(_) if !func.underived => (func.ns, func.name),
-        _ => pdb_data_name(name, None),
+        PdbName::Raw(raw) if !cpp_name(raw) => (func.ns, func.name),
+        _ => pdb_data_name(name, None, arch),
     };
     ns.into_iter().chain([name]).collect::<Vec<_>>().join("::")
 }
@@ -2717,7 +2979,7 @@ fn pointee_name(
         return rec.name.strip_suffix(&format!("_{to:08x}")).unwrap_or(&rec.name).to_string();
     }
     if let Some(d) = ex.img.pdb.as_deref().and_then(|p| p.data.get(&to)) {
-        return pdb_data_name(&d.name, defs.get(&to)).1;
+        return pdb_data_name(&d.name, defs.get(&to), 8 * ex.img.ptr_size()).1;
     }
     match defs.get(&to) {
         _ if ex.an.insns.contains_key(&to) => "LAB".into(),
@@ -2734,12 +2996,107 @@ mod tests {
     /// The names of `--functions` are those of the facts.
     #[test]
     fn the_names_of_public_symbols() {
-        let name = |raw: &str| function_name(&PdbName::Raw(raw.into()));
+        let name = |raw: &str| function_name(&PdbName::Raw(raw.into()), 32);
         assert_eq!([name("_main"), name("@Fast@8"), name("?f@ns@@YAHXZ")], ["main", "Fast", "ns::f"]);
         // `_Init@8` stays, as in the facts
         let mut f = Func::default();
-        f.named("_Init@8");
+        f.named("_Init@8", 32);
         assert_eq!((f.name.as_str(), name("_Init@8").as_str()), ("_Init@8", "_Init@8"));
+        // 64 bits: only `__vectorcall` decorates a C name, and its prototype is not derived
+        for (raw, shown, underived) in [
+            ("_main", "_main", false),
+            ("@Fast@8", "@Fast@8", false),
+            ("_Init@8", "_Init@8", false),
+            ("Vec@@16", "Vec", true),
+        ] {
+            let mut f = Func::default();
+            f.named(raw, 64);
+            assert_eq!((f.name.as_str(), f.model, f.underived), (shown, None, underived));
+            assert_eq!(function_name(&PdbName::Raw(raw.into()), 64), shown);
+        }
+    }
+
+    /// A 64-bit program at 0x140001000 whose entry point is a jump to the function at 0x140001010, with data
+    /// at 0x140002000 the code reads, and a PDB with these names.
+    fn entry_that_jumps(entry: Option<PdbName>) -> (Image, Sleigh) {
+        let lang = &crate::lang::x86::X86_64_WIN;
+        let sl = lang.load_sleigh(&lang.sla_path()).unwrap();
+        let section = |name: &str, exec, addr, data| crate::analysis::Section {
+            name: name.into(),
+            exec,
+            readonly: true,
+            zero_tail: 0,
+            addr,
+            data,
+        };
+        let mut text = vec![0xcc; 0x20];
+        text[..5].copy_from_slice(&[0xe9, 0x0b, 0, 0, 0]); // JMP 0x140001010
+        text[0x10..0x17].copy_from_slice(&[0x8b, 5, 0xea, 0x0f, 0, 0, 0xc3]); // MOV EAX,[0x140002000]; RET
+        let sections =
+            vec![section(".text", true, 0x1_4000_1000, text), section(".rdata", false, 0x1_4000_2000, vec![0; 0x20])];
+        let function = |name| crate::pdb::applied::Function { name, signature: None, noreturn: false, purge: None };
+        let mut pdb = crate::pdb::applied::Applied::default();
+        pdb.functions.extend(entry.map(|n| (0x1_4000_1000, function(n))));
+        pdb.functions.insert(0x1_4000_1010, function(PdbName::Raw("Vec@@16".into())));
+        let ty = Some(("<typeref name=\"node\" id=\"0x1\"/>".to_string(), 16));
+        let name = PdbName::Path(Vec::new(), "g_node".into());
+        pdb.data.insert(0x1_4000_2000, crate::pdb::applied::Data { name, ty, mangled: None });
+        let img = Image { sections, lang, entry: Some(0x1_4000_1000), pdb: Some(pdb.into()), ..Image::default() };
+        (img, sl)
+    }
+
+    /// The entry point of a 64-bit program that is only a jump is a thunk named `entry`, also over a public C
+    /// name of the PDB; a `__vectorcall` name of the PDB is without its `@@16`, and typed data of the PDB is
+    /// not derived, to its last byte.
+    #[test]
+    fn a_64_bit_entry_that_is_a_jump() {
+        let raw = |n: &str| Some(PdbName::Raw(n.into()));
+        for (pdb, name) in [(None, "entry"), (raw("mainCRTStartup"), "entry"), (raw("?start@@YAHXZ"), "start")] {
+            let (img, sl) = entry_that_jumps(pdb.clone());
+            let an = Analysis::run(&img, &sl, &[0x1_4000_1000, 0x1_4000_1010], true).unwrap();
+            let funcs = name_functions(&img, &an, &BTreeMap::new(), &Protos::default());
+            assert_eq!(funcs[&0x1_4000_1000].name, name);
+            assert_eq!(pdb_function_name(&img, 0x1_4000_1000), pdb.map(|_| name.to_string()));
+            assert_eq!(funcs[&0x1_4000_1010].name, "Vec");
+            assert_eq!(pdb_function_name(&img, 0x1_4000_1010).as_deref(), Some("Vec"));
+            let out = facts(&img, &an, &sl);
+            assert!(out.contains("underived\t140002000\tdata\t14000200f\n"), "{out}");
+            if name == "entry" {
+                assert_eq!(funcs[&0x1_4000_1000].thunked, Some(0x1_4000_1010));
+                assert!(call_returns(&img, &an, &BTreeMap::new()).is_empty());
+                assert!(out.contains("label\t140001000\tentry") && !out.contains("override\t"), "{out}");
+            }
+        }
+    }
+
+    /// A thunk of the entry point is named `entry` as that is, whichever comes first, with the prototype of
+    /// the end of the chain: a function, or an import.
+    #[test]
+    fn a_thunk_of_a_64_bit_entry_that_is_a_jump() {
+        let (below, entry, above, end, slot) =
+            (0x1_4000_1000, 0x1_4000_1010, 0x1_4000_1020, 0x1_4000_1030, 0x1_4000_2000);
+        for import in [false, true] {
+            let (mut img, sl) = entry_that_jumps(None);
+            let mut text = vec![0xcc; 0x40];
+            text[..5].copy_from_slice(&[0xe9, 0x0b, 0, 0, 0]); // JMP entry
+            text[0x10..0x15].copy_from_slice(&[0xe9, 0x1b, 0, 0, 0]); // JMP end
+            text[0x20..0x25].copy_from_slice(&[0xe9, 0xeb, 0xff, 0xff, 0xff]); // JMP entry
+            if import {
+                text[0x30..0x36].copy_from_slice(&[0xff, 0x25, 0xca, 0x0f, 0, 0]); // JMP [slot]
+                img.imports.insert(slot, ("a.dll".into(), "Far".into()));
+            } else {
+                text[0x30..0x33].copy_from_slice(&[0x31, 0xc0, 0xc3]); // XOR EAX,EAX; RET
+            }
+            img.sections[0].data = text;
+            (img.entry, img.pdb) = (Some(entry), None);
+            let an = Analysis::run(&img, &sl, &[below, entry, above, end], true).unwrap();
+            let funcs = name_functions(&img, &an, &BTreeMap::new(), &Protos::default());
+            assert_eq!(funcs[&end].name, if import { "Far" } else { "FUN_140001030" });
+            for f in [below, entry, above] {
+                assert_eq!((funcs[&f].name.as_str(), funcs[&f].ns.len()), ("entry", 0), "{f:x}");
+                assert_eq!((funcs[&f].thunked, funcs[&f].import), (Some(end), import.then_some(slot)), "{f:x}");
+            }
+        }
     }
 
     /// The demangler at a function: `_initterm` is the C function `initterm`, `_CIpow` stays.
@@ -2750,9 +3107,9 @@ mod tests {
         assert!(!cdecl_c_name("_CIpow"));
         assert!(!cdecl_c_name("_CIacos"));
         let mut f = Func::default();
-        f.named("_CIpow");
+        f.named("_CIpow", 32);
         assert_eq!((f.name.as_str(), f.model), ("_CIpow", None));
-        f.named("_initterm");
+        f.named("_initterm", 32);
         assert_eq!((f.name.as_str(), f.model), ("initterm", Some("__cdecl")));
     }
 
@@ -2863,7 +3220,7 @@ mod tests {
 
     #[test]
     fn teb_fields_as_java_lays_them_down_for_windows_7() {
-        let fields: Vec<_> = teb_fields().collect();
+        let fields: Vec<_> = teb_fields(TEB.0, 4).collect();
         let at = |name: &str| fields.iter().find(|f| f.2 == name).map(|f| (f.0, f.1, f.3.as_str()));
         let ptr = "<type name=\"\" metatype=\"ptr\" size=\"4\"><void/></type>";
         assert_eq!(at("ThreadLocalStoragePointer"), Some((0xffdf_f02c, 4, ptr)));
@@ -2878,6 +3235,53 @@ mod tests {
         // in the order of the addresses, none over the one after it or the block's end
         assert!(fields.windows(2).all(|w| w[0].0 + w[0].1 <= w[1].0));
         assert!(fields.last().is_some_and(|f| f.0 + f.1 <= TEB.0 + TEB.1));
+    }
+
+    /// A 64-bit program: the TEB block, its fields and `GS_OFFSET` where the compiler is Visual
+    /// Studio's; memory above the block keeps its own permissions; a block in its place moves it
+    /// behind the last one.
+    #[test]
+    fn the_teb_of_a_64_bit_program() {
+        let lang = &crate::lang::x86::X86_64_WIN;
+        let sl = lang.load_sleigh(&lang.sla_path()).unwrap();
+        // the DOS stub of a linker and a "Rich" header in front of the PE header at 0x100
+        let mut headers = vec![0; 0x200];
+        headers[0x3c..0x40].copy_from_slice(&0x100u32.to_le_bytes());
+        headers[0x40..0x4e]
+            .copy_from_slice(&[0x0e, 0x1f, 0xba, 0x0e, 0, 0xb4, 9, 0xcd, 0x21, 0xb8, 1, 0x4c, 0xcd, 0x21]);
+        headers[0x80..0x88].copy_from_slice(&[0x44 ^ 1, 0x61, 0x6e, 0x53, 1, 0, 0, 0]);
+        let image = |headers: &[u8], far: u64| {
+            let section = |name: &str, exec, addr, data| crate::analysis::Section {
+                name: name.into(),
+                exec,
+                readonly: true,
+                zero_tail: 0,
+                addr,
+                data,
+            };
+            let sections = vec![
+                section("Headers", false, 0x1_4000_0000, headers.to_vec()),
+                section(".text", true, 0x1_4000_1000, vec![0xc3]),
+                section(".far", false, far, vec![0; 0x10]),
+            ];
+            Image { sections, lang, ..Image::default() }
+        };
+        let text = |img: &Image| facts(img, &Analysis::run(img, &sl, &[0x1_4000_1000], true).unwrap(), &sl);
+        let img = image(&headers, 0xff_0000_2000);
+        let out = text(&img);
+        assert!(out.contains("block\tff00000000\tff0000184f\tw\n"));
+        assert!(out.contains("block\tff00002000\tff0000200f\tr\n"), "not every address above the TEB is writable");
+        assert!(out.contains("offset=\"0x118\" size=\"8\" val=\"0xff00000000\""), "GS_OFFSET");
+        assert!(out.contains("data\tff00000060\t8\t") && out.contains("name=\"ProcessEnvironmentBlock\""));
+        assert!(out.contains("<prototype extrapop=\"8\" model=\"unknown\""));
+        let fields: Vec<_> = teb_fields(TEB64.0, 8).collect();
+        assert!(fields.windows(2).all(|w| w[0].0 + w[0].1 <= w[1].0));
+        assert!(fields.last().is_some_and(|f| f.0 + f.1 <= TEB64.0 + TEB64.1));
+        assert_eq!(teb_block(&image(&headers, 0xff_0000_1000)), Some((0xff_0000_1010, 0x1850)));
+        // no compiler told: Java's analyzer does not run
+        let img = image(&[0; 0x200], 0xff_0000_2000);
+        let out = text(&img);
+        assert!(teb_block(&img).is_none() && !out.contains("ff00000000") && !out.contains("ProcessEnvironmentBlock"));
     }
 
     #[test]

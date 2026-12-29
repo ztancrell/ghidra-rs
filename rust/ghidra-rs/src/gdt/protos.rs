@@ -429,9 +429,14 @@ impl<'a> Exporter<'a> {
     // ---- sizes (DataType.getLength, getAlignment of the windows data organization) ----
 
     fn length(&self, t: Ty) -> Result<i32> {
+        self.length_with(t, self.target.pointer_size())
+    }
+
+    /// The length where a pointer without one of its own has `pointer` bytes.
+    fn length_with(&self, t: Ty, pointer: i32) -> Result<i32> {
         let a = match t {
             Ty::Void => return Ok(0),
-            Ty::PtrTo(_) => return Ok(self.target.pointer_size()),
+            Ty::PtrTo(_) => return Ok(pointer),
             Ty::Arch(a) => a,
         };
         if a == DEFAULT_ID {
@@ -439,12 +444,17 @@ impl<'a> Exporter<'a> {
         }
         Ok(match &self.ar.get(a)?.kind {
             Kind::BuiltIn(c) => self.builtin(c)?.size,
-            Kind::Pointer { length, .. } => self.ptr_len(*length),
+            Kind::Pointer { length, .. } if *length < 0 => pointer,
+            Kind::Pointer { length, .. } => i32::from(*length),
             Kind::Array { element, count, element_length } => {
                 // an array longer than an `int` tells has a wrong length in Java, too
-                count.saturating_mul(self.elem_len(*element, *element_length)?)
+                let one = match *element_length {
+                    n if n > 0 => n,
+                    _ => self.length_with(Ty::Arch(*element), pointer)?,
+                };
+                count.saturating_mul(one)
             }
-            Kind::Typedef { base } => self.length(Ty::Arch(*base))?,
+            Kind::Typedef { base } => self.length_with(Ty::Arch(*base), pointer)?,
             // CompositeDB.getLength: an empty composite is 1 byte
             Kind::Composite { length, .. } => (*length).max(1),
             Kind::Enum { size, .. } => *size as i32,
@@ -1239,11 +1249,15 @@ impl<'a> Program<'a> {
         self.within(|ex| ex.function(def))
     }
 
-    /// The reference to a data type and its size.
-    pub fn data(&mut self, ty: i64) -> Result<(String, u64)> {
+    /// The reference to a data type, and its size in a program whose pointers have `pointer` bytes.
+    // lean: the text is a 32-bit program's, also where the size is not. Upgrade: a 64-bit Windows target
+    pub fn data(&mut self, ty: i64, pointer: i32) -> Result<(String, u64)> {
         self.ex.resolve(Ty::Arch(ty))?;
         let n = self.ex.length(Ty::Arch(ty))?;
-        let size = u64::try_from(n).ok().filter(|n| *n > 0).ok_or(format!("data of {n} bytes"))?;
+        let size = u64::try_from(self.ex.length_with(Ty::Arch(ty), pointer)?)
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or(format!("data of {n} bytes"))?;
         let text = self.within(|ex| {
             let mut o = String::new();
             ex.type_ref(&mut o, Ty::Arch(ty), n).map(|()| o)

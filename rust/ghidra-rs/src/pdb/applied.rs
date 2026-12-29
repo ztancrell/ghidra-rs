@@ -56,8 +56,9 @@ fn name(n: &Result<Path>) -> Name {
 }
 
 impl Applied {
-    /// What a 32-bit Windows program takes of a PDB.
-    pub fn new(p: &program::Program) -> Result<Applied> {
+    /// What a Windows program whose pointers have `pointer` bytes takes of a PDB: the sizes of its data are
+    /// that program's, the texts a 32-bit one's.
+    pub fn new(p: &program::Program, pointer: i32) -> Result<Applied> {
         // a record of 20 bytes makes a few hundred bytes of text; the limit is far over that
         let mut ex = protos::Program::new(&p.archive, (64 << 20) + 16 * p.file_size)?;
         let mut out = Applied::default();
@@ -82,7 +83,7 @@ impl Applied {
         }
         for (&a, d) in &p.data {
             // a type without a size (an array without a bound) makes no data
-            let ty = d.ty.and_then(|t| ex.data(t).ok());
+            let ty = d.ty.and_then(|t| ex.data(t, pointer).ok());
             out.data.insert(a, Data { name: name(&d.name), ty, mangled: d.mangled.clone() });
         }
         let texts = out.functions.values().filter_map(|f| f.signature.as_ref()?.as_deref().ok());

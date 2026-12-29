@@ -496,9 +496,9 @@ analyzed; `--abi-callers`, `--store`, `--facts` and `--decomp-prelude` do not ta
 
 A 64-bit PE of x86-64 (PE32+) is loaded as Java's import loads it, with the compiler spec Java
 gives it by its compiler and the functions of its exception directory, and analyzed. `edit`,
-`export`, `--store`, `--abi-callers` and `--facts` take a 32-bit PE only; `--decomp-prelude`
-does not take a PE32+ of the `windows` compiler spec (Superseded: "`--facts` and
-`--decomp-prelude` do not take a PE32+ of the `windows` compiler spec"). An i386 ELF is loaded with its dynamic
+`export`, `--store` and `--abi-callers` take a 32-bit PE only; `--facts` takes a PE32+ of the
+`windows` and `clangwindows` compiler specs, not MinGW's (Superseded: "`--facts` takes a 32-bit PE
+only"); `--decomp-prelude` does not take a PE32+ of the `windows` compiler spec. An i386 ELF is loaded with its dynamic
 relocations and analyzed, no more ([docs/ports/pe64.md](../docs/ports/pe64.md)). Superseded:
 "`analyze <pe32|elf64|...>`" without `pe64` and `i386-elf`.
 
@@ -5214,7 +5214,7 @@ Function ID; mercs2 takes about 55 s with plain discovery and 50 to 130 s with
 | `label` | a function's name at its entry, `LAB_<address>` at an instruction something refers to |
 | `override` | `CALL_RETURN` on a jump to another function (not a thunk's) and on a call of a function that does not return |
 | `type` | the data-types of the archive's prototypes that are used, and `undefined` |
-| `underived <address> <what>` | what this analysis does not derive (new with this slice, below) |
+| `underived <address> <what>` | what this analysis does not derive (new with this slice, below); `underived <first> data <last>` is a range of data (64-bit PE, `docs/ports/pe64.md`) |
 
 **Absent loudly.** What ghidra-rs does not derive is named, and the loader (`Facts::derived`)
 fails when a decompile reads it:

@@ -154,7 +154,7 @@ pub struct Language {
     /// the console and the MCP server load its files (`load file`), and `analyze` takes
     /// `--decomp-prelude` on them
     pub decompiler: bool,
-    /// `analyze` takes `--facts` on its files (and `--decomp-prelude`, as with `decompiler`)
+    /// `analyze` takes `--facts` on its files
     pub facts: bool,
     /// how `analyze` names a file of the language where it refuses `--facts`, `--decomp-prelude`,
     /// `--store` and `--abi-callers`: the file and the step its port is at
