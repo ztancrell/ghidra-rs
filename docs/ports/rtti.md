@@ -181,6 +181,10 @@ Of the seven 64-bit samples of [pe64.md](pe64.md) one differs from `master`: `Mx
 - Time: 117 s, as `master`, one run each: no clear change.
 - Tests: 448 passed, 0 failed, 1 ignored.
 
+**With the PDB support merged in** (`4b1d7e775d`, against a build of `master` at `7886251f8d`; 2026-12-29): C equal to
+Java's 391 of 408 on m500 (`master` 390; `0x42c340` again, no other C differs) and 6 of 7 on m8, the 57 bars the
+same, 491 tests passed. Six PDB samples have the same functions and facts as on `master`; none of them has RTTI.
+
 **Edge cases and hostile files** of an independent review, `--rtti` against Java's listing. Each takes about 0.5 s
 and 230 MB, most of it for the `.sla`, where nothing else is said:
 
