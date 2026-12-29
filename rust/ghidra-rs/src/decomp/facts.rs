@@ -863,7 +863,7 @@ impl Facts {
                 let name_locked = sym.flag("namelock");
                 params.push((
                     sym.int("index").map_err(e)?,
-                    Param { name: sname, storage: Some(storage), ty, name_locked },
+                    Param { name: sname, storage: Some(storage), ty, name_locked, hidden_ret: false },
                 ));
             } else if locked {
                 return Err(unported("a local variable with a locked data-type"));
@@ -933,6 +933,7 @@ impl Facts {
                     storage: storage.filter(|_| types.meta(ty) != Meta::Void),
                     ty,
                     name_locked: false,
+                    hidden_ret: false,
                 },
                 dotdotdot: p.flag("dotdotdot"),
                 output_size_locked: types.meta(ty) == Meta::Unknown,
