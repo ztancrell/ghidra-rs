@@ -150,8 +150,6 @@ impl Analysis {
             return None;
         }
         let ops = sl.pcode(p).ok()?;
-        // lean: x86 alone, where no register wider than a flag has a value at a function's entry
-        // (CreateThunkFunctionCmd.addSetRegisters). Upgrade: the program context's registers
         // the addresses the operands name themselves: a varnode in memory that is no flow
         // target. Java has a DEFAULT reference to each as soon as the instruction is there
         let named: Vec<u64> = ops
@@ -162,10 +160,7 @@ impl Analysis {
                 ins.chain(op.out.as_ref()).filter(|v| v.space == sl.code_space()).map(|v| v.offset)
             })
             .collect();
-        let regs = match img.lang.id.starts_with("x86:") {
-            true => super::RegUse::of(&ops, self.reg_space, sl.code_space()),
-            false => super::RegUse::BAD,
-        };
+        let regs = super::RegUse::of(&ops, self.reg_space, sl.code_space());
         let single = ops.len() == 1; // `Instruction.getPcode`, before any call fixup
         let code = sl.code_space();
         // MIPS: a branch-likely's (and `bc1t`'s) `if (!cond) goto inst_next`
@@ -247,8 +242,14 @@ impl Analysis {
                 Val::C(x) => val(&crate::sleigh::Varnode { space: code, offset: x, size: w }, fold),
                 // memory nothing was stored to holds a symbol of its own (its first value), as
                 // Ghidra keeps an unknown location: `MOV EBP,[ESP+0xc]` is the third argument
+                // a constant 0 read back from a symbolic space is no value, nor is -1 as a 64-bit
+                // value (VarnodeContext.getValue, the `isSymbolicAddr` case, java:515-516: the offset
+                // is a long, so a 4-byte 0xffffffff stays a value)
                 Val::S(b, d) => match fold.mem.iter().find(|m| m.0 == p) {
-                    Some(m) => m.1.map(|v| (v, m.2)),
+                    Some(m) => {
+                        let trusted = |v: &Val| !matches!(v, Val::C(0 | u64::MAX));
+                        m.1.filter(trusted).map(|v| (v, m.2))
+                    }
                     None => Some((
                         Val::S(1 << 63 | (b.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ d as u64) >> 1, 0),
                         Mark::default(),
@@ -708,7 +709,7 @@ impl Analysis {
         owner
     }
 
-    /// Recursive descent from every queued address. Call targets in .text become functions.
+    /// Recursive descent from every queued address. Outside `run` the call targets become functions.
     pub(super) fn descend(
         &mut self,
         img: &Image,
@@ -742,7 +743,7 @@ impl Analysis {
                 owner[o] = 1;
                 owner[o + 1..o + ins.len as usize].fill(2);
                 if let Some(t) = ins.target.filter(|&t| self.is_code(img, t)) {
-                    if ins.flow == Flow::Call {
+                    if ins.flow == Flow::Call && !self.queued {
                         self.funcs.insert(t);
                     }
                     if ins.flow != Flow::Call && owner[(t - self.code_lo) as usize] == 0 {
@@ -760,7 +761,9 @@ impl Analysis {
                 if let Some(t) =
                     ins.computed.filter(|&t| img.lang.const_analyzer && ins.flow == Flow::CallInd && t % 4 == 0)
                 {
-                    self.funcs.insert(t);
+                    if !self.queued {
+                        self.funcs.insert(t);
+                    }
                     queue.push(t);
                 }
                 if ins.flow == Flow::JumpInd {

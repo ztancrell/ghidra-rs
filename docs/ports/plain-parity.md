@@ -541,6 +541,55 @@ byte order, the relocation check in the facts, and the relocation directories Ja
   390 passed, 0 failed, 1 ignored in 22 result lines.
 - Not run again: the 592 DLLs of Wine.
 
+## The rows after the trial merge of wave 2 (2026-12-28, `int-wave2`)
+
+`m3-silent17` (`dfe5f7c883`), `w2-pe64` (`c2e8aed3e8`) and `w2-thunks` (`dec14df7c4`) merged in that order onto
+master `0f7747edaf`, without a conflict; the merged code is `05b73264db`. MacBook: fmt, clippy and the tests;
+desktop: `rust/target/int/all.sh` of the worktree (adapted from the three branches' scripts). The columns of the
+branches are their own runs. Superseded as the current rows: "The rows after the review of the five fixes"
+above, which are master's.
+
+| mercs2 against Java 12.3 | master | `m3-silent17` | `w2-pe64` | `w2-thunks` | merged |
+|---|---|---|---|---|---|
+| tests passed (0 failed, 1 ignored) | 390 | 396 | 402 | 415 | 433 |
+| functions both / Java only / ghidra-rs only | 30,353 / 58 / 331 | master's | master's | 30,367 / 44 / 348 | 30,367 / 44 / 348 |
+| instructions both / Java only / ghidra-rs only | 2,401,679 / 7,280 / 16,589 | master's | master's | 2,401,346 / 7,613 / 16,059 | 2,401,346 / 7,613 / 16,059 |
+| references of 225,248, both / Java only / ghidra-rs only | 214,336 / 10,912 / 13,363 | master's | master's | 214,310 / 10,938 / 13,251 | 214,310 / 10,938 / 13,251 |
+| thunks agree / only Java / only ghidra-rs / other target | 2,013 / 36 / 26 / 194 | not run | not run | 2,040 / 10 / 25 / 194 | 2,040 / 10 / 25 / 194 |
+| C identical, fair (of 408) | 386 | 388 | not run | 387 | 389 |
+| C identical, project 12.3 / 12.2 (of 499) | 266 / 262 | 268 / 264 | not run | 266 / 262 | 268 / 264 |
+| C identical with Java's facts (of 408; M8) | 405; 7 of 7 | 405; 7 of 7 | not run | not run | 405; 7 of 7 |
+| fair facts: `func` equal of 30,631 | 29,186 | 29,203 | not run | 29,263 | 29,280 |
+| fair facts: `data` equal of 294,863 | 262,797 | 262,831 | not run | 262,752 | 262,786 |
+
+- **The merged code is `w2-thunks` on mercs2's discovery and `m3-silent17` on top in the facts.** The purges of
+  mercs2, `ls` and `ls` AArch64 and the references of the two `ls` are byte for byte those of `w2-thunks`, and so
+  are mercs2's references against a build of that branch. No function of mercs2 differs from `w2-thunks`.
+- **C rows.** Fair 389 = master's 386, plus 0x40ad80 (`w2-thunks`) and 0x40ff50, 0x5cdfe0, 0x5dce80
+  (`m3-silent17`), less 0x72fcc0 (`m3-silent17`, [c-silent.md](c-silent.md)). No function that is equal on
+  `m3-silent17` differs; against `w2-thunks` only 0x72fcc0. The project rows gain 0x5cdfe0 and 0x5dce80 and lose
+  none. Of the 79 functions outside M500 of `m3-silent17` none is worse than on master; 62 print Java's C.
+- **`data` records.** 262,786 equal: 34 more than `w2-thunks`, as `m3-silent17` has 34 more than master; 45 fewer
+  than `m3-silent17` alone, which is what `w2-thunks` has fewer than master (262,752 against 262,797). The cause
+  of those 45 lies in `w2-thunks` and was not looked for. Of the sizes that change from `w2-thunks` to the merged
+  code, 92 become Java's, 8 were Java's and 7 are neither: the numbers of `m3-silent17` against master.
+- **Lost against master**, all known from the branches: the functions 0x255f930 and 0x1fa79c8 of Java and 463 of
+  its instructions (`w2-thunks`, [thunks.md](thunks.md)); 0x72fcc0 on the fair row; one reference of the armhf
+  `ls` and twelve of the RISC-V `hello-go` (`m3-silent17`). On the 15 other binaries the references differ from
+  a build of `w2-thunks` by exactly those 13 lines.
+- **The PE32+ and i386 samples** ([pe64.md](pe64.md)): the seven PE32+ files and the three i386 ELF files have
+  the purges and references of a build of `w2-pe64`, byte for byte, and the same counts against Java
+  (`hello-mingw.exe` 83 / 15 / 0, `MxGame2021.exe` 402 / 1 / 0, `winver.exe` 17 / 0 / 0, `msvcrt.dll`
+  2,640 / 4 / 1, `shapes-mingw.dll` 60 / 13 / 0, `steam_api64.dll` 1,109 / 0 / 0, `ws2_32.dll` 367 / 3 / 1;
+  19 / 8 / 0, 20 / 7 / 0 and 146 / 22 / 0). The thunk analyzers and the entry points held back change nothing
+  on them. The two i386 files of the review have Java's bytes; the crafted files load or fail as on the branch.
+- The 19 lines of `tools/start-search-check.sh` and the thunks of 13 samples are those of `w2-thunks`. The 57 m8
+  bars are master's. One thread and many write the same references and purges (mercs2: 227,561 and 30,715
+  lines).
+- Not run on the merged code: the damaged files and the build with overflow checks of `w2-pe64`, its files with
+  RELR, the 22 files against a build of master, the 592 DLLs of Wine, and the store sessions of `w2-thunks`
+  beyond the tests.
+
 ## After the last review fixes (`2eb99d6bd2`)
 
 Desktop, 2026-12-24. The fixes: one no-return flag for a function and its thunks, live and on replay of a
@@ -616,6 +665,10 @@ The 20 M500 functions between the fair row and its ceiling, and the one of M8, b
 | a callee Java has no function at (`func_0x00445750`) | 1 | 0x442c90 | `ClearFlowAndRepairCmd`: Java's listing has 0x445744-0x44586f undefined | not traced |
 | a function this build no longer makes | 1 | 0x740900 | `ClearFlowAndRepairCmd` | made again in own discovery (2026-12-24, "The 165 functions only Java makes, by cause": Java reaches its caller through a pointer in `.securom`, and so does this build now). The fair row has it too since then (386 of 408) |
 | M8: `___report_gsfailure` (0x9ef1dc) does not return in Java | 1 | 0x9eec5e | not traced: the name is not in `PEFunctionsThatDoNotReturn` | open |
+
+Superseded (2026-12-28): the first row. Three of its six (0x40ff50, 0x5cdfe0, 0x5dce80) print Java's C
+since `m3-silent17`: a sized `DAT_` keeps its size over a plain reference inside it. Every one of the 22 M500
+functions that differed, loud and silent, has its cause in [c-silent.md](c-silent.md).
 
 On the whole program the facts still differ in 1,363 `func` records (of 30,440 functions both
 have), 292 bodies, 629 overrides Java has and 147 it has not, and 191 and 126 functions only

@@ -1049,3 +1049,26 @@ fn pointer_targets_are_disassembled_in_address_order_x86_32() {
         assert!(an.insns.contains_key(&0x401021) && !an.insns.contains_key(&0x401022), "{first:#x}");
     }
 }
+
+// EntryPointAnalyzer's do-later set: of several external entry points, one that is no valid subroutine
+// waits, and goes ahead only where the looser test takes it: the lone RET at 0x401010 does, the bytes at
+// 0x401020, which run into no instruction, do not.
+#[test]
+fn suspect_entry_points_wait_x86_32() {
+    let mut text = vec![0x55, 0x8b, 0xec, 0x5d, 0xc3]; // 401000 PUSH EBP; MOV EBP,ESP; POP EBP; RET
+    text.resize(0x10, 0xcc);
+    text.push(0xc3); // 401010 RET
+    text.resize(0x20, 0xcc);
+    text.extend([0x90, 0xff, 0xff, 0xff, 0xff]); // 401020 NOP; no instruction
+    text.resize(0x30, 0xcc);
+    let text = Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: text };
+    let exports = [0x401000, 0x401010, 0x401020].map(|a| (a, format!("f{a:x}"))).to_vec();
+    let img = Image { sections: vec![text], exports, ..Image::default() };
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let an = Analysis::run(&img, &sl, &[], false).unwrap();
+    assert_eq!(an.funcs.iter().copied().collect::<Vec<_>>(), [0x401000, 0x401010]);
+    assert!(!an.insns.contains_key(&0x401020));
+    // a list of functions is taken as it is
+    let an = Analysis::run(&img, &sl, &[0x401020], true).unwrap();
+    assert!(an.funcs.contains(&0x401020));
+}
