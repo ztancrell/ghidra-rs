@@ -13,7 +13,7 @@ use super::block::BlockId;
 use super::op::OpFlags;
 use super::opcode::Opcode;
 use super::varnode::VnFlags;
-use super::{err, Funcdata, Result};
+use super::{err, raw_addr, Funcdata, Result};
 
 /// Index of a block in the structure arena.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -707,7 +707,13 @@ impl Structure {
             if let Kind::Copy(bb) = bl.kind {
                 let basic = fd.blocks.block(bb);
                 let extra = super::finalstructure::tree_extra(self, fd, b)?;
-                let _ = writeln!(s, "Basic Block {} 0x{:08x}-0x{:08x}{extra}", basic.index, basic.start, basic.stop);
+                let _ = writeln!(
+                    s,
+                    "Basic Block {} {}-{}{extra}",
+                    basic.index,
+                    raw_addr(basic.start),
+                    raw_addr(basic.stop)
+                );
                 continue;
             }
             let extra = super::finalstructure::tree_extra(self, fd, b)?;

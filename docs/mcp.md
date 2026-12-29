@@ -34,7 +34,7 @@ their `func_0x...` names.
 | tool | arguments | returns |
 |---|---|---|
 | `open` | `path`, `store` (optional) | loads and analyzes a binary (PE32, ELF x86-64, PSP PRX); one line: format, language, function, import and FID-name counts, and where edits are kept. Replaces the open binary. `store` is the project store file of the edits: read if it is there, made if not. |
-| `functions` | `filter` (optional) | `0xADDR name size` per function (size: bytes of its body's instructions), names matching the substring (case ignored); at most 200 lines, then a count of the rest |
+| `functions` | `filter` (optional) | `0xADDR name size` per function (size: bytes of its body's instructions), those whose name contains `filter` or whose address, as printed, starts with it (`0x...`), case ignored; at most 200 lines, then a count of the rest |
 | `decompile` | `addr` | the C of the function at `addr`, as the console's `print C` prints it |
 | `disasm` | `addr`, `n` (1-500, default 20) | `0xADDR MNEMONIC operands` per instruction, `; name` after a call or jump to a function |
 | `xrefs` | `addr` | `to` lines: instructions referring to `addr` (`call`, `jump` or `data`, and the function they are in); `from` lines: what `addr` refers to, the whole body for a function entry (jumps inside the body left out); at most 200 lines each |

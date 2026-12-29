@@ -245,6 +245,8 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
 - `tools/decomp-diff.sh`: runs a corpus on both decompilers and compares; `tools/decomp-show.sh`,
   `tools/decomp-rank.sh`, `tools/decomp-bisect.sh`: the S2 debugging tools (verbose diff,
   easy-first order, first differing step; see "Debugging tools").
+- `tools/prelude-addr.awk`: the name `load function` takes for an address of a prelude, for `decomp-diff.sh`,
+  `decomp-status.sh` and `ghidra-diff.sh`; the addresses of a corpus file, for `breadth.sh draw`.
 - `tools/mac/run.sh <worktree>`: fmt, clippy and all tests of a worktree's HEAD on the MacBook, about 2 minutes
   (`check.sh` and `one.sh` beside it run there). Java runs, comparisons and timings stay on the desktop.
 - `tools/hatred-java-run.sh`: Java 12.3 on Hatred in one headless run, the facts and the C of a
