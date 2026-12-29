@@ -1867,11 +1867,9 @@ pub(crate) fn deindirect(fd: &mut Funcdata, arch: &Arch) -> Result<i32> {
         let mut vn = fd.op(op).ins[0];
         // a function pointer with a prototype attached (`TypeCode::getPrototype`, which only
         // the data-types of the facts of stage S10 carry) forces it on the call: not ported
-        if let Some(facts) = &arch.facts {
-            let ty = super::infertypes::vn_type(fd, vn);
-            if fd.types.ptr_to(ty).is_some_and(|to| facts.code_with_prototype(fd.types.strip_typedefs(to))) {
-                return err("deindirect: a call through a pointer to a function data-type with a prototype (forceSet) is not ported");
-            }
+        let ty = super::infertypes::vn_type(fd, vn);
+        if fd.types.ptr_to(ty).is_some_and(|to| fd.types.has_prototype(to)) {
+            return err("deindirect: a call through a pointer to a function data-type with a prototype (forceSet) is not ported");
         }
         while let Some(d) = fd.vn(vn).def.filter(|&d| fd.op(d).opc == Opcode::Copy) {
             vn = fd.op(d).ins[0];

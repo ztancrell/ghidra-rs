@@ -1079,7 +1079,7 @@ mod tests {
         assert_eq!(cast_standard(&t, u4, pi, false, false), None);
         assert_eq!(cast_standard(&t, u4, pi, false, true), Some(u4));
         // typedefs of one type are the same type
-        let td = t.typedef(i4, "myint");
+        let td = t.typedef(i4, "myint", None);
         assert_eq!(cast_standard(&t, td, i4, true, true), None);
         let ptd = t.pointer(4, td, 1);
         assert!(is_op_identical(&t, ptd, pi));

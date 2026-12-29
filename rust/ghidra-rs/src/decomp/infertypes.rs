@@ -306,6 +306,7 @@ pub(crate) fn array_nearest(fd: &Funcdata, t: TypeId, off: i64, forward: bool) -
         }
         // the field holding the offset, or the last one before it, then its neighbors
         Kind::Fields(ref fields) if fd.types.meta(t) == Meta::Struct => {
+            fd.types.ask(t);
             let first = fields.iter().rposition(|f| i64::from(f.1) <= off);
             let order: Vec<usize> = if forward {
                 (first.unwrap_or(0)..fields.len()).collect()

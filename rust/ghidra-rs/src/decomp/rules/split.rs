@@ -67,6 +67,7 @@ fn update_type(fd: &mut Funcdata, vn: VarnodeId, ct: TypeId) {
 
 /// The fields of a structure, by offset.
 fn struct_fields(t: &TypeFactory, id: TypeId) -> Option<&[(String, u32, TypeId)]> {
+    t.ask(id);
     match &t.get(id).kind {
         Kind::Fields(fs) if t.meta(id) == Meta::Struct => Some(fs),
         _ => None,
