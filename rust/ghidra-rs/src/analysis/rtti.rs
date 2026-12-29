@@ -257,7 +257,7 @@ impl<'a> Program<'a> {
         if len == 0 {
             return bad("has no length");
         }
-        if at - s.addr + len > s.data.len() as u64 {
+        if at - s.addr + len > self.block_size(s) {
             return bad("doesn't fit in a single memory block");
         }
         if !at.is_multiple_of(align) {
@@ -1401,6 +1401,20 @@ mod tests {
         assert_eq!(fits(0xd10, RDATA, 0xd10, 0xd00), [true, true]);
         assert_eq!(fits(0, RDATA, 0xd10, 0xd00), [true, false]);
         assert_eq!(fits(0xd10, BASE, 0x400, 0x300), [true, false]);
+    }
+
+    /// A type descriptor that ends in the last bytes of `.data`: its length is rounded up, and so is the block.
+    #[test]
+    fn a_descriptor_at_the_end_of_its_block() {
+        let descriptor = |alignment: u32| {
+            let mut b = Build::new(false);
+            b.words(BASE + 0x3c, &[0x78]);
+            b.words(BASE + 0x78 + 24 + 32, &[alignment]);
+            b.descriptor(DATA + 0x20, ".?AVab@@");
+            b.img.sections[3].data.truncate(0x20 + 8 + 9);
+            Program::new(&b.img, &|_, _| false).descriptor(DATA + 0x20).ok()
+        };
+        assert_eq!((descriptor(0x1000), descriptor(1)), (Some(20), None));
     }
 
     /// An array of 12 words asks for 12 x 48 bytes to the end of its block, without an instruction in them,
