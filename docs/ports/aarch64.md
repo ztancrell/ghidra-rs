@@ -64,8 +64,10 @@ The decompiler (`decompile`, the console, the MCP server):
     without each case's test, so it stops at some varnodes the C++ leaves whole and passes
     none it splits).
   - The model rules (modelrules.cc): the filters `homogeneous-float-aggregate`, `float`,
-    `struct` and `union` are accepted beside `any` (none is evaluated: storage is never assigned
-    by a rule, `locked.rs` refuses a locked prototype of a model with rules); the actions
+    `struct` and `union` are accepted beside `any`. A locked prototype evaluates them (`locked.rs`)
+    and stops with a message at a data-type that needs a homogeneous aggregate or one of the
+    actions below; superseded (2026-12-29): "refuses a locked prototype of a model with
+    rules". The actions
     `<join>` (`MultiSlotAssign`), `<join_per_primitive>` (`MultiMemberAssign`) and `<consume>`
     (`ConsumeAs`) with their `fillinOutputMap`, which `ParamListStandardOut::fillinMap` asks
     for the return value; the side effect `<consume_extra>` is decoded only.
@@ -209,8 +211,8 @@ AARCH64:LE:64:v8A").
   in `analyze` (switch tables stay a pattern; 4 `br` unresolved on the sample), Apply Data
   Archives, GCC Exception Handlers' call sites and landing pads (the sample has no LSDA),
   Function ID, DWARF, the facts (`--facts`).
-- `PreferSplitManager`, `Funcdata::replaceVolatile`, storage assigned by a model rule (a locked
-  prototype), `print C`'s long suffix.
+- `PreferSplitManager`, `Funcdata::replaceVolatile`, storage assigned by the rules
+  other than `convert_to_ptr` and `hidden_return` (a locked prototype), `print C`'s long suffix.
 - One file was measured, C, with no C++ exception tables; no big-endian or ILP32 file. The
   sample of 100 has no thunk and no function with a locked prototype. `analyze` on the other
   languages is covered by `cargo test` only: the changes are behind AArch64's registry columns,

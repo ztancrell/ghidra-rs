@@ -130,7 +130,8 @@ The system's libbfd reads no ARM ELF, so both engines load a `<binaryimage>` fil
 Marked `lean:`: a call fixup whose body the snippet compiler does not take (the six Thumb-1
 switch helpers of `ARM.cspec`: `if .. goto`, labels, `goto [pc]`) is kept as its error and
 fails where a call uses it, not at load; none is used on the sample. Assigning storage to a
-locked prototype by the rules is not ported. The user ops are injected before the call fixups,
+locked prototype is ported for the rules `convert_to_ptr` and `hidden_return` only; the others stop
+it with a message. The user ops are injected before the call fixups,
 where the C++ has one list. The incidental mark is not carried to a cloned op
 (funcdata_block.cc:987). A default symbol without a size takes 1 byte, the word size of the spaces
 read here, and one with a `volatile` attribute stops the load loudly (the specs of the languages

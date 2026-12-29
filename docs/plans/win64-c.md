@@ -104,6 +104,13 @@ W64-1 and W64-3 share only one entry of `lang/x86.rs` (`WIN64`, :106): each adds
 
 ### W64-2: storage for prototypes that are already known
 
+- **Built (2026-12-29).** `rust/tools/corpus/pe64/locked-prototypes.txt`: 35 decompiles with a known
+  prototype, on the function itself or on one it calls; 31 the same C, silent 0. The 4 loud all have
+  a struct of 8 bytes by value and stop after the storage is assigned: `Datatype::isPrimitiveWhole`
+  of a struct in the double-precision rules (`decomp/rules/double/mod.rs:115`), 3 times, and
+  `findTruncation` of a SUBPIECE of a struct (`decomp/cast.rs:653`), once. **Still to port before
+  W64-4**, whose prototypes have such structs. The line numbers of `decomp/locked.rs` in this
+  section are those before the slice.
 - **Why:** a PDB or the Windows type archive gives a function its prototype, and the decompiler
   must work out the register of each parameter. `lock_prototype` refuses any calling convention
   that has rules (`decomp/locked.rs:161`). On Windows x64 all have one: `pointermax="8"` makes a

@@ -2464,7 +2464,8 @@ Round two (same branch, 2026-11-13):
 
 - Locked prototypes (`locked.rs`): `parse line extern` locks the named function's prototype
   (`FuncProto::setPieces`: storage from the model by `assignAddressFallback`/`getAddrBySlot`,
-  join outputs included; a hidden return pointer is not ported). Locked paths ported:
+  join outputs included; superseded, 2026-12-29: "a hidden return pointer is not ported", see
+  docs/ports/pe64.md). Locked paths ported:
   `ActionPrototypeTypes` (locked return values on every RETURN, register parameters as locked
   inputs), `funcLinkInput`/`funcLinkOutput` (stack parameters as stack loads, register ones,
   the output varnode), `characterizeAs*`/`possibleInputParam`, `ActionDeadCode`'s consumption,
@@ -2485,7 +2486,7 @@ Round two (same branch, 2026-11-13):
   `type varnode` (dynamic symbols). So D: 0 checked.
 - Still left for S6: `lateRestriction`, locked stack parameters of the decompiled function
   (they need the stack heritage pass), varargs calls to locked prototypes, hidden return
-  pointers, the scopes of `database.cc` (parameter symbols, `type varnode`, the global scope
+  pointers (superseded, 2026-12-29: both work), the scopes of `database.cc` (parameter symbols, `type varnode`, the global scope
   beyond `map`), `unionresolve`, partial types and `TypePointerRel`, x86-64 and `load test
   file` for the D corpus. `cast.cc`/`ActionSetCasts` belong to S9: they run after `assignhigh`,
   so no S6 check can see them.
@@ -2507,7 +2508,7 @@ Round three (same branch, 2026-11-13):
 - Results: unlocked (`s6-options.txt`) M8 8 / 8, M500 446 / 446 non-SSE; locked `void`
   M8 8 / 8, M500 446 / 446 non-SSE; locked `int4` M8 8 / 8, M500 446 / 446 non-SSE; S4 regression M8 8 / 8.
 - Left for a later S6b: locked stack parameters of the decompiled function (stack heritage),
-  varargs and hidden-return locked prototypes, resizing an output in `commitNewOutputs` and
+  varargs and hidden-return locked prototypes (superseded, 2026-12-29: both work), resizing an output in `commitNewOutputs` and
   truncating a trial in `buildParam`, the restart when a call cannot take a locked prototype,
   the scopes of `database.cc` (parameter symbols, `type varnode`), `unionresolve`, partial
   types and `TypePointerRel`. `cast.cc`/`ActionSetCasts` are S9.
@@ -7266,9 +7267,10 @@ every function. What it needed:
 - the compiler spec's model rules (modelrules.cc): `<rule>` with `<datatype name="any">` and
   `goto_stack`, `join_dual_class`, `hidden_return`, `convert_to_ptr`; return recovery goes
   through `ParamListStandardOut::fillinMap`'s rule path. Storage assigned by a rule
-  (`ModelRule::assignAddress`, so locked prototypes) fails loudly; a model using what is not
+  (`ModelRule::assignAddress`, so locked prototypes) is ported for `convert_to_ptr` and
+  `hidden_return` and fails loudly at another action (superseded, 2026-12-29: "fails loudly"); a model using what is not
   ported (MSABI: `<group>`, `pointermax`) fails when chosen. Superseded (2026-12-29): `<group>`
-  and `pointermax` are read, so MSABI is; a locked prototype of it still fails loudly;
+  and `pointermax` are read, so MSABI is; its locked prototypes were not run;
 - `goto [..]`, `call [..]`, `return [..]` in p-code snippets (the `x86_*_thunk` callfixups);
 - `print raw` and heritage's SUBPIECE offsets sized by the address size (8), not 4.
 
