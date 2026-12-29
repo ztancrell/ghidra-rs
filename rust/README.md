@@ -1745,8 +1745,10 @@ rust/tools/decomp-diff.sh --script <file>      # one script on both engines, ful
   (`No code for <name>`) is no failure. An error of the script itself ends it: an unknown command, a missing
   file, a bad address, a print with no function loaded, an edit (`rename`, `retype`, `comment`) or a `parse line`
   that fails, and at `decompile` a `map address` that can't be read or a `break start` of an unknown action.
-  Superseded: until 2026-12-29 an error of `print` or of the store ended the script, and one where only
-  `decompile` failed exited 0.
+  The result of a function goes when another one is selected (`load addr`, `load function`, `map function`) and
+  when a `decompile` starts, so it never prints under another name.
+  Superseded: until 2026-12-29 an error of `print` or of the store ended the script, one where only
+  `decompile` failed exited 0, and a `print C` after a `load addr` without `decompile` printed the function before.
 - `datatest` is the port of `testfunction.cc`: it reads an upstream XML test (`<script>`,
   `<stringmatch>` regexes with `min`/`max`) and checks the script's bulk output. With `--ref` it
   runs the script on `decomp_dbg` (needs `SLEIGHHOME`); without, on the Rust console, which

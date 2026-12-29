@@ -374,6 +374,16 @@ impl Console {
         Ok(())
     }
 
+    /// Makes the function at `a` the current one. The result of another function goes; its own stays,
+    /// as the C++ `Funcdata` does when its function is selected again.
+    fn select(&mut self, a: u64, name: String) {
+        if self.fd.as_ref().is_some_and(|fd| fd.entry != a) {
+            self.fd = None;
+            self.actions = None;
+        }
+        self.function = Some((a, name));
+    }
+
     /// The current function failed: nothing is left of it to print or to resume.
     fn drop_function(&mut self) {
         self.fd = None;
@@ -520,7 +530,7 @@ impl Console {
                     arch.add_function(a, name.clone());
                 }
                 self.flowed.insert(a);
-                self.function = Some((a, name));
+                self.select(a, name);
             }
             // `map function <addr> [<name>] [nocode]`: remembered for `load function`
             ["map", "function", a, rest @ ..] => {
@@ -540,14 +550,14 @@ impl Console {
                     self.nocode.insert(a);
                 }
                 // `IfcMapfunction` makes it the current function (`dcp->fd`), not loaded yet
-                self.function = Some((a, name));
+                self.select(a, name);
             }
             ["load", "function", name] if self.arch.is_some() => {
                 let a = *self.functions.get(*name).ok_or(format!("Unknown function name: {name}"))?;
                 let name = self.stored_name(a).unwrap_or_else(|| name.to_string());
                 writeln!(out, "Function {name}: 0x{a:08x}").map_err(io)?;
                 self.flowed.insert(a);
-                self.function = Some((a, name));
+                self.select(a, name);
             }
             ["break", "start", action] if self.arch.is_some() => self.break_start = Some(action.to_string()),
             // `map externalref <slot> <refaddr> [<name>]`: the slot's symbol (read-only lookups skip it)
@@ -666,11 +676,12 @@ impl Console {
                 self.arch.as_ref().ok_or("decompile: no program loaded")?;
                 let (a, name) = self.function.as_ref().ok_or("decompile: no function selected")?;
                 self.tried.insert(*a);
+                // the result before goes, whatever fails from here on
+                self.fd = None;
+                self.actions = None;
                 // `IfcDecompile`: a function mapped without code (an import) is not decompiled
                 if self.nocode.contains(a) {
                     writeln!(out, "No code for {name}").map_err(io)?;
-                    self.fd = None;
-                    self.actions = None;
                     return Ok(true);
                 }
                 writeln!(out, "Decompiling {name}").map_err(io)?;

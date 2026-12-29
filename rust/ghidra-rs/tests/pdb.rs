@@ -1096,3 +1096,45 @@ fn a_map_address_that_cannot_be_read_ends_a_script() {
 fn a_break_start_of_no_action_ends_a_script() {
     with_a_wrong_line("script-break", "break start nosuch", "break start nosuch: no such action");
 }
+
+/// A function selected and not decompiled has nothing to print: not the C of the one before under its name. The
+/// same function selected again keeps its result.
+#[test]
+fn a_result_does_not_print_as_another_functions() {
+    let (exe, facts) = with_a_broken_node("script-select");
+    for (select, name) in [
+        ("load addr 0x4010c0\n", "same"),
+        ("map function 0x4010c0 mapped\nload function mapped\n", "mapped"),
+        ("map function 0x4010c0 mapped\n", "mapped"),
+    ] {
+        let mut console = ghidra_rs::console::Console::default();
+        let lines = format!("{GOOD}load addr 0x401070\nprint C\n{select}print C\n");
+        let (ended, out) = script(&mut console, &exe, &facts, &lines);
+        assert_eq!(out.matches("return cookie + param_1;").count(), 2, "{name}: {out}");
+        assert!(!out.contains(&format!("{name}(")), "{out}");
+        // mapped alone, it is not loaded: an error of the script
+        let loaded = select.contains("load");
+        assert_eq!((ended.is_ok(), console.failed()), (loaded, usize::from(loaded)), "{ended:?}: {out}");
+    }
+}
+
+/// Nor where the `decompile` of the second function ends before it starts, for a wrong line of the script.
+#[test]
+fn a_decompile_that_does_not_start_leaves_no_result() {
+    let (exe, facts) = with_a_broken_node("command-select");
+    for line in ["break start nosuch", "map address s0xfffffff8 NoSuch x"] {
+        let mut console = ghidra_rs::console::Console::default();
+        let (ended, out) = script(&mut console, &exe, &facts, GOOD);
+        assert!(ended.is_ok() && out.contains("return cookie + param_1;"), "{out}");
+        let mut out = Vec::new();
+        // the same function: what it had is of the `decompile` before
+        for select in ["load addr 0x4010c0", "load addr 0x401070"] {
+            for ok in [select, line] {
+                console.command(ok, &mut out).unwrap();
+            }
+            assert!(console.command("decompile", &mut out).is_err());
+            assert_eq!(console.command("print C", &mut out), Err("No function selected".into()), "{select}: {line}");
+        }
+        assert!(!String::from_utf8(out).unwrap().contains("return"));
+    }
+}
