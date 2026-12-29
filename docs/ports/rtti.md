@@ -49,7 +49,7 @@ Analysis::run, 599 -> rtti_analyzer -> Rtti::find -> Analysis::rtti     -> facts
 
 | Java | here |
 |---|---|
-| `RttiAnalyzer.canAnalyze`, `PEUtil.isVisualStudioOrClangPe`, `PeLoader.CompilerOpinion.getOpinion` | `rtti::visual_studio_or_clang` |
+| `RttiAnalyzer.canAnalyze`, `PEUtil.isVisualStudioOrClangPe`, `PeLoader.CompilerOpinion.getOpinion` | `rtti::visual_studio_or_clang`, `pe::compiler`, `pe::is_cli` |
 | `RttiAnalyzer.added`, `locatePotentialRTTI0Entries`, `processRtti0` | `Rtti::find` |
 | `RttiUtil.findTypeInfoVftableAddress`, `CommonRTTIMatchCounter`, `createTypeInfoVftableSymbol` | `type_info_vftable`, `Rtti::find` |
 | `AbstractCreateDataTypeModel.doValidate` | `Program::fits` |
@@ -62,8 +62,8 @@ Analysis::run, 599 -> rtti_analyzer -> Rtti::find -> Analysis::rtti     -> facts
 | `MicrosoftDemangler.demangleType` with pointers and references to a class | `mdmang::microsoft_demangle_type` |
 
 The models are for both pointer sizes: in a 64-bit program the fields are 4-byte offsets from the image
-base. `analyze` takes 32-bit PE files only on this branch, so the 64-bit forms have only the hand-made
-images of the tests.
+base. `analyze` takes 64-bit PE files too ([pe64.md](pe64.md)), so both reach the analyzer.
+Superseded: before the merge of `master` at `af33d5198d` it took 32-bit ones only.
 
 After the analyzer's turn, a word its data points to is taken for a pointer, and the code behind it is
 disassembled (`Analysis::rtti_leads`): Java's Data Reference analyzer does this for all new data. It
@@ -184,11 +184,11 @@ and 230 MB, most of it for the `.sla`, where nothing else is said:
 - **The name of an exported vftable** (`??_7Api@@6B@` in `lib.dll`). Java's primary symbol stays the
   demangler's, ``Api::`vftable'``; here it is `Api::vftable` (`lean:` at `Maker::symbol`). Data and comments
   are the same.
-- **The compiler** is read from the "Headers" block by a short form of Java's rules (`lean:` at
-  `visual_studio_or_clang`). The branch `w2-pe64` has them in full; keep one copy when both are merged. A CLI
-  program is left out as in Java (`OptionalHeader.isCLI`): only one of IL code alone, without a managed
-  native header. Superseded: until `067b51ed6d` every program with a COM descriptor was left out, and with
-  it mixed C++/CLI.
+- **The compiler** is what the loader's rules say (`pe::compiler`), asked with the "Headers" block and the names
+  of the blocks, as Java asks the program. A CLI program is left out as in Java (`pe::is_cli`,
+  `OptionalHeader.isCLI`): only one of IL code alone, without a managed native header. Superseded: until
+  `067b51ed6d` every program with a COM descriptor was left out, and with it mixed C++/CLI; until the merge
+  of `master` the analyzer had a short form of the rules of its own.
 - **The analyzer ends early** where an array holds no pointer (Java's IndexOutOfBoundsException), where more
   than 500 class hierarchies lead from one to the next (`lean:` at `MAX_CHAIN`; Java ends where its stack
   does), and where more base classes are visited than the file has words (`lean:` at `Maker::visit`; Java

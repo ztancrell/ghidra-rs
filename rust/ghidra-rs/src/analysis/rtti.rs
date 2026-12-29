@@ -965,12 +965,8 @@ impl Maker<'_> {
     }
 }
 
-/// `PEUtil.isVisualStudioOrClangPe`, `RttiAnalyzer.canAnalyze`: what PeLoader.CompilerOpinion.getOpinion
-/// tells of the compiler by the offset of the PE header, the Rich header, the DOS stub and its message,
-/// the symbol table pointer and the names of the sections.
-// lean: the branch w2-pe64 has the whole opinion in pe.rs (`pe::compiler`), read from the file; this is
-// its answer for the two compilers, from the "Headers" block. Upgrade: that one, once merged.
-// Go's build id is not looked for (isGolang): such a program has no `.?A` names
+/// `PEUtil.isVisualStudioOrClangPe`, `RttiAnalyzer.canAnalyze`: the compiler the loader's rules tell from
+/// the "Headers" block and the names of the blocks (`pe::compiler`).
 pub(super) fn visual_studio_or_clang(img: &Image) -> bool {
     let Some(headers) = img.section("Headers") else { return false };
     let int = |at: u32| img.read_u32(headers.addr + u64::from(at));
