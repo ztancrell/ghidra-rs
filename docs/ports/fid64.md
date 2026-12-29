@@ -39,8 +39,8 @@ and the operand objects come from `x86-64.sla`.
 
 `fid::apply_default(&img, &an, &sl)` is the entry point, and `main.rs:1003` calls it for
 `--functions`, `--prelude` and `--facts` already. It opens the databases of the image's
-language and compiler spec. No line of the facts writer changes: once `--facts` takes a PE32+
-(W64-3), the names are in the map it gets.
+language and compiler spec. `--facts` takes a PE32+ of Visual Studio since W64-3a, and writes the
+names from the map it gets.
 
 `mcp.rs:201` calls it too, so the prelude of a PE32+ opened over MCP has the names now.
 
@@ -148,9 +148,8 @@ with this change, then `diff` of the two files.
 - **The names of the TLS callbacks.** Java shows `tls_callback_<i>`. Nothing writes that label here
   yet, so a callback is `FUN_<address>` in the facts, the CSV and the console prelude, also in a
   32-bit program, where it had the name of a library function before. Next: a change of its own,
-  with `entry` below, after W64-3a.
+  with `entry` below.
 - **The name `entry` in the CSV and in the console prelude** of a 64-bit PE.
-- **Writing the names into the facts of a PE32+**: W64-3.
 
 ## Checks
 

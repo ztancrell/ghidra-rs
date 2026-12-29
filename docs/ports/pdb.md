@@ -164,8 +164,8 @@ against Java 12.3 with the PDB:
 | types and layouts | 22 / 22 | 36 / 44 | 25 / 26 | 25 / 26 |
 
 The functions reach `--functions`, the other files of `analyze` and the prelude of a MinGW file. The
-prototypes, types and data are read and reach no output: `--facts` takes no 64-bit PE
-([pe64.md](pe64.md)). A warning says so. The two rows of data and types are of `GHIDRA_RS_PDB_DUMP`; the
+prototypes, types and data are read and reach no output: `--facts` names them as not derived
+([pe64.md](pe64.md)). Superseded: "`--facts` takes no 64-bit PE". A warning says so. The two rows of data and types are of `GHIDRA_RS_PDB_DUMP`; the
 prototypes were not compared, as nothing writes them. Superseded: "`analyze` on master takes 32-bit PE only".
 
 **What differs in 32 bits**, largest group first:

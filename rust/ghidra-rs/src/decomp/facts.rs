@@ -11,7 +11,8 @@
 //!
 //! `analyze --facts` (`factsout.rs`) writes the same file from ghidra-rs's own analysis. What it
 //! does not derive it names in `underived <address> <what>` records, and a decompile that reads
-//! one fails (`Facts::derived`).
+//! one fails (`Facts::derived`). `underived <address> data <last address>` is a whole range of data: a
+//! read of any address in it fails (`Facts::data_symbol`).
 
 use super::fspec::{ExtraPop, FuncProto, ModelId, Storage};
 use super::funcdata::Funcdata;
@@ -130,10 +131,16 @@ pub(crate) struct Facts {
     /// what the writer of the facts did not derive (`analyze --facts`, factsout.rs), by
     /// address: `function`, `locals`, `comments`, `label`. A decompile that reads one fails
     underived: HashMap<u64, Vec<Range<usize>>>,
+    /// the data it did not derive: the first address of each range and its last
+    underived_data: BTreeMap<u64, u64>,
 }
 
 fn hex(s: &str) -> Result<u64> {
     u64::from_str_radix(s.trim_start_matches("0x"), 16).map_err(|e| LowlevelError(format!("facts: {s}: {e}")))
+}
+
+fn underived_data(first: u64) -> String {
+    format!("facts: the data at {first:#x} are not derived by ghidra-rs (analyze --facts)")
 }
 
 fn facts_err(msg: String) -> LowlevelError {
@@ -483,6 +490,7 @@ impl Facts {
             ns_paths: HashMap::new(),
             ns_names: HashSet::new(),
             underived: HashMap::new(),
+            underived_data: BTreeMap::new(),
         };
         // functions in a namespace: entry and namespace id, named once the `ns` records are read
         let mut scoped = Vec::new();
@@ -633,7 +641,10 @@ impl Facts {
                     }
                     f.ns.insert(hex(id)?, text);
                 }
-                ("underived", Some(a), Some(what), None) => {
+                ("underived", Some(a), Some("data"), Some(last)) => {
+                    f.underived_data.insert(hex(a)?, hex(last)?);
+                }
+                ("underived", Some(a), Some(what), None) if what != "data" => {
                     f.underived.entry(hex(a)?).or_default().push(at(what));
                 }
                 _ => return Err(bad(line)),
@@ -701,8 +712,18 @@ impl Facts {
     /// and, when the export found the string plain (one-byte ASCII characters, the data's own
     /// first bytes, zeros after them, no translation), its number of characters.
     pub(crate) fn string_at(&self, addr: u64) -> Option<(u64, Option<u64>)> {
+        // data that is not derived may be a string: not a plain one, so that the printer fails
+        if let Some(first) = self.underived_data_at(addr) {
+            return Some((addr - first, None));
+        }
         let (&first, &(len, chars)) = self.strings.range(..=addr).next_back()?;
         (addr - first < len).then_some((addr - first, chars))
+    }
+
+    /// The first address of the data holding `addr` that the facts name as not derived.
+    fn underived_data_at(&self, addr: u64) -> Option<u64> {
+        let (&first, &last) = self.underived_data.range(..=addr).next_back()?;
+        (addr <= last).then_some(first)
     }
 
     /// The function whose body holds `addr`: its entry and the last address of that range.
@@ -742,6 +763,9 @@ impl Facts {
     pub(crate) fn data_symbol(&self, types: &mut TypeFactory, addr: u64) -> Result<Option<DataSym>> {
         if self.in_function(addr) {
             return Ok(None);
+        }
+        if let Some(first) = self.underived_data_at(addr) {
+            return err(underived_data(first));
         }
         let (first, kind, xml) = match (self.data_at(addr), self.undef_prefix(addr)) {
             (Some((_, rec)), _) if rec.kind == DataKind::ExternRef => return Ok(None),
@@ -925,6 +949,11 @@ impl Facts {
         if self.in_function(addr) {
             return None;
         }
+        // to the end of the memory: a read that goes on past the data is one of it too, and
+        // `data_symbol` then fails
+        if let Some(first) = self.underived_data_at(addr) {
+            return Some((first, u64::MAX - first));
+        }
         match self.data_at(addr) {
             Some((first, rec)) => (rec.kind != DataKind::ExternRef).then_some((first, rec.len)),
             None => self.undef_prefix(addr).map(|_| (addr, 1)),
@@ -945,7 +974,11 @@ impl Facts {
                 return Ok(true);
             }
         }
-        Ok(false)
+        // the ranges do not overlap: the last one that starts by `hi` ends last
+        match self.underived_data.range(..=hi).next_back() {
+            Some((&first, &last)) if last >= lo => err(underived_data(first)),
+            _ => Ok(false),
+        }
     }
 
     /// Fails when the facts name `what` at `addr` as not derived (an `underived` record).

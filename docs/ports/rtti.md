@@ -234,7 +234,7 @@ and 230 MB, most of it for the `.sla`, where nothing else is said:
 - **A name of more than 2,000 characters**: Java keeps the first 1,000 and the last 100, with `...` between
   them; `factsout::ensure_name_length` leaves out the last 100.
 - **The turn of the Data Reference step** is the RTTI analyzer's (599), not 602 (`lean:` in `driver.rs`).
-- **The facts are 32-bit only** (`lean:` at `RTTI_TYPES`), as `--facts` is on a PE. Plate and end-of-line
+- **The facts are 32-bit only** (`lean:` at `RTTI_TYPES`): those of a PE32+ name the RTTI data as not derived. Plate and end-of-line
   comments are in `--rtti`, not in the facts, whose records have no comments.
 - **Exception data** (`PEExceptionAnalyzer`, `cmd/data/exceptionhandling`) is not ported: the second half of
   the RTTI and exceptions item.

@@ -91,3 +91,31 @@ fn elf64_protos_match_java_slice() {
         }
     }
 }
+
+/// The size of data is that of the program's pointers, but for a pointer with a length of its own and a
+/// structure, whose size is stored; the text is the same.
+#[test]
+fn data_has_the_size_of_the_programs_pointers() {
+    let id = |kind: i64, n: i64| (kind << 56) | n;
+    let (native, short, table, alias, aliases, pair) =
+        (id(POINTER, 1), id(POINTER, 2), id(ARRAY, 1), id(TYPEDEF, 1), id(ARRAY, 2), id(COMPOSITE, 1));
+    let array = |element| Kind::Array { element, count: 10, element_length: -1 };
+    let composite = Kind::Composite { union: false, length: 24, alignment: 8, components: Vec::new() };
+    let kinds = [
+        (native, Kind::Pointer { to: DEFAULT_ID, length: -1 }),
+        (short, Kind::Pointer { to: DEFAULT_ID, length: 4 }),
+        (table, array(native)),
+        (alias, Kind::Typedef { base: native }),
+        (aliases, array(alias)),
+        (pair, composite),
+    ];
+    let types = kinds.map(|(id, kind)| (id, DataType { name: "t".into(), category: 0, kind })).into();
+    let ar = Archive { types, function_defs: Vec::new() };
+    let mut p = protos::Program::new(&ar, 1 << 20).unwrap();
+    for (ty, narrow, wide) in
+        [(native, 4, 8), (short, 4, 4), (table, 40, 80), (alias, 4, 8), (aliases, 40, 80), (pair, 24, 24)]
+    {
+        let (a, b) = (p.data(ty, 4).unwrap(), p.data(ty, 8).unwrap());
+        assert_eq!((a.1, b.1, a.0), (narrow, wide, b.0), "{ty:x}");
+    }
+}

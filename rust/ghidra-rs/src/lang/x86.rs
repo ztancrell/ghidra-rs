@@ -63,7 +63,7 @@ pub static X86_64_PE_GCC: Language = Language {
     elf_machine: None,
     macho_cpu: None,
     facts: false,
-    stage: "a 64-bit PE (loaded and analyzed: docs/ports/pe64.md)",
+    stage: "a 64-bit PE of gcc, as MinGW makes it (loaded and analyzed: docs/ports/pe64.md)",
     not_ported: WIN64.not_ported,
     plt_code: None,
     ..GCC64
@@ -110,13 +110,14 @@ const WIN64: Language = Language {
     cspec: "x86-64-win.cspec",
     ptr_size: 8,
     reg_size: 8,
+    facts: true,
     // Function ID: Ghidra's `_x64.fidbf` databases are made for the compiler spec `windows`, so
     // `fid.rs` opens none for the entry of clang below (docs/ports/fid64.md)
     fid: true,
-    stage: "a 64-bit PE (loaded and analyzed: docs/ports/pe64.md)",
+    stage: "a 64-bit PE (loaded, analyzed and with facts: docs/ports/pe64.md)",
     sp: "RSP",
     call_rules: CallRules::Cspec(include_str!("../../../../Ghidra/Processors/x86/data/languages/x86-64-win.cspec")),
-    not_ported: Some("not ported for a 64-bit PE: RTTI, the references of the exception directory's unwind info, the TEB, the data types of the headers and directories; the X86 Function Callee Purge analyzer does not run on 64-bit (Java's canAnalyze)"),
+    not_ported: Some("not ported for a 64-bit PE: RTTI, the references of the exception directory's unwind info, the references to the TEB, the data types of the headers and directories; the X86 Function Callee Purge analyzer does not run on 64-bit (Java's canAnalyze)"),
     compiler: "windows",
     trap_byte: Some(0xcc),
     switch_table: Some(hooks::x86_64_switch),

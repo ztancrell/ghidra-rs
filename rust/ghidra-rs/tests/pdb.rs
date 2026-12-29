@@ -127,7 +127,7 @@ fn a_damaged_file_never_panics() {
                 dump(&pdb);
                 let applied = program::apply(&pdb, "sample.exe", 0x40_0000, &|a| a < 0x40_2000);
                 applied.dump();
-                let _ = Applied::new(&applied);
+                let _ = Applied::new(&applied, 4);
             }
             longest = longest.max(t.elapsed());
         }
@@ -199,7 +199,7 @@ fn a_64_bit_program_has_the_names() {
     let mut run = std::process::Command::new(env!("CARGO_BIN_EXE_ghidra-rs"));
     let run = run.arg("analyze").arg(&exe).arg("--functions").arg(&csv).output().unwrap();
     let said = String::from_utf8_lossy(&run.stderr);
-    assert!(run.status.success() && said.contains("--facts, which takes a 32-bit PE only"), "{said}");
+    assert!(run.status.success() && said.contains("(--facts names them as not derived)"), "{said}");
     let functions = std::fs::read_to_string(csv).unwrap();
     assert_eq!(functions.lines().count(), 1 + 28);
     for (at, name) in [
@@ -247,6 +247,8 @@ struct Maker {
     modules: usize,
     globals: Vec<u8>,
     offsets: Vec<u32>,
+    /// for a 64-bit program
+    wide: bool,
 }
 
 /// A record: its length, its kind and its parts, padded to a multiple of 4 as `LF_PAD` does it.
@@ -289,7 +291,7 @@ impl Maker {
     }
 
     fn pointer(&mut self, to: u32) -> u32 {
-        self.add(0x1002, &[&to.to_le_bytes(), &0x800au32.to_le_bytes()])
+        self.add(0x1002, &[&to.to_le_bytes(), &(if self.wide { 0x1_000cu32 } else { 0x800a }).to_le_bytes()])
     }
 
     fn function(&mut self, convention: u8, params: &[u32]) -> u32 {
@@ -325,7 +327,8 @@ impl Maker {
         let mut debug = words(&[u32::MAX, 19990903, 1]);
         debug.extend([7u16, 0, 0xffff, 0, 6, 0].iter().flat_map(|x| x.to_le_bytes()));
         debug.extend(words(&[modules.len() as u32, 0, 0, 0, 0, 0, 22, 0]));
-        debug.extend([0, 0, 0x4c, 1, 0, 0, 0, 0]);
+        let machine = if self.wide { [0x64, 0x86] } else { [0x4c, 1] };
+        debug.extend([0, 0, machine[0], machine[1], 0, 0, 0, 0]);
         debug.extend(modules);
         debug.extend([0xffffu16, 0xffff, 0xffff, 0xffff, 0xffff, 8].iter().flat_map(|x| x.to_le_bytes()));
         debug.extend([0xff; 10]);
@@ -429,7 +432,7 @@ fn types_of_one_name_are_apart() {
     let of = |name: &str| m.dumped(&format!("!_anon_funcs_/_func___cdecl_int_State_ptr{name}"));
     assert_eq!(of(""), ["funcdef cc=__cdecl ret=/int | :/t.pdb/State *"]);
     assert_eq!(of(".conflict"), ["funcdef cc=__cdecl ret=/int | :/t.pdb/b/State *"]);
-    let applied = Applied::new(&m.applied()).unwrap();
+    let applied = Applied::new(&m.applied(), 4).unwrap();
     let signature = |a: u64| applied.functions[&a].signature.clone().unwrap().unwrap();
     assert_ne!(signature(0x40_1190), signature(0x40_11d0));
 }
@@ -578,7 +581,7 @@ fn a_small_file_makes_no_big_program() {
         let (t, file) = (std::time::Instant::now(), m.file());
         let pdb = Pdb::read(&file).unwrap();
         let p = program::apply(&pdb, "t.pdb", 0x40_0000, &|a| (0x40_1000..0x40_3000).contains(&a));
-        let applied = Applied::new(&p).unwrap();
+        let applied = Applied::new(&p, 4).unwrap();
         let texts = applied.functions.values().filter_map(|f| f.signature.as_ref()?.as_ref().ok());
         let size: usize = texts.chain(applied.types.values().flatten()).map(String::len).sum();
         println!("{what}: {} bytes, {size} of text in {:?}, {:?}", file.len(), t.elapsed(), p.skipped);
@@ -609,7 +612,11 @@ fn a_small_file_makes_no_big_program() {
 
 /// The program and the facts of `c1.exe` with a PDB the user names.
 fn with_named(test: &str, pdb: &[u8]) -> (PathBuf, PathBuf) {
-    let (exe, _) = sample(test, "c1");
+    sample_with_named(test, "c1", pdb)
+}
+
+fn sample_with_named(test: &str, name: &str, pdb: &[u8]) -> (PathBuf, PathBuf) {
+    let (exe, _) = sample(test, name);
     let (named, facts) = (exe.with_file_name("t.pdb"), exe.with_extension("facts"));
     std::fs::write(&named, pdb).unwrap();
     let mut run = std::process::Command::new(env!("CARGO_BIN_EXE_ghidra-rs"));
@@ -617,6 +624,26 @@ fn with_named(test: &str, pdb: &[u8]) -> (PathBuf, PathBuf) {
     let said = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success() && said.contains("applied because --pdb names it"), "{said}");
     (exe, facts)
+}
+
+/// The data of a PDB that a 64-bit program's facts do not have is marked to its last byte: a pointer has 8.
+#[test]
+fn the_data_of_a_64_bit_program_has_its_length() {
+    let mut m = Maker { wide: true, modules: 1, ..Maker::default() };
+    let pointer = m.pointer(INT);
+    let table = m.add(0x1503, &[&pointer.to_le_bytes(), &INT.to_le_bytes(), &80u16.to_le_bytes(), &[0]]);
+    let fields = m.members(&[(pointer, 0, "p"), (INT, 8, "n")]);
+    let structure = m.structure("Pair", 24, fields);
+    for (ty, offset, name) in [(table, 0x1000u32, "g_table"), (pointer, 0x1050, "g_one"), (structure, 0x1060, "g_pair")]
+    {
+        let place = [&ty.to_le_bytes()[..], &offset.to_le_bytes(), &[1, 0]].concat();
+        m.symbols.extend(record(0x110d, &[&place, &text(name)]));
+    }
+    let (_, facts) = sample_with_named("wide-data", "cc1-64", &m.file());
+    let facts = std::fs::read_to_string(facts).unwrap();
+    let marked: Vec<&str> = facts.lines().filter(|l| l.starts_with("underived\t") && l.contains("\tdata\t")).collect();
+    let wanted = [("140002000", "14000204f"), ("140002050", "140002057"), ("140002060", "140002077")];
+    assert_eq!(marked, wanted.map(|(first, last)| format!("underived\t{first}\tdata\t{last}")));
 }
 
 /// The options that go with a PDB: names in `--functions`, none with `--store`, and a call fixup.
@@ -710,7 +737,7 @@ fn this_without_a_class_is_a_void_pointer() {
     let mut m = Maker::default();
     let f = m.function(0x0b, &[INT]);
     m.code("f", 0x190, f);
-    let applied = Applied::new(&m.applied()).unwrap();
+    let applied = Applied::new(&m.applied(), 4).unwrap();
     let text = applied.functions[&0x40_1190].signature.clone().unwrap().unwrap();
     let this = text.split("name=\"this\"").nth(1).and_then(|t| t.split("</symbol>").next()).unwrap();
     assert!(this.contains("metatype=\"ptr\"") && this.contains("void"), "{this}");
@@ -752,6 +779,36 @@ fn with_opaque(test: &str, fields: &str, cookie: &str, nop: &str) -> (PathBuf, P
     let path = exe.with_extension("other");
     std::fs::write(&path, facts).unwrap();
     (exe, path)
+}
+
+/// Data that `analyze --facts` names as not derived (`underived <first> data <last>`, of a 64-bit program): a
+/// function that reads any address of it, or has its address, fails; one that does not is as before.
+#[test]
+fn data_that_is_not_derived_fails() {
+    let (facts, _) = analyzed("underived", "cc2", true, &[]);
+    let (exe, _) = sample("underived", "cc2");
+    // `g2`, 64 bytes at 0x403040
+    let line = facts.lines().find(|l| l.starts_with("data\t403040\t64\t")).unwrap();
+    let path = exe.with_extension("other");
+    std::fs::write(&path, facts.replacen(line, "underived\t403040\tdata\t40307f", 1)).unwrap();
+    // MOV EAX,[address]; MOV [0x403000],EAX; RET, and MOV dword ptr [0x403000],address; RET
+    let read = |a: u8| [0xa1, a, 0x30, 0x40, 0, 0xa3, 0, 0x30, 0x40, 0, 0xc3];
+    let point = |a: u8| [0xc7, 5, 0, 0x30, 0x40, 0, a, 0x30, 0x40, 0, 0xc3];
+    // the last one goes on past the data
+    for (code, fails) in
+        [(read(0x10), false), (read(0x40), true), (read(0x48), true), (point(0x48), true), (read(0x7e), true)]
+    {
+        let mut program = data("cc2.exe");
+        program[0x470..0x470 + code.len()].copy_from_slice(&code); // 0x401070
+        std::fs::write(&exe, program).unwrap();
+        let mut console = ghidra_rs::console::Console::default();
+        for line in [format!("load file {}", exe.display()), format!("load facts {}", path.display())] {
+            console.command(&line, &mut Vec::new()).unwrap();
+        }
+        let c = c_of(&mut console, "0x401070");
+        let named = c.as_ref().is_err_and(|e| e.contains("the data at 0x403040 are not derived"));
+        assert_eq!((c.is_err(), named), (fails, fails), "{code:x?}: {c:?}");
+    }
 }
 
 const INT_XML: &str = "<type name=\"int\" id=\"0xc000000000000099\" metatype=\"int\" size=\"4\"/>";

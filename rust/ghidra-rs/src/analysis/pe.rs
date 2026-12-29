@@ -730,14 +730,13 @@ mod tests {
         assert_eq!(spec(&vs), ("windows", "x86-64-win.cspec"));
     }
 
-    /// No 64-bit PE has facts (they are a 32-bit PE's or an ELF's), whatever its compiler spec,
-    /// and a function of the exception directory at the entry point is not listed again without
+    /// A 64-bit PE has facts with the compiler specs of Windows, not with gcc's; and a function of the exception directory at the entry point is not listed again without
     /// a name.
     #[test]
-    fn a_pe32_plus_has_no_facts_and_no_unnamed_entry() {
+    fn a_pe32_plus_has_facts_by_its_compiler_and_no_unnamed_entry() {
         use crate::lang::x86;
         for lang in [&x86::X86_64_WIN, &x86::X86_64_CLANG, &x86::X86_64_PE_GCC] {
-            assert!(!lang.facts && !lang.store, "{}", lang.compiler);
+            assert_eq!((lang.facts, lang.store), (lang.compiler != "gcc", false), "{}", lang.compiler);
         }
         let mut b = pe64(0x80);
         b[0x98 + 16..0x98 + 20].copy_from_slice(&0x1010u32.to_le_bytes()); // the entry point

@@ -804,9 +804,10 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
     let image_prelude =
         !is_prx && !lang.facts && lang.mode_bit.is_some() && ghidra_rs::console::binaryimage_arch(lang).is_some();
     let no_prelude = prelude.is_some() && !lang.decompiler;
-    if !lang.facts && (abi.is_some() || store.is_some() || facts.is_some() || no_prelude) {
+    if no_prelude || !lang.facts && (abi.is_some() || store.is_some() || facts.is_some()) {
+        let facts = if lang.facts { "" } else { ", --facts" };
         let prelude = if lang.decompiler { "" } else { " and --decomp-prelude" };
-        return Err(format!("{path}: --abi-callers, --store, --facts{prelude} do not take {}", lang.stage));
+        return Err(format!("{path}: --abi-callers, --store{facts}{prelude} do not take {}", lang.stage));
     }
     // a Mach-O file is loaded and analyzed, no more (docs/ports/macho.md)
     if is_macho && (abi.is_some() || store.is_some() || facts.is_some() || prelude.is_some()) {
@@ -868,15 +869,17 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
                 std::fs::write(&out, program.dump()).map_err(|e| format!("{out}: {e}"))?;
             }
             program.skipped.iter().for_each(|(what, n)| eprintln!("warning: {file}: {n} skipped: {what}"));
-            let applied = ghidra_rs::pdb::applied::Applied::new(&program).map_err(|e| format!("{file}: {e}"))?;
+            let pointer = if img.ptr_size() == 8 { 8 } else { 4 };
+            let applied =
+                ghidra_rs::pdb::applied::Applied::new(&program, pointer).map_err(|e| format!("{file}: {e}"))?;
             if applied.cut {
                 eprintln!("warning: {file}: the text of its types is over the limit; the rest is left out");
             }
             println!("PDB {file}: {} functions, {} data", applied.functions.len(), applied.data.len());
-            if !img.lang.facts {
+            if img.ptr_size() == 8 {
                 eprintln!(
                     "warning: {file}: of the PDB of a 64-bit program the functions are taken, their names and which of \
-                     them do not return; its prototypes, types and data are for --facts, which takes a 32-bit PE only"
+                     them do not return; its prototypes, types and data are not ported (--facts names them as not derived)"
                 );
             }
             img.pdb = Some(Box::new(applied));
@@ -886,6 +889,10 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
     }
     if !img.lang.store && (abi.is_some() || store.is_some()) {
         return Err(format!("{path}: --abi-callers and --store take a 32-bit PE only"));
+    }
+    // the archive is the one of 32-bit programs, its prototypes have 4-byte pointers
+    if img.format == analysis::Format::Pe && img.ptr_size() == 8 && (protos.is_some() || gdt.is_some()) {
+        return Err(format!("{path}: --protos and --gdt take a 32-bit PE only"));
     }
     // ELF with --facts: the call sites of the GCC exception tables (GccExceptionAnalyzer)
     let eh_sites = match facts.is_some() && img.is_elf() {
