@@ -906,3 +906,145 @@ fn a_type_that_cannot_be_read_is_loud() {
     let said = format!("{:?}", console.command("print C", &mut c));
     assert!(said.contains("struct Node: a <bogus> of this form is not ported"), "{said}");
 }
+
+/// A script on a console with a program and its facts: how it ended and what it printed.
+fn script(
+    console: &mut ghidra_rs::console::Console,
+    exe: &Path,
+    facts: &Path,
+    lines: &str,
+) -> (Result<bool, String>, String) {
+    let path = exe.with_extension("script");
+    let load = format!("load file {}\nload facts {}\n", exe.display(), facts.display());
+    std::fs::write(&path, load + lines).unwrap();
+    let mut out = Vec::new();
+    let ended = console.run_file(path.to_str().unwrap(), &mut out);
+    (ended, String::from_utf8(out).unwrap())
+}
+
+/// The sample `cc2` with a member of `Node` that can't be read: `print C` of `walk` fails.
+fn with_a_broken_node(test: &str) -> (PathBuf, PathBuf) {
+    let (facts, _) = analyzed(test, "cc2", true, &[]);
+    let exe = sample(test, "cc2").0;
+    let broken = exe.with_extension("broken");
+    std::fs::write(&broken, facts.replacen("<field name=\"next\" ", "<bogus/><field name=\"next\" ", 1)).unwrap();
+    (exe, broken)
+}
+
+const GOOD: &str = "load addr 0x401070\ndecompile\nprint C\n";
+
+/// The part of the output of a script before the function of `GOOD`, whose C must be there.
+fn before_good(ended: Result<bool, String>, out: &str) -> &str {
+    assert_eq!(ended, Ok(true), "{out}");
+    let (bad, good) = out.split_once("init> load addr 0x401070\n").unwrap();
+    assert!(good.contains("return cookie + param_1;"), "{good}");
+    assert!(!bad.contains("return"), "{bad}");
+    bad
+}
+
+/// A script goes on after `print C` fails.
+#[test]
+fn a_script_goes_on_after_a_print_that_fails() {
+    let (exe, facts) = with_a_broken_node("script-print");
+    let walk = "load addr 0x401000\ndecompile\nprint C\n";
+    let (ended, out) = script(&mut Default::default(), &exe, &facts, &format!("{walk}{GOOD}"));
+    let bad = before_good(ended, &out);
+    let said = "init> print C\nLow-level ERROR: facts: struct Node: a <bogus> of this form is not ported\n\
+                Unable to proceed with function: walk\n";
+    assert!(bad.ends_with(said), "{bad}");
+}
+
+/// A script goes on after `decompile` fails and the commands on its result with it. None of them has what is
+/// left of the function before.
+#[test]
+fn a_script_goes_on_after_a_decompile_that_fails() {
+    let (facts, _) = analyzed("script-decompile", "cc2", true, &[]);
+    let exe = sample("script-decompile", "cc2").0;
+    let path = exe.with_extension("facts");
+    assert!(facts.contains("name=\"guarded\""));
+    // no code there
+    let bad = "load addr 0x409000\ndecompile\nprint C\nprint raw\nprint map\nprint tree block\ncontinue\n";
+    let (ended, out) = script(&mut Default::default(), &exe, &path, &format!("{GOOD}{bad}load addr 0x401040\n{GOOD}"));
+    assert_eq!(ended, Ok(true), "{out}");
+    let (_, rest) = out.split_once("init> load addr 0x409000\n").unwrap();
+    let (bad, _) = rest.split_once("init> load addr 0x401040\n").unwrap();
+    assert!(bad.contains("Low-level ERROR: ") && bad.contains("Unable to proceed with function: "), "{bad}");
+    assert!(bad.contains("init> print C\nExecution error: No function selected\ninit> print raw\n"), "{bad}");
+    assert_eq!((bad.matches("Execution error: ").count(), bad.contains("cookie")), (5, false), "{bad}");
+    assert!(rest.contains("return cookie + param_1;"), "{rest}");
+}
+
+/// With a record in the store that can't be read, these functions fail, each in a script that goes on.
+fn with_a_bad_record(test: &str, record: &str, failing: &[&str]) {
+    use ghidra_rs::console::Console;
+    analyzed(test, "cc2", true, &[]);
+    let exe = sample(test, "cc2").0;
+    let (facts, store) = (exe.with_extension("facts"), exe.with_extension("store"));
+    let _ = std::fs::remove_file(&store);
+    let name = store.display().to_string();
+    let (ended, out) = script(&mut Console::with_store(name.clone(), true), &exe, &facts, "comment 0x401000 text\n");
+    assert_eq!(ended, Ok(true), "{out}");
+    let text = std::fs::read_to_string(&store).unwrap();
+    std::fs::write(&store, text.replacen("comment ", &format!("{record}\ncomment "), 1)).unwrap();
+    for f in failing {
+        let lines = format!("load addr {f}\ndecompile\nprint C\n{GOOD}");
+        let (ended, out) = script(&mut Console::with_store(name.clone(), false), &exe, &facts, &lines);
+        let bad = before_good(ended, &out);
+        assert!(bad.contains("Low-level ERROR: ") && bad.contains("NoSuch"), "{f}: {bad}");
+    }
+}
+
+/// A bad prototype fails its function, `nop`, and `start`, which calls it.
+#[test]
+fn a_script_goes_on_after_a_bad_prototype_of_a_store() {
+    with_a_bad_record("script-proto", "proto 0x00401040 __cdecl int nop(NoSuch x)", &["0x401040", "0x4010d0"]);
+}
+
+/// A bad local fails its function.
+#[test]
+fn a_script_goes_on_after_a_bad_local_of_a_store() {
+    with_a_bad_record("script-local", "local 0x00401000 0xfffffff8 NoSuch x", &["0x401000"]);
+}
+
+/// An error of the script itself ends it: a command that is not known, and a print with no function loaded.
+#[test]
+fn an_error_of_the_script_ends_it() {
+    let (exe, facts) = with_a_broken_node("script-error");
+    for (line, why) in [
+        ("bogus\n", "not implemented in ghidra-rs: bogus"),
+        ("print C\n", "No function selected"),
+        ("map function 0x401000 walk\nprint C\n", "No function selected"),
+        ("load addr nowhere\n", "load addr nowhere: "),
+        ("source /nowhere/at/all\n", "/nowhere/at/all: "),
+    ] {
+        let (ended, out) = script(&mut Default::default(), &exe, &facts, &format!("{line}{GOOD}"));
+        assert!(ended.as_ref().is_err_and(|e| e.contains(why)), "{line}: {ended:?}");
+        assert!(!out.contains("init> load addr 0x401070"), "{out}");
+    }
+}
+
+/// `decompile -i` exits 1 when a function failed, however it did, and says how many, those of a script
+/// another one reads too.
+#[test]
+fn the_exit_code_tells_of_a_function_that_failed() {
+    let (exe, facts) = with_a_broken_node("script-exit");
+    let (path, inner) = (exe.with_extension("outer"), exe.with_extension("inner"));
+    std::fs::write(&inner, "load addr 0x401000\ndecompile\nprint C\nprint C\n").unwrap();
+    let source = format!("source {}\n", inner.display());
+    let missing = "load addr 0x409000\ndecompile\n";
+    for (lines, said) in [
+        (String::new(), ""),
+        (missing.to_string(), "error: 1 function failed\n"),
+        (format!("{missing}print C\n"), "error: 1 function failed\n"),
+        (source.clone(), "error: 1 function failed\n"),
+        (format!("{source}{missing}"), "error: 2 functions failed\n"),
+    ] {
+        let load = format!("load file {}\nload facts {}\n", exe.display(), facts.display());
+        std::fs::write(&path, format!("{load}{lines}{GOOD}quit\n")).unwrap();
+        let mut run = std::process::Command::new(env!("CARGO_BIN_EXE_ghidra-rs"));
+        let run = run.args(["decompile", "-i"]).arg(&path).output().unwrap();
+        let (out, err) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        assert!(out.contains("return cookie + param_1;"), "{lines}: {out}{err}");
+        assert_eq!((run.status.code(), &*err), (Some(i32::from(!said.is_empty())), said), "{lines}: {out}");
+    }
+}

@@ -116,7 +116,13 @@ fn run() -> Result<(), String> {
         let mut out = std::io::BufWriter::new(stdout.lock());
         let r = console.run_file(&args[2], &mut out);
         out.flush().map_err(|e| e.to_string())?;
-        return r.map(|_| ());
+        r?;
+        // each error is in the output, where its function is
+        return match console.failed() {
+            0 => Ok(()),
+            1 => Err("1 function failed".into()),
+            n => Err(format!("{n} functions failed")),
+        };
     }
     if args.len() == 1 && args[0] == "mcp" {
         return ghidra_rs::mcp::serve(std::io::stdin().lock(), &mut std::io::stdout().lock());

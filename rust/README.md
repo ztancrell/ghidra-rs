@@ -1719,8 +1719,9 @@ rust/tools/decomp-diff.sh --script <file>      # one script on both engines, ful
   `print raw`, `continue` and `quit` (and the store's `rename` and `comment`, see
   "The decompiler's edits"), and echoes them as `decomp_dbg -i` does. `decompile`
   runs up to the `break start` action (stage S4: at most `assignhigh`, see "Stage S4") and
-  `continue` resumes it; a function mapped `nocode` prints `No code for <name>` instead. `print
-  C|tree block` fail with "not implemented in ghidra-rs yet (milestone 3, later stages)";
+  `continue` resumes it; a function mapped `nocode` prints `No code for <name>` instead. `print C`,
+  `print map` and `print tree block` print its result (superseded: `print C` and `print tree block`
+  failed with "not implemented in ghidra-rs yet (milestone 3, later stages)");
   `parse line` defines types and locks `extern` prototypes (stage S6); `load facts <file>` (stage S10, not a
   command of `decomp_dbg`) reads the facts of a Ghidra project in place of the prelude; any other command fails with "not implemented in ghidra-rs".
   Superseded: until S6, `parse line` failed like `print C`.
@@ -1735,6 +1736,16 @@ rust/tools/decomp-diff.sh --script <file>      # one script on both engines, ful
   (`map function`) finds its first function, as the C++ `findFirstByName` does.
   Superseded: S0 and S1a ignored `option` and `map externalref`; S1b reads them (read-only
   propagation, external-reference slots).
+- **A function that fails in a script** does not end it. Ghidra's console stops at the first error of any
+  kind (`IfaceStatus::pushScript`), so going on is ghidra-rs's own. An error of `decompile`, of a `print`
+  command or of a record of the store (a prototype fails its function and the callers, a local its function)
+  prints `Low-level ERROR: ...` and `Unable to proceed with function: ...`. A `print` or a `continue` with no
+  result of the function loaded prints `Execution error: ...`. At its end `decompile -i` exits 1 with
+  `error: N functions failed` on stderr; a function counts once. An error of the script itself ends it: an unknown
+  command, a missing file, a bad address, a print with no function loaded, an edit (`rename`, `retype`,
+  `comment`) or a `parse line` that fails.
+  Superseded: until 2026-12-29 an error of `print` or of the store ended the script, and one where only
+  `decompile` failed exited 0.
 - `datatest` is the port of `testfunction.cc`: it reads an upstream XML test (`<script>`,
   `<stringmatch>` regexes with `min`/`max`) and checks the script's bulk output. With `--ref` it
   runs the script on `decomp_dbg` (needs `SLEIGHHOME`); without, on the Rust console, which
@@ -2091,7 +2102,8 @@ Stage S1b (branch `m3-s1b`) runs the universal action up to `heritage`: after `f
 - The function's prototype is written back to its `map function` entry after `decompile`, as
   the C++ scope keeps its `Funcdata`; a header warning records each injected call fixup
   (`Funcdata::warnings`, for `print C`). A decompile error prints `Low-level ERROR: ...` and
-  `Unable to proceed with function: ...` and the script goes on, as in the C++ console.
+  `Unable to proceed with function: ...`, as in the C++ console, and the script goes on, as it does
+  not there ("A function that fails in a script" above).
 
 Check:
 
