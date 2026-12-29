@@ -80,13 +80,16 @@ fn write_bases(px: &Program, rtti3: u64, class: &dyn Fn(u64) -> String, out: &mu
             open.pop();
         }
         let depth = open.len().min(DEEPEST);
-        let [contained, m, p, v] = [4, 8, 12, 16].map(|o| px.int(base.at + o).unwrap_or(0));
+        let [contained, m, p, v, attributes] = [4, 8, 12, 16, 20].map(|o| px.int(base.at + o).unwrap_or(0));
         open.push((i + 1).saturating_add(usize::try_from(contained).unwrap_or(0)));
         let Some(rtti0) = px.reference(base.at).filter(|_| i > 0) else { continue };
-        let _ = write!(out, "{:1$}base {2}", "", 2 * depth, class(rtti0));
+        // private or protected (clang's IsPrivate)
+        let private = if attributes & 4 != 0 { " private" } else { "" };
+        let _ = write!(out, "{:1$}base {2}{private}", "", 2 * depth, class(rtti0));
         let _ = match p {
             -1 => writeln!(out, " +{m:#x}"),
-            _ if m == 0 => writeln!(out, " virtual, vbptr +{p:#x}, vbtable +{v:#x}"),
+            // a virtual base itself, not a base of one
+            _ if attributes & 0x10 != 0 => writeln!(out, " virtual, vbptr +{p:#x}, vbtable +{v:#x}"),
             _ => writeln!(out, " +{m:#x} in a virtual one, vbptr +{p:#x}, vbtable +{v:#x}"),
         };
     }

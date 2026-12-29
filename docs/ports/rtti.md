@@ -80,7 +80,8 @@ class Bottom
 - `type` and `hierarchy` are the addresses of RTTI 0 and RTTI 3; `multiple` and `virtual` are the
   hierarchy's own flags.
 - A base has its offset in the object. A virtual one has the offset of the pointer to the vbtable and its
-  place in that table. Bases of a base are behind it, two spaces in.
+  place in that table; a plain base of a virtual one has its offset there and `in a virtual one`. Bases of
+  a base are behind it, two spaces in. ` private` is a private or protected base: the file has one bit for both.
 - A vftable has the offset of the part of the object it is for, then its functions.
 - A type descriptor without a hierarchy (a type that is thrown, an enum) has its `type` only.
 

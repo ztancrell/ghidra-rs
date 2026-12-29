@@ -1224,7 +1224,8 @@ mod tests {
     #[test]
     fn classes_as_text() {
         let mut b = Build::two_classes(false);
-        // `Derived : A, B` and `B : virtual Base`
+        // `Derived : A, private B` and `B : virtual Base`; `Base` has a plain base `A`, so that is a plain
+        // one in a virtual one
         let (td_a, td_b) = (DATA + 0x180, DATA + 0x1c0);
         b.descriptor(td_a, ".?AUA@@");
         b.descriptor(td_b, ".?AUB@@");
@@ -1232,10 +1233,12 @@ mod tests {
             b.base(RDATA + at, td, 0, [0, -1, 0], 0x40, RDATA + at + 0x20);
             b.hierarchy(RDATA + at + 0x20, &[RDATA + at]);
         }
-        b.base(RDATA + 0x580, td_b, 1, [4, -1, 0], 0x40, RDATA + 0x560);
-        b.base(RDATA + 0x5a0, DATA + 0x100, 0, [0, 8, 4], 0x50, RDATA + 0x200);
-        b.base(RDATA + 0x120, DATA + 0x140, 3, [0, -1, 0], 0x40, RDATA + 0x240);
-        b.hierarchy(RDATA + 0x240, &[RDATA + 0x120, RDATA + 0x500, RDATA + 0x580, RDATA + 0x5a0]);
+        b.base(RDATA + 0x580, td_b, 2, [4, -1, 0], 0x44, RDATA + 0x560);
+        b.base(RDATA + 0x5a0, DATA + 0x100, 1, [0, 8, 4], 0x50, RDATA + 0x200);
+        b.base(RDATA + 0x5c0, td_a, 0, [0, 8, 4], 0x40, RDATA + 0x520);
+        b.base(RDATA + 0x120, DATA + 0x140, 4, [0, -1, 0], 0x40, RDATA + 0x240);
+        let bases = [0x120, 0x500, 0x580, 0x5a0, 0x5c0].map(|o| RDATA + o);
+        b.hierarchy(RDATA + 0x240, &bases);
         b.words(RDATA + 0x244, &[3]);
         b.words(RDATA + 0x324, &[4]);
         let text = crate::analysis::classes::write(&b.img, &b.find(), &|a| format!("f{:x}", a - TEXT));
@@ -1243,7 +1246,7 @@ mod tests {
 class inner::Derived
   type 00403140, hierarchy 00402240, multiple, virtual
   base A +0x0
-  base B +0x4
+  base B private +0x4
     base Base virtual, vbptr +0x8, vbtable +0x4
   vftable 00402450 +0x4, 2 functions
     00401030 f30
@@ -1277,3 +1280,4 @@ class inner::Derived
         assert!(!takes(0x78, vs, &[(0x78 + 24 + 96 + 112, 0x2000)], ".text"));
     }
 }
+      base A +0x0 in a virtual one, vbptr +0x8, vbtable +0x4
