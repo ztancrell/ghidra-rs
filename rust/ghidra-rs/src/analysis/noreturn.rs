@@ -510,7 +510,7 @@ mod tests {
     fn computed_target_waits_for_the_walk() {
         use crate::analysis::{Analysis, Image, Section};
         use crate::sleigh::Sleigh;
-        let mut data = vec![0xb8, 0x10, 0x10, 0x40, 0x00, 0xff, 0xe0]; // 401000 MOV EAX,0x401010; JMP EAX
+        let mut data = vec![0xb8, 0x10, 0x10, 0x40, 0x00, 0x41, 0xff, 0xe0]; // 401000 MOV EAX,0x401010; INC ECX; JMP EAX
         data.resize(0x10, 0);
         data.extend([0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3]); // 401010 CALL 0x401020; RET
         data.resize(0x20, 0);
@@ -520,11 +520,11 @@ mod tests {
         let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
         let mut an = Analysis::run(&img, &sl, &[0x401000], false).unwrap();
         an.noreturn.insert(0x401020);
-        assert_eq!(an.insns[&0x401005].computed, Some(0x401010));
+        assert_eq!(an.insns[&0x401006].computed, Some(0x401010));
         for walked in [true, false] {
-            an.insns.get_mut(&0x401005).unwrap().walked = walked;
+            an.insns.get_mut(&0x401006).unwrap().walked = walked;
             assert_eq!(an.only_calls_noreturn(0x401000, &BTreeSet::new()), walked);
-            assert_eq!(an.refs_from(0x401005).is_empty(), !walked);
+            assert_eq!(an.refs_from(0x401006).is_empty(), !walked);
         }
     }
 }

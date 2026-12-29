@@ -2,7 +2,7 @@
 
 `analyze` reads the Microsoft PDB of a 32-bit Windows program and applies it as Java's "PDB
 Universal" analyzer does: names, functions, prototypes, types and typed data, in the facts
-(`--facts`) and in the printed C. Branch `w5-pdb` (2026-12-28), from master `0f7747edaf`, not merged.
+(`--facts`) and in the printed C. Branch `w5-pdb` (2026-12-28), merged to master (Superseded: "not merged").
 The reference is Java 12.3 headless, with its default options.
 
 ## Use
