@@ -15,6 +15,8 @@ ghidra-rs pdb <pdb> <out>        # the records of a PDB file, as text
 - Without `--pdb`, the PDB beside the program is taken when the GUID and the age are those of the
   program's CodeView entry (`RSDS`). Names tried: the one in the entry, `<program>.pdb`, and the
   program's name with `.pdb` for its extension. There is no other search, and none over a network.
+  When the first that matches is damaged the program is analyzed without a PDB, as in Java
+  (`PdbPlugin.java:259`).
 - `--pdb <file>` applies that file. When it is another program's, a warning says so, and that it was
   applied because it was named.
 - `GHIDRA_RS_PDB_DUMP=<out>` writes what was applied, in the form of `tools/ghidra/DumpPdb.java`.
@@ -85,6 +87,10 @@ types failed by name. Ported for it, from `Ghidra/Features/Decompiler/src/decomp
 - a join of two registers: `splitJoinRead`, `splitJoinWrite` (heritage.cc). Before, a call returning
   a `long long` by a known prototype lost its result and printed `extraout_EAX`, without an error;
 - `TypeCode::compareBasic` as far as a prototype comes before none, and `resolveIncompleteTypedefs` (type.cc);
+- a type is found by its name and the id of its record (`findByIdLocal`), a typedef has the prototype and the
+  bitfields of its type (`Datatype::clone`), a pointer made before the fields of its structure is the one made
+  after them (`recalcPointerSubmeta`, type.cc). Superseded: until `981f1b9947` two structures of one name and
+  size, such as `a::Item` and `b::Item`, could become one, and a member had the name of the other's;
 - `createReplaceVarnode` (funcdata_block.cc): a value moved out of a removed block keeps its data-type.
 
 ## Results
@@ -141,12 +147,30 @@ padding above), and `print C` is Java's for 10 of 12: one has the missing first 
 (`state2`, a split of a structure).
 
 **A larger program**: 267 modules of C++ from this machine, 15.5 MB of PDB: 17,351 functions, 20,362 data,
-3,118 types, no record skipped, 10 s for `analyze` with the facts. Against Java:
-functions with their prototypes 17,345 of 17,401, labels 50,590 of 51,147, types in the facts 596 of 610. Java
-finds 50 functions more that the PDB has not. Of 435 functions (each 40th) `print C` is Java's for 326, 20 fail by
-name and 89 differ, most by a missing `Globals starting with '_'` warning or a number where Java has the name of data.
-Of the types applied, 2,633 of 3,088 are Java's but for the numbers in made names. Most others are types local
-to a function: Java has the scope of the mangled name in their path (``AdjustSetup/`2'/<unnamed-type-kStates>``).
+3,117 types, no record skipped, 10 s for `analyze` with the facts. Against Java:
+functions with their prototypes 17,356 of 17,401, labels 50,590 of 51,147, types in the facts 596 of 610. Java
+finds 50 functions more that the PDB has not. Of the types applied, 2,633 of 3,088 are Java's but for the numbers
+in made names. Most others are types local to a function: Java has the scope of the mangled name in their path
+(``Owner/`2'/<unnamed-type-local>``). Of the data records 21,533 of 109,151 are Java's: of the 86,979 that are
+missing 79,780 are the `word` entries of the relocation table.
+
+`print C` of 435 of its functions (each 40th), as Java's:
+
+| | same | differ | fail by name |
+|---|---|---|---|
+| with the facts of `analyze` | 327 | 88 | 20 |
+| with Java's facts | 410 | 5 | 20 |
+
+- Of the 88 that differ, 83 do because the facts lack something the analysis of Java finds; 82 of them are Java's with
+  Java's facts. In 78 it is a label (`DAT_`, `LAB_`, `PTR_`): a number or another name stands in its place, often
+  with the warning on overlapping globals missing too. In 2 it is that warning alone, in 2 a `DAT_` label only we
+  have, in 1 a function's label.
+- The other 5 are the decompiler's: a string copy printed as single characters (1), a loop variable merged with a
+  parameter (2), a structure copied in one piece where Java has its elements (1), a `SUB42` printed as a cast (1).
+- None of the 88 means something else than Java's C.
+- Of the 20 that fail, 19 do with Java's facts too: a piece of a locked stack parameter (13), a string copy
+  operation (2), a union (2), a hidden return parameter (1), a read at address 0 (1). The other calls a function
+  that `analyze` does not find.
 
 **Damaged files**: 15,000 variants of 2 PDBs (cut short, or a byte changed), read and applied: no
 panic, the longest 14 ms (on `2a5da37760`). `cargo test` runs 1,000 (`PDB_DAMAGE=<n>` for more). Of `cc2`, 245
@@ -166,6 +190,7 @@ before), with ghidra-rs's own 387 (386), and the 57 bars are the same. Of 2,553 
 46 that failed now print Java's C, and 3 that differed do. 12 that printed C other than Java's now fail by name
 (`forceSet`, below): `(code *)0x0` for `(FARPROC)0x0` in 11, `undefined4` for `int` in 1. With the own facts it is
 11 now printing (6 as Java), 3 now as Java, and 10 now failing by name. None that printed Java's C changed.
+The types by record id (`efb96c824d`) change none of the 2,553, with either facts.
 
 ## Not ported
 
@@ -180,9 +205,13 @@ before), with ghidra-rs's own 387 (386), and the 57 bars are the same. Of 2,553 
 - 64-bit programs: the reader takes their PDBs; `analyze` on master takes 32-bit PE only.
 - 16-bit type records, the debug headers of Visual C++ 4 and 5, and `NB10` entries. A record that is
   not known is counted and reported.
-- A call through a pointer to a function type with a prototype (`forceSet` in `ActionDeindirect`): it fails by
+- **Next, 1**: a call through a pointer to a function type with a prototype (`forceSet` in `ActionDeindirect`): it fails by
   name. Superseded: until `2a5da37760` mercs2 functions with Java's facts could print
   `(code *)0x0` where Java prints `(FARPROC)0x0`, on master too.
+- **Next, 2**: a piece of a locked stack parameter or local, such as half of a `long long`: it fails by name.
+- A structure whose record in the facts has a form that is not ported (a display format, a pointer with an address
+  space): a function whose C needs one of its members fails by name, others print. Superseded: until `981f1b9947`
+  such a structure could be empty without a word.
 - PDB functions enter with the entry points, not at Java's priority 101.
 
 ## Not checked
