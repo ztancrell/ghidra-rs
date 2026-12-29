@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 const USAGE: &str = "usage: ghidra-rs disasm <binary|psp-prx|raw|hex> [--func <symbol>|--addr <hex>] [--count N] [--pcode] [--context <name>=<value>] [--sla <file>] [raw and hex options]
-       ghidra-rs analyze <pe32|elf64|aarch64-elf|ppc32be-elf|ppc64-elf|arm-elf|riscv-elf|mach-o|psp-prx|raw|hex> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--references <txt>] [--classes <txt>] [--rtti <txt>] [--blocks <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
+       ghidra-rs analyze <pe32|pe64|elf64|i386-elf|aarch64-elf|ppc32be-elf|ppc64-elf|arm-elf|riscv-elf|mach-o|psp-prx|raw|hex> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--references <txt>] [--classes <txt>] [--rtti <txt>] [--blocks <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
                          [--decomp-prelude <out>] [--facts <out> [--protos <file> | --gdt <archive>] [--exports <dir>]...] [--seeds <csv> | --functions-from <csv>]... [--store <file>] [--sla <file>] [raw and hex options]
            raw and hex options (a raw binary, an Intel HEX or a Motorola S-record file; the names of Java's -processor, -loader and -loader-<option>):
                      --processor <language id> [--loader BinaryLoader|IntelHexLoader|MotorolaHexLoader] [--loader-baseAddr <hex>] [--loader-blockName <name>]
@@ -608,6 +608,9 @@ fn edit(path: &str, args: &[String], write: bool) -> Result<(), String> {
     }
     let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     let img = analysis::Image::from_pe(&data).map_err(|e| format!("{path}: {e}"))?;
+    if !img.lang.store {
+        return Err(format!("{path}: edit and export take a 32-bit PE only"));
+    }
     let sl = Sleigh::load(&sla)?;
     let basis = store::Basis::new(&data, &seeds, exact);
     let exists = file.as_deref().is_some_and(|f| std::path::Path::new(f).exists());
@@ -778,7 +781,7 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
     } else if is_macho {
         ghidra_rs::lang::for_macho(&data).map_err(|e| format!("{path}: {e}"))?
     } else {
-        <&ghidra_rs::lang::Language>::default()
+        analysis::Image::pe_language(&data).map_err(|e| format!("{path}: {e}"))?
     };
     // `--decomp-prelude` takes a language the decompiler takes. An ELF of a language with a mode
     // bit (ARM) gets the short prelude of its `<binaryimage>` file (`console::image_prelude`),

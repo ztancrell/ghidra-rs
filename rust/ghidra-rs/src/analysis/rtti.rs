@@ -8,6 +8,7 @@
 //! first asks (`AbstractCreateDataTypeModel.validate`). `Maker` has the commands
 //! (`CreateRtti4BackgroundCmd` and its kin) that lay the data down.
 
+use super::pe::{compiler, is_cli, Compiler};
 use super::{Image, Section};
 use crate::factsout::ensure_name_length;
 use crate::mdmang;
@@ -971,50 +972,16 @@ impl Maker<'_> {
 // its answer for the two compilers, from the "Headers" block. Upgrade: that one, once merged.
 // Go's build id is not looked for (isGolang): such a program has no `.?A` names
 pub(super) fn visual_studio_or_clang(img: &Image) -> bool {
-    let Some(b) = img.section("Headers").map(|s| &s.data[..]) else { return false };
-    let int = |at: usize| b.get(at..at.saturating_add(4)).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-    let pe = int(0x3c) as usize;
-    // OptionalHeader.isCLI: the header the COM descriptor directory leads to is of IL code only and has
-    // no managed native header. A C++/CLI program with machine code is no such one
-    let opt = pe.saturating_add(24);
-    let dirs = if int(opt) & 0xffff == 0x20b { 112 } else { 96 };
+    let Some(headers) = img.section("Headers") else { return false };
+    let int = |at: u32| img.read_u32(headers.addr + u64::from(at));
+    let word = |at| int(at).unwrap_or(0);
+    let lfanew = word(0x3c);
+    let opt = lfanew.saturating_add(24);
+    let dirs = if word(opt) & 0xffff == 0x20b { 112 } else { 96 };
     let dir = opt.saturating_add(dirs + 8 * 14);
-    let base = img.section("Headers").map_or(0, |s| s.addr);
-    let cor20 = base + u64::from(int(dir));
-    let il_only = || img.read_u32(cor20 + 16).is_some_and(|f| f & 1 != 0) && img.read_u32(cor20 + 64) == Some(0);
-    if int(dir) != 0 && int(dir.saturating_add(4)) as i32 >= 0 && il_only() {
-        return false;
-    }
-    if pe > 0x80 {
-        // the Rich header: "DanS" under its XOR key
-        let (a, b) = (int(0x80), int(0x84));
-        if a != 0 && b != 0 && a ^ b == 0x536e_6144 {
-            return true;
-        }
-        if pe > 0x300 {
-            return false;
-        }
-    }
-    let Some(stub) = b.get(0x40..0x140) else { return false };
-    let ours = stub.starts_with(&[0x0e, 0x1f, 0xba, 0x0e, 0x00, 0xb4, 0x09, 0xcd, 0x21, 0xb8, 0x01, 0x4c, 0xcd, 0x21]);
-    let Some(text) = stub.windows(4).position(|w| w == b"This").filter(|_| ours).map(|at| &stub[at..]) else {
-        return false;
-    };
-    let says = |t: &[u8]| t.len() < text.len() && text.starts_with(t);
-    let gcc_or_vs = says(b"This program cannot be run in DOS mode.\r\r\n$");
-    let clang = says(b"This program cannot be run in DOS mode.$");
-    if gcc_or_vs && pe == 0x80 {
-        // PointerToSymbolTable: gcc's
-        if int(pe + 12) != 0 {
-            return false;
-        }
-    } else if clang || pe == 0x78 {
-        return true;
-    } else if !gcc_or_vs {
-        return false;
-    }
-    let has = |name: &str| img.section(name).is_some();
-    !has("CODE") && !has(".bss") && !has(".idata")
+    let cli = is_cli((word(dir), word(dir.saturating_add(4))), int);
+    let names: Vec<String> = img.sections.iter().map(|s| s.name.clone()).collect();
+    matches!(compiler(&headers.data, lfanew, cli, &names), Compiler::VisualStudio | Compiler::Clang)
 }
 
 #[cfg(test)]

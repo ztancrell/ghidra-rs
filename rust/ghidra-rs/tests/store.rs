@@ -448,3 +448,296 @@ fn a_function_made_again_keeps_its_thunk_on_replay() {
         }
     }
 }
+
+// Function.setThunkedFunction refuses a loop also where the function is a thunk already: G of N, then N
+// of G; the thunk it was stays.
+#[test]
+fn a_thunk_made_another_ones_makes_no_loop() {
+    let (img, sl) = (thunks(), Sleigh::load(&Sleigh::sla_path("x86")).unwrap());
+    let base = marked(&img, &sl, &[], &[]);
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    p.set_thunk(G, Some(N)).unwrap();
+    assert!(p.set_thunk(N, Some(G)).is_err_and(|e| e.contains("loop")));
+    assert!(p.set_thunk(N, Some(N)).is_err());
+    assert_eq!(p.an.thunk_of, [(G, N), (N, E), (HI, E)].into());
+    p.finish(base).unwrap();
+}
+
+// FunctionManagerDB.doRemoveFunction: the first thunk goes with the function, the others are plain, and
+// stay so when it is made again.
+#[test]
+fn a_function_takes_its_first_thunk_with_it() {
+    let (img, sl) = (thunks(), Sleigh::load(&Sleigh::sla_path("x86")).unwrap());
+    let base = marked(&img, &sl, &[], &[]);
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    p.remove_function(E);
+    assert!([E, G].iter().all(|f| !p.an.funcs.contains(f)));
+    assert!([N, HI].iter().all(|f| p.an.funcs.contains(f) && p.thunked(*f).is_none()));
+    assert!(p.create_function(E));
+    assert_eq!([N, HI].map(|f| p.thunked(f)), [None; 2]);
+    let store = p.finish(base.clone()).unwrap().to_string();
+    assert!(store.contains("function 0x00401010 remove"), "{store}");
+    // a store of before says of the function alone that it is gone
+    let an = replay("function 0x00401020 remove\nthunk 0x00401010 off\n", &base, &img, &sl).unwrap();
+    assert!(an.funcs.contains(&G) && !an.funcs.contains(&E));
+}
+
+// CreateFunctionCmd.resolveThunk: a thunk of more than one instruction (N: NOP; JMP E) is one again, and
+// one a store makes is one at once.
+#[test]
+fn a_longer_thunk_made_again_is_a_thunk() {
+    let (img, sl) = (thunks(), Sleigh::load(&Sleigh::sla_path("x86")).unwrap());
+    let base = marked(&img, &sl, &[], &[]);
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    p.remove_function(N);
+    assert!(p.create_function(N));
+    assert_eq!(p.thunked(N), Some(E));
+    let store = p.finish(base.clone()).unwrap();
+    assert_eq!(
+        replay(store.to_string().split_once('\n').unwrap().1, &base, &img, &sl).unwrap().thunk_of,
+        base.thunk_of
+    );
+    let base = Analysis::run(&img, &sl, &[E, M], true).unwrap();
+    assert!(!base.funcs.contains(&N) && base.insns.contains_key(&N));
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    assert!(p.create_function(N));
+    assert_eq!(p.thunked(N), Some(E));
+    p.finish(base).unwrap();
+}
+
+// A body analysis cut and the flow from the entry differ: a function made again has the flow's, live and
+// on replay (`reflow`).
+#[test]
+fn a_function_made_again_has_the_same_body_on_replay() {
+    let (img, sl) = (thunks(), Sleigh::load(&Sleigh::sla_path("x86")).unwrap());
+    let mut base = marked(&img, &sl, &[], &[]);
+    base.bodies.insert(C, vec![C]); // less its RET
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    p.remove_function(C);
+    assert!(p.create_function(C));
+    assert_eq!(p.an.bodies[&C].len(), 2);
+    p.finish(base).unwrap();
+}
+
+// 401000 CALL 401020; JNZ 401040; JNZ 401050; RET | 401010 INT3; RET (`__break`, a function of the analysis) |
+// 401020 JMP 401030 | 401030 RET | 401040 INT3; RET (`__break`, no function) | 401050 `__security_check_cookie`
+fn patterns() -> Image {
+    let mut d: Vec<u8> = vec![0xe8, 0x1b, 0, 0, 0, 0x75, 0x39, 0x75, 0x47, 0xc3];
+    let cookie = vec![0x3b, 0x0d, 0, 0x10, 0x40, 0, 0x75, 1, 0xc3, 0xe9, 0x01, 0, 0, 0, 0xcc, 0xc3];
+    for (at, c) in [(0x10, vec![0xcc, 0xc3]), (0x20, vec![0xeb, 0x0e]), (0x30, vec![0xc3]), (0x40, vec![0xcc, 0xc3])] {
+        d.resize(at, 0);
+        d.extend(c);
+    }
+    d.resize(0x50, 0);
+    d.extend(cookie);
+    let s = Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: d };
+    Image { sections: vec![s], ..Image::default() }
+}
+
+// The marks and labels of start patterns, live against replay: every one of these sessions is saved.
+#[test]
+fn pattern_marks_and_labels_replay() {
+    let (img, sl) = (patterns(), Sleigh::load(&Sleigh::sla_path("x86")).unwrap());
+    let base = Analysis::run(&img, &sl, &[0x401000, 0x401010, 0x401020, 0x401030], true).unwrap();
+    let (brk, t, e, made, cookie) = (0x401010, 0x401020, 0x401030, 0x401040, 0x401050);
+    let saved = |edits: &dyn Fn(&mut Project)| {
+        let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+        edits(&mut p);
+        p.finish(base.clone()).map(|s| s.to_string())
+    };
+    // off, then on: the mark of the pattern is gone in both
+    saved(&|p| {
+        p.set_noreturn(brk, false);
+        p.set_noreturn(brk, true);
+    })
+    .unwrap();
+    // a function made at a pattern and removed has neither its label nor its mark, and leaves no record
+    for f in [made, cookie] {
+        let store = saved(&|p| {
+            assert!(p.create_function(f));
+            p.remove_function(f);
+            p.reflow(0x401000);
+        })
+        .unwrap();
+        assert!(!store.contains("function"), "{store}");
+    }
+    // the same over two sessions
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    assert!(p.create_function(cookie));
+    let store = p.finish(base.clone()).unwrap();
+    let mut an = base.clone();
+    store.apply(&mut an, &img, &sl).unwrap();
+    let mut p = Project::new(&img, &sl, an, store);
+    p.remove_function(cookie);
+    p.reflow(0x401000);
+    p.finish(base.clone()).unwrap();
+    // an `off` before the function is removed and made again still holds
+    saved(&|p| {
+        assert!(p.create_function(made));
+        p.set_noreturn(made, false);
+        p.remove_function(made);
+        assert!(p.create_function(made));
+    })
+    .unwrap();
+    // `__break` a thunk of E, then a mark on another thunk of E
+    saved(&|p| {
+        p.set_thunk(brk, Some(e)).unwrap();
+        p.set_noreturn(t, true);
+    })
+    .unwrap();
+    // an `end` record names its end: the thunk made another one's later has that one's flag
+    let store = saved(&|p| {
+        assert!(p.create_function(made));
+        p.set_noreturn(brk, false);
+        p.set_noreturn(t, false);
+        p.set_thunk(t, Some(made)).unwrap();
+        p.set_thunk(t, Some(brk)).unwrap();
+    })
+    .unwrap();
+    assert!(store.contains("noreturn 0x00401020 end 0x00401040\n"), "{store}");
+}
+
+// A function made again keeps the body it gets then: removing the function its flow runs into changes
+// nothing (FunctionManagerDB.doRemoveFunction), live and on replay.
+#[test]
+fn a_function_made_again_keeps_its_body_when_another_goes() {
+    let (img, sl) = (thunks(), Sleigh::load(&Sleigh::sla_path("x86")).unwrap());
+    let base = marked(&img, &sl, &[], &[]);
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    p.remove_function(N);
+    assert!(p.create_function(N));
+    let body = p.an.bodies[&N].clone();
+    p.remove_function(E);
+    assert_eq!(p.an.bodies[&N], body);
+    p.finish(base).unwrap();
+}
+
+// A stub a `thunk="true"` pattern matches (MIPS: lui t7; lw t9,(t7); jr t9; addiu t8,t7): made by an edit it
+// is a thunk, its target a function the project knows the body of; taken off by an edit it stays off.
+#[test]
+fn a_pattern_thunk_an_edit_takes_off_stays_off_mips() {
+    let lang = ghidra_rs::lang::by_id("MIPS:LE:32:default").unwrap();
+    let sl = lang.load_sleigh(&lang.sla_path()).unwrap();
+    // 401000 jal 401040; nop; jal 401020; nop; jr ra; nop | 401020 jr ra; nop | 401040 the stub
+    let mut w = vec![0u32; 0x40];
+    (w[0], w[2], w[4], w[8]) = (0x0c000000 | (0x401040 >> 2), 0x0c000000 | (0x401020 >> 2), 0x03e00008, 0x03e00008);
+    (w[16], w[17], w[18], w[19]) = (0x3c0f0040, 0x8df92000, 0x03200008, 0x25f82000);
+    let mk = |n: &str, exec, addr, data| Section { name: n.into(), exec, readonly: true, zero_tail: 0, addr, data };
+    let text = w.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    let mut data = 0x401020u32.to_le_bytes().to_vec();
+    data.resize(0x20, 0);
+    let img = Image {
+        lang,
+        sections: vec![mk(".text", true, 0x401000, text), mk(".rodata", false, 0x402000, data)],
+        ..Image::default()
+    };
+    let base = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+    for off in [false, true] {
+        let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+        assert!(p.create_function(0x401040));
+        assert_eq!(p.an.thunk_of.get(&0x401040), Some(&0x401020));
+        assert!(p.owners_at(0x401020).contains(&0x401020));
+        if off {
+            p.set_thunk(0x401040, None).unwrap();
+        }
+        p.finish(base.clone()).unwrap();
+    }
+}
+
+// FunctionManagerDB.removeFunction leaves the bodies that flow into the function as they are: a mark or a
+// function made before the removal gave them their body, and a replay has the same.
+#[test]
+fn what_flows_into_a_removed_function_keeps_its_body() {
+    let (img, sl) = (thunks(), Sleigh::load(&Sleigh::sla_path("x86")).unwrap());
+    let base = marked(&img, &sl, &[], &[]);
+    // a mark on a thunk, then its end goes: N (NOP; JMP E) does not run on into E's code
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    p.set_noreturn(G, true);
+    p.remove_function(E);
+    assert_eq!(p.an.bodies[&N].len(), 2);
+    let store = p.finish(base.clone()).unwrap().to_string();
+    assert!(store.contains("body 0x00401018 "), "{store}");
+    // E a thunk of P, a mark, then P goes, and E with it as its first thunk
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    p.set_thunk(E, Some(P)).unwrap();
+    p.set_noreturn(G, true);
+    p.remove_function(P);
+    assert!(!p.an.funcs.contains(&E));
+    p.finish(base).unwrap();
+}
+
+// CreateFunctionCmd.subtractBodyFromExisting (java:407-460): a function made inside a body that a record
+// fixed takes its range out of that body, live and on replay. No instruction is in two bodies.
+#[test]
+fn a_function_made_inside_a_fixed_body_cuts_it() {
+    let (img, sl) = (thunks(), Sleigh::load(&Sleigh::sla_path("x86")).unwrap());
+    let base = marked(&img, &sl, &[], &[]);
+    let jump = N + 1;
+    // removing E fixes the body of N, which flows into it
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    p.remove_function(E);
+    assert_eq!(p.an.bodies[&N], [N, jump]);
+    assert!(p.create_function(jump));
+    assert_eq!((&p.an.bodies[&N][..], &p.an.bodies[&jump][..]), (&[N][..], &[jump, E][..]));
+    let store = p.finish(base.clone()).unwrap().to_string();
+    assert!(store.contains("body 0x00401018 0x00401018-0x00401018\n"), "{store}");
+    // N made again has a fixed body too
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    p.remove_function(N);
+    assert!(p.create_function(N));
+    assert!(p.create_function(jump));
+    assert_eq!((&p.an.bodies[&N][..], &p.an.bodies[&jump][..]), (&[N][..], &[jump][..]));
+    p.finish(base).unwrap();
+}
+
+/// The MIPS image of the stub at 0x401040, which jumps through 0x402000 to 0x401020, with `edit` on its words.
+fn mips_stub(edit: impl Fn(&mut Vec<u32>)) -> (Image, Sleigh) {
+    let lang = ghidra_rs::lang::by_id("MIPS:LE:32:default").unwrap();
+    let sl = lang.load_sleigh(&lang.sla_path()).unwrap();
+    // 401000 jal 401040; nop; jal 401020; nop; jr ra; nop | 401020 jr ra; nop | 401040 the stub
+    let mut w = vec![0u32; 0x40];
+    (w[0], w[2], w[4], w[8]) = (0x0c000000 | (0x401040 >> 2), 0x0c000000 | (0x401020 >> 2), 0x03e00008, 0x03e00008);
+    (w[16], w[17], w[18], w[19]) = (0x3c0f0040, 0x8df92000, 0x03200008, 0x25f82000);
+    edit(&mut w);
+    let mk = |n: &str, exec, addr, data| Section { name: n.into(), exec, readonly: true, zero_tail: 0, addr, data };
+    let text = w.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    let mut data = 0x401020u32.to_le_bytes().to_vec();
+    data.resize(0x20, 0);
+    let sections = vec![mk(".text", true, 0x401000, text), mk(".rodata", false, 0x402000, data)];
+    (Image { lang, sections, ..Image::default() }, sl)
+}
+
+// FunctionStartAnalyzer's thunk command runs once, when the function at the match is added (java:331-335):
+// a stub made while its target lies in another function's body is no thunk, and stays none when the target
+// is made a function later, live and on replay.
+#[test]
+fn a_pattern_thunk_is_what_it_was_when_its_function_was_made_mips() {
+    // 401008 beq a0,zero,401020: the target is in the body of 0x401000
+    let (img, sl) = mips_stub(|w| w[2] = 0x10800005);
+    let base = Analysis::run(&img, &sl, &[0x401000], true).unwrap();
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    assert!(p.create_function(0x401040));
+    assert!(p.create_function(0x401020));
+    assert!(p.an.thunk_of.is_empty(), "{:x?}", p.an.thunk_of);
+    let store = p.finish(base.clone()).unwrap().to_string();
+    assert!(store.contains("thunk 0x00401040 off\n"), "{store}");
+    // the target first: a thunk
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    assert!(p.create_function(0x401020));
+    assert!(p.create_function(0x401040));
+    assert_eq!(p.an.thunk_of, [(0x401040, 0x401020)].into());
+    p.finish(base).unwrap();
+}
+
+// The function a pattern's thunk makes at its target is a thunk itself where its code says so
+// (CreateFunctionCmd.resolveThunk), live and on replay.
+#[test]
+fn the_target_of_a_pattern_thunk_is_a_thunk_by_its_code_mips() {
+    // 401020 j 401030; nop | 401030 jr ra; nop
+    let (img, sl) = mips_stub(|w| (w[8], w[12]) = (0x08000000 | (0x401030 >> 2), 0x03e00008));
+    let base = Analysis::run(&img, &sl, &[0x401000, 0x401030], true).unwrap();
+    let mut p = Project::new(&img, &sl, base.clone(), Store::default());
+    assert!(p.create_function(0x401040));
+    assert_eq!(p.an.thunk_of, [(0x401020, 0x401030), (0x401040, 0x401020)].into());
+    p.finish(base).unwrap();
+}

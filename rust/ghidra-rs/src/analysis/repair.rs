@@ -164,7 +164,11 @@ impl Analysis {
             Flow::Jump | Flow::CondJump => out.extend(i.target.map(|t| (t, Ref::Flow { call: false }))),
             Flow::Call => out.extend(i.target.map(|t| (t, Ref::Flow { call: true }))),
             Flow::CallInd => out.extend(self.computed_target(i).map(|t| (t, Ref::Flow { call: true }))),
-            Flow::JumpInd => out.extend(self.computed_target(i).map(|t| (t, Ref::Flow { call: false }))),
+            Flow::JumpInd => {
+                let t = self.computed_target(i).or_else(|| self.jump_refs.get(&a).copied());
+                out.extend(t.map(|t| (t, Ref::Flow { call: false })));
+                out.extend(t.and(self.jump_more.get(&a)).map(|&t| (t, Ref::Flow { call: false })));
+            }
             Flow::Fall | Flow::Return => {}
         }
         out.extend(self.tables.get(&a).into_iter().flatten().map(|&t| (t, Ref::Flow { call: false })));
@@ -192,7 +196,7 @@ impl Analysis {
     }
 
     /// Instruction.getFallThrough: none past a jump, a return or a CALL_RETURN call.
-    fn fall_through(&self, a: u64) -> Option<u64> {
+    pub(super) fn fall_through(&self, a: u64) -> Option<u64> {
         let i = self.insns.get(&a)?;
         let calls = matches!(i.flow, Flow::Call | Flow::CallInd);
         (i.falls_through() && !(calls && self.call_return(a, i))).then_some(a + i.len as u64)
@@ -420,7 +424,8 @@ impl Analysis {
             self.tables.remove(&a);
             self.fallthru.remove(&a);
             self.overrides.remove(&a);
-            self.slot_jumps_inside.remove(&a);
+            self.jump_refs.remove(&a);
+            self.jump_more.remove(&a);
             if let Some(g) = self.body_owner.remove(&a) {
                 if let Some(b) = self.bodies.get_mut(&g) {
                     b.retain(|x| *x != a);
@@ -815,11 +820,13 @@ impl Analysis {
         }
     }
 
-    /// FunctionManagerDB.removeFunction, with the thunks of the function (doRemoveFunction).
+    /// FunctionManagerDB.removeFunction, with the first thunk of the function (doRemoveFunction: `first_thunk`).
     fn remove_function(&mut self, f: u64, cx: &mut Repair) {
-        let thunks: Vec<u64> = self.thunk_of.iter().filter(|&(_, &t)| t == f).map(|(&th, _)| th).collect();
-        for th in thunks {
-            self.remove_function(th, cx);
+        let first = self.first_thunk(f);
+        self.unthunk(f);
+        self.ext_thunks.remove(&f);
+        if let Some(first) = first {
+            self.remove_function(first, cx);
         }
         if let Some(body) = self.bodies.remove(&f) {
             for a in body {
