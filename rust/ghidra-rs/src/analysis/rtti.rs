@@ -885,10 +885,15 @@ pub(super) fn visual_studio_or_clang(img: &Image) -> bool {
     let Some(b) = img.section("Headers").map(|s| &s.data[..]) else { return false };
     let int = |at: usize| b.get(at..at.saturating_add(4)).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     let pe = int(0x3c) as usize;
-    // the COM descriptor directory (OptionalHeader.isCLI)
+    // OptionalHeader.isCLI: the header the COM descriptor directory leads to is of IL code only and has
+    // no managed native header. A C++/CLI program with machine code is no such one
     let opt = pe.saturating_add(24);
     let dirs = if int(opt) & 0xffff == 0x20b { 112 } else { 96 };
-    if int(opt.saturating_add(dirs + 8 * 14)) != 0 {
+    let dir = opt.saturating_add(dirs + 8 * 14);
+    let base = img.section("Headers").map_or(0, |s| s.addr);
+    let cor20 = base + u64::from(int(dir));
+    let il_only = || img.read_u32(cor20 + 16).is_some_and(|f| f & 1 != 0) && img.read_u32(cor20 + 64) == Some(0);
+    if int(dir) != 0 && int(dir.saturating_add(4)) as i32 >= 0 && il_only() {
         return false;
     }
     if pe > 0x80 {
@@ -1277,7 +1282,11 @@ class inner::Derived
         assert!(!takes(0x80, vs, &[(0x8c, 0x1000)], ".text"));
         assert!(!takes(0x80, vs, &[], ".bss"));
         assert!(!takes(0x80, "", &[], ".text"));
-        assert!(!takes(0x78, vs, &[(0x78 + 24 + 96 + 112, 0x2000)], ".text"));
+        // a CLI program is one of IL code only, without a managed native header
+        let (dir, flags, native) = ((0x78 + 24 + 96 + 112, 0x2000), 0x2010, 0x2040);
+        assert!(!takes(0x78, vs, &[dir, (flags, 1)], ".text"));
+        assert!(takes(0x78, vs, &[dir, (flags, 2)], ".text"));
+        assert!(takes(0x78, vs, &[dir, (flags, 1), (native, 0x3000)], ".text"));
     }
 }
       base A +0x0 in a virtual one, vbptr +0x8, vbtable +0x4

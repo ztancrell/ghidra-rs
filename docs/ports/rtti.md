@@ -153,7 +153,10 @@ The 64-bit forms are checked on hand-made images only.
   demangler's, ``Api::`vftable'``; here it is `Api::vftable` (`lean:` at `Maker::symbol`). Data and comments
   are the same.
 - **The compiler** is read from the "Headers" block by a short form of Java's rules (`lean:` at
-  `visual_studio_or_clang`). The branch `w2-pe64` has them in full; keep one copy when both are merged.
+  `visual_studio_or_clang`). The branch `w2-pe64` has them in full; keep one copy when both are merged. A CLI
+  program is left out as in Java (`OptionalHeader.isCLI`): only one of IL code alone, without a managed
+  native header. Superseded: until `067b51ed6d` every program with a COM descriptor was left out, and with
+  it mixed C++/CLI.
 - **More than 500 class hierarchies** that lead from one to the next are not followed (`lean:` at
   `MAX_CHAIN`). Java has no limit there.
 - **The turn of the Data Reference step** is the RTTI analyzer's (599), not 602 (`lean:` in `driver.rs`).
