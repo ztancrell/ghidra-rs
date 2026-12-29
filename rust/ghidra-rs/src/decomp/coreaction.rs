@@ -1867,11 +1867,9 @@ pub(crate) fn deindirect(fd: &mut Funcdata, arch: &Arch) -> Result<i32> {
         let mut vn = fd.op(op).ins[0];
         // a function pointer with a prototype attached (`TypeCode::getPrototype`, which only
         // the data-types of the facts of stage S10 carry) forces it on the call: not ported
-        if let Some(facts) = &arch.facts {
-            let ty = super::infertypes::vn_type(fd, vn);
-            if fd.types.ptr_to(ty).is_some_and(|to| facts.code_with_prototype(fd.types.strip_typedefs(to))) {
-                return err("deindirect: a call through a pointer to a function data-type with a prototype (forceSet) is not ported");
-            }
+        let ty = super::infertypes::vn_type(fd, vn);
+        if fd.types.ptr_to(ty).is_some_and(|to| fd.types.has_prototype(to)) {
+            return err("deindirect: a call through a pointer to a function data-type with a prototype (forceSet) is not ported");
         }
         while let Some(d) = fd.vn(vn).def.filter(|&d| fd.op(d).opc == Opcode::Copy) {
             vn = fd.op(d).ins[0];
@@ -2342,9 +2340,7 @@ fn push_multiequals(fd: &mut Funcdata, bb: BlockId) -> Result<()> {
         if !needreplace {
             continue;
         }
-        let (space, offset, size) = (fd.vn(origvn).space, fd.vn(origvn).offset, fd.vn(origvn).size);
-        let replacevn =
-            if neednewunique { fd.new_unique(size, fd.uniq.unwrap_or(0)) } else { fd.new_varnode(size, space, offset) };
+        let replacevn = super::variable::create_replace_varnode(fd, origvn, neednewunique);
         let branches: Vec<VarnodeId> =
             fd.blocks.block(outblock).ins.iter().map(|e| if e.point == bb { origvn } else { replacevn }).collect();
         let start = fd.blocks.block(outblock).start;
@@ -2708,9 +2704,6 @@ pub(crate) fn input_prototype(fd: &mut Funcdata, arch: &Arch) -> Result<i32> {
     use super::scope::{SymbolEntry, UseLimit, LOCAL};
     fd.clear_local_syms(true); // clearCategory(Symbol::fake_input)
     let refs = if fd.localmap.open_param_refs { gather_param_spacebase_refs(fd, arch)? } else { Vec::new() };
-    if fd.proto.locked.is_some() && !refs.is_empty() {
-        return err("ActionInputPrototype: a reference into the stack parameters of a locked prototype is not ported");
-    }
     if fd.proto.locked.is_none() {
         fd.symtab.clear_category(LOCAL, 0); // clearUnlockedInput
         let models = &arch.spec.models;

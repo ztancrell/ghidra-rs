@@ -2,8 +2,8 @@
 //! rules off — base types, pointers, `code`, the space-base type of a stack or global space,
 //! arrays — plus structs, unions, enums and typedefs as `parse line` defines them (layout by
 //! `TypeStruct::assignFieldOffsets` and the `.cspec`'s alignment map), and `TypePartialStruct`,
-//! the piece of an array or structure `getExactPiece` makes. Partial unions and enums,
-//! `TypePointerRel` and descending into structs, unions and enums during inference are not
+//! the piece of an array or structure `getExactPiece` makes, and `TypePointerRel` as type
+//! propagation makes it. Partial unions and enums and descending into a union are not
 //! ported yet (inference fails loudly there). (Superseded: "Partial types ... are not ported".)
 //!
 //! Types live in an arena in [`TypeFactory`], addressed by [`TypeId`], and are hash-consed the
@@ -42,14 +42,18 @@ mod sub {
     pub(super) const UNKNOWN: u8 = 21;
     pub(super) const PARTIALSTRUCT: u8 = 20;
     pub(super) const INT_CHAR: u8 = 19;
+    pub(super) const UINT_CHAR: u8 = 18;
     pub(super) const INT_PLAIN: u8 = 17;
     pub(super) const UINT_PLAIN: u8 = 16;
     pub(super) const INT_UNICODE: u8 = 12;
     pub(super) const BOOL: u8 = 10;
     pub(super) const CODE: u8 = 9;
     pub(super) const FLOAT: u8 = 8;
+    pub(super) const PTRREL_UNK: u8 = 7;
     pub(super) const PTR: u8 = 6;
+    pub(super) const PTRREL: u8 = 5;
     pub(super) const PTR_STRUCT: u8 = 4;
+    pub(super) const INT_ENUM: u8 = 15;
     pub(super) const UINT_ENUM: u8 = 13;
     pub(super) const ARRAY: u8 = 3;
     pub(super) const STRUCT: u8 = 2;
@@ -79,8 +83,9 @@ fn base2sub(m: Meta) -> u8 {
 pub(crate) enum Kind {
     /// `TypeBase`, `TypeVoid`, `TypeChar`, `TypeUnicode`, `TypeCode` without a prototype
     Base,
-    /// `TypePointer` (no address space: x86 has one data space)
-    Pointer { to: TypeId, wordsize: u32 },
+    /// `TypePointer` (no address space: x86 has one data space); `rel` makes it a
+    /// `TypePointerRel`, which only type propagation makes (`markEphemeral`)
+    Pointer { to: TypeId, wordsize: u32, rel: Option<RelPointer> },
     /// `TypeSpacebase`: the space and the id of the scope mapping it ([`LOCAL_SCOPE`] or
     /// [`GLOBAL_SCOPE`])
     Spacebase { space: Space, scope: u32 },
@@ -93,6 +98,14 @@ pub(crate) enum Kind {
     /// `TypePartialStruct`: `size` bytes at `offset` of the array or structure `container`;
     /// `stripped` is the undefined type of that size, for formal use
     PartialStruct { container: TypeId, offset: i32, stripped: TypeId },
+}
+
+/// The container a `TypePointerRel` points into, and where; `stripped` is the plain pointer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct RelPointer {
+    pub(crate) parent: TypeId,
+    pub(crate) offset: i32,
+    stripped: TypeId,
 }
 
 /// The scope id of the global scope (`Database::getGlobalScope`, id 0 in the console).
@@ -126,6 +139,20 @@ pub(crate) struct TypeFactory {
     pub(crate) align_map: Vec<u32>,
     /// `Datatype::typedefImm`: the type each typedef names
     typedefs: HashMap<TypeId, TypeId>,
+    /// the structures with bitfields, which are not kept as fields
+    bitfields: std::collections::HashSet<TypeId>,
+    /// the function types with a prototype (`TypeCode::proto`), which the types do not hold
+    prototyped: std::collections::HashSet<TypeId>,
+    /// the declared aggregates without their fields yet, with the typedefs made of each
+    /// (`TypeFactory::incompleteTypedef`) and the pointers to it
+    incomplete: HashMap<TypeId, Vec<TypeId>>,
+    /// the types of records, by name and id (`TypeFactory::nametree`): two of one name are two
+    /// types, whatever they hold
+    records: HashMap<(String, u64), TypeId>,
+    /// the structures and unions whose fields could not be read, with the reason
+    unread: HashMap<TypeId, String>,
+    /// the first of those that was asked for a field
+    missed: std::sync::OnceLock<TypeId>,
 }
 
 impl Default for TypeFactory {
@@ -145,6 +172,12 @@ impl TypeFactory {
             nochar: None,
             align_map: vec![1, 1, 2, 2, 4, 4, 4, 4, 8],
             typedefs: HashMap::new(),
+            bitfields: Default::default(),
+            prototyped: Default::default(),
+            incomplete: HashMap::new(),
+            records: HashMap::new(),
+            unread: HashMap::new(),
+            missed: Default::default(),
         };
         let core: &[(&'static str, u32, Meta, u8)] = &[
             ("void", 0, Meta::Void, sub::VOID),
@@ -198,18 +231,60 @@ impl TypeFactory {
         id
     }
 
+    /// `TypeFactory::findByIdLocal` and `findAdd` of a type read from a record: the one of that name
+    /// and id. Without an id, one of the same content.
+    fn record(&mut self, t: Datatype, id: Option<u64>) -> TypeId {
+        let Some(key) = t.name.clone().zip(id) else { return self.intern(t) };
+        *self.records.entry(key).or_insert_with(|| {
+            self.types.push(t);
+            TypeId(self.types.len() as u32 - 1)
+        })
+    }
+
+    /// Changes a type in place, and in `dedup` if it is found there by its content.
+    fn change(&mut self, id: TypeId, change: impl FnOnce(&mut Datatype)) {
+        let t = &mut self.types[id.0 as usize];
+        let found = self.dedup.get(t) == Some(&id);
+        if found {
+            self.dedup.remove(t);
+        }
+        change(t);
+        if found {
+            self.dedup.insert(t.clone(), id);
+        }
+    }
+
     pub(crate) fn get(&self, id: TypeId) -> &Datatype {
         &self.types[id.0 as usize]
     }
     /// `Datatype::needsResolution`: a union, a one-element array, a structure with one field
     /// filling it, or a pointer to one of those (not through another pointer).
     pub(crate) fn needs_resolution(&self, id: TypeId) -> bool {
+        if self.meta(id) == Meta::Struct {
+            self.ask(id);
+        }
+        self.has_forms(id)
+    }
+
+    /// [`TypeFactory::ask`] of the structure `id` points to, where `ct` can point to its one field, which
+    /// is as large as it (`find_compatible_resolve`). `needs_resolution` asks for no structure behind a
+    /// pointer: the pointer stands for itself (`resolves_to_self`), and only this and its rank (`compare`) change the C.
+    pub(crate) fn ask_form(&self, id: TypeId, ct: TypeId) {
+        if let (Some(of), Some(field)) = (self.ptr_to(id), self.ptr_to(ct)) {
+            if of != field && self.size(of) == self.size(field) {
+                self.ask(of);
+            }
+        }
+    }
+
+    /// `Datatype::needsResolution` for the making of types, which is not a question of the C.
+    fn has_forms(&self, id: TypeId) -> bool {
         let t = self.get(id);
         match &t.kind {
             _ if t.meta == Meta::Union => true,
             Kind::Array { count, .. } => *count == 1,
             Kind::Fields(f) if t.meta == Meta::Struct => f.len() == 1 && self.size(f[0].2) == t.size,
-            Kind::Pointer { to, .. } => self.meta(*to) != Meta::Ptr && self.needs_resolution(*to),
+            Kind::Pointer { to, .. } => self.meta(*to) != Meta::Ptr && self.has_forms(*to),
             _ => false,
         }
     }
@@ -231,15 +306,17 @@ impl TypeFactory {
         let t = self.get(id);
         // the one element of an array, the one field of a structure
         let single = |inner: TypeId| {
-            let through = self.needs_resolution(ct)
-                && !self.needs_resolution(inner)
-                && self.find_compatible_resolve(ct, inner) >= 0;
+            let through =
+                self.has_forms(ct) && !self.needs_resolution(inner) && self.find_compatible_resolve(ct, inner) >= 0;
             if through || inner == ct {
                 0
             } else {
                 -1
             }
         };
+        if matches!(t.kind, Kind::Fields(_)) {
+            self.ask(id);
+        }
         match &t.kind {
             Kind::Pointer { to, .. } => match self.get(ct).kind {
                 Kind::Pointer { to: other, .. } => self.find_compatible_resolve(*to, other),
@@ -310,7 +387,7 @@ impl TypeFactory {
 
     /// `Datatype::isCharPrint`: a `char` or a wide character type.
     pub(crate) fn is_char_print(&self, id: TypeId) -> bool {
-        matches!(self.get(id).submeta, sub::INT_CHAR | sub::INT_UNICODE)
+        matches!(self.get(id).submeta, sub::INT_CHAR | sub::UINT_CHAR | sub::INT_UNICODE)
     }
 
     /// Port of `TypeFactory::getBase(int4,type_metatype)`.
@@ -368,6 +445,7 @@ impl TypeFactory {
     pub(crate) fn stripped(&self, id: TypeId) -> Option<TypeId> {
         match self.get(id).kind {
             Kind::PartialStruct { stripped, .. } => Some(stripped),
+            Kind::Pointer { rel, .. } => rel.map(|r| r.stripped),
             _ => None,
         }
     }
@@ -393,14 +471,72 @@ impl TypeFactory {
     /// Port of `TypeFactory::getTypePointer` (a partial struct is stripped first, type.cc:4372).
     pub(crate) fn pointer(&mut self, size: u32, to: TypeId, wordsize: u32) -> TypeId {
         let to = self.stripped(to).unwrap_or(to);
-        // TypePointer::calcSubmeta: a pointer to a struct (unless it needs resolution) or to a
-        // union compares as a pointer into a struct
-        let submeta = match self.meta(to) {
-            Meta::Struct if !self.needs_resolution(to) => sub::PTR_STRUCT,
+        let id = self.intern(Datatype {
+            meta: Meta::Ptr,
+            submeta: self.pointer_submeta(to),
+            size,
+            name: None,
+            kind: Kind::Pointer { to, wordsize, rel: None },
+        });
+        if let Some(made) = self.incomplete.get_mut(&to) {
+            made.push(id);
+        }
+        id
+    }
+
+    /// TypePointer::calcSubmeta: a pointer to a struct (unless it needs resolution) or to a union
+    /// compares as a pointer into a struct.
+    fn pointer_submeta(&self, to: TypeId) -> u8 {
+        match self.meta(to) {
+            Meta::Struct if !self.has_forms(to) => sub::PTR_STRUCT,
             Meta::Union => sub::PTR_STRUCT,
             _ => sub::PTR,
-        };
-        self.intern(Datatype { meta: Meta::Ptr, submeta, size, name: None, kind: Kind::Pointer { to, wordsize } })
+        }
+    }
+
+    /// Port of `TypeFactory::getTypePointerRel` of a container: the pointer `ptr` moved by `offset`
+    /// bytes into what it points at, where a `to` is. It stands for the plain pointer in formal use
+    /// (`TypePointerRel::markEphemeral`).
+    pub(crate) fn pointer_into(&mut self, ptr: TypeId, to: TypeId, offset: i32) -> TypeId {
+        let Kind::Pointer { to: parent, wordsize, .. } = self.get(ptr).kind else { return ptr };
+        let size = self.size(ptr);
+        let stripped = self.pointer(size, to, wordsize);
+        let submeta = if self.meta(to) == Meta::Unknown { sub::PTRREL_UNK } else { sub::PTRREL };
+        let kind = Kind::Pointer { to, wordsize, rel: Some(RelPointer { parent, offset, stripped }) };
+        self.intern(Datatype { meta: Meta::Ptr, submeta, size, name: None, kind })
+    }
+
+    /// The container a relative pointer points into.
+    pub(crate) fn pointer_rel(&self, id: TypeId) -> Option<RelPointer> {
+        match self.get(id).kind {
+            Kind::Pointer { rel, .. } => rel,
+            _ => None,
+        }
+    }
+
+    /// Port of `TypeFactory::getExactPiece`: the data-type of `size` bytes at `offset` of `ct`, a
+    /// partial structure where no component is that size.
+    pub(crate) fn exact_piece(&mut self, mut ct: TypeId, offset: i64, size: u32) -> super::Result<Option<TypeId>> {
+        let (mut last, mut off) = (None, offset);
+        while i64::from(self.size(ct)) >= i64::from(size) + off {
+            if self.size(ct) == size {
+                return Ok(Some(ct));
+            }
+            last = Some((ct, off));
+            match self.sub_type(ct, off) {
+                Some(next) => (ct, off) = next,
+                None => break,
+            }
+        }
+        let Some((ct, off)) = last else { return Ok(None) };
+        match self.meta(ct) {
+            Meta::Struct | Meta::Array | Meta::PartialStruct => Ok(Some(self.partial_struct(ct, off as i32, size))),
+            Meta::Union => super::err("a piece of a union (getTypePartialUnion): not implemented in ghidra-rs yet"),
+            _ if self.is_enum(ct) => {
+                super::err("a piece of an enum (getTypePartialEnum): not implemented in ghidra-rs yet")
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Port of `TypeFactory::getTypePointerStripArray`.
@@ -433,6 +569,7 @@ impl TypeFactory {
     /// structures, partial structs); a
     /// space-base type's sub-types come from its scope (see `infertypes`).
     pub(crate) fn sub_type(&self, id: TypeId, off: i64) -> Option<(TypeId, i64)> {
+        self.ask(id);
         match self.get(id).kind {
             Kind::Array { elem, .. } if off >= 0 && off < i64::from(self.size(id)) => {
                 Some((elem, off % i64::from(self.align_size(elem).max(1))))
@@ -480,11 +617,42 @@ impl TypeFactory {
         }
     }
 
-    /// Port of `Datatype::compare` and its overrides.
+    /// Port of `Datatype::compare` and its overrides. A pointer to a structure whose fields could not be read
+    /// ranks as one to a structure of several fields; where the answer is another if one field fills it
+    /// (`TypePointer::calcSubmeta`), that structure is asked for.
     fn compare(&self, a: TypeId, b: TypeId, level: i32) -> i32 {
+        let (sa, sb) = (self.get(a).submeta, self.get(b).submeta);
+        let answer = self.compare_ranked((a, sa), (b, sb), level);
+        let (wa, wb) = (self.unread_behind(a), self.unread_behind(b));
+        // none, or two pointers to one structure, which rank the same whatever its fields are
+        if wa.map(|t| self.strip_typedefs(t)) == wb.map(|t| self.strip_typedefs(t)) {
+            return answer;
+        }
+        if let Some(of) = wa.filter(|_| self.compare_ranked((a, sub::PTR), (b, sb), level) != answer) {
+            self.ask(of);
+        }
+        if let Some(of) = wb.filter(|_| self.compare_ranked((a, sa), (b, sub::PTR), level) != answer) {
+            self.ask(of);
+        }
+        answer
+    }
+
+    /// The structure a pointer points to, where its fields could not be read and so the pointer's rank is not
+    /// known. A relative pointer has a rank of its own.
+    fn unread_behind(&self, id: TypeId) -> Option<TypeId> {
+        match self.get(id).kind {
+            Kind::Pointer { to, rel: None, .. } if self.meta(to) == Meta::Struct => {
+                self.unread.contains_key(&to).then_some(to)
+            }
+            _ => None,
+        }
+    }
+
+    /// `compare` of two types with the `submeta` each is to have.
+    fn compare_ranked(&self, (a, sa): (TypeId, u8), (b, sb): (TypeId, u8), level: i32) -> i32 {
         let (ta, tb) = (self.get(a), self.get(b));
-        if ta.submeta != tb.submeta {
-            return if ta.submeta < tb.submeta { -1 } else { 1 };
+        if sa != sb {
+            return if sa < sb { -1 } else { 1 };
         }
         if ta.size != tb.size {
             return if tb.size > ta.size { 1 } else { -1 };
@@ -492,7 +660,7 @@ impl TypeFactory {
         // ponytail: past the level limit the C++ orders by hashed type id; ours is creation order
         let deeper = |x: TypeId, y: TypeId| self.compare(x, y, level - 1);
         match (&ta.kind, &tb.kind) {
-            (Kind::Pointer { to: pa, wordsize: wa }, Kind::Pointer { to: pb, wordsize: wb }) => {
+            (Kind::Pointer { to: pa, wordsize: wa, .. }, Kind::Pointer { to: pb, wordsize: wb, .. }) => {
                 if wa != wb {
                     return if wa < wb { -1 } else { 1 };
                 }
@@ -525,6 +693,18 @@ impl TypeFactory {
                     return a.cmp(&b) as i32;
                 }
                 deeper(*ca, *cb)
+            }
+            // TypeCode::compareBasic: the one with a prototype first
+            // lean: two prototypes are the same here. Upgrade: their models, parameters and return types,
+            // once a function type holds them
+            _ if ta.meta == Meta::Code => self.prototyped.contains(&b) as i32 - self.prototyped.contains(&a) as i32,
+            // the C++ goes on to the fields, which are not known of an unread one
+            _ if matches!(ta.meta, Meta::Struct | Meta::Union) => {
+                if self.strip_typedefs(a) != self.strip_typedefs(b) {
+                    self.ask(a);
+                    self.ask(b);
+                }
+                0
             }
             _ => 0,
         }
@@ -598,6 +778,7 @@ impl TypeFactory {
     /// `TypeStruct::beginField` and `TypeArray::getBase`: the first field of a struct (offset
     /// and type), the element of an array.
     pub(crate) fn first_field(&self, id: TypeId) -> Option<(u32, TypeId)> {
+        self.ask(id);
         match &self.get(id).kind {
             Kind::Fields(fs) => fs.first().map(|f| (f.1, f.2)),
             Kind::Array { elem, .. } => Some((0, *elem)),
@@ -620,17 +801,21 @@ impl TypeFactory {
 
     /// `Datatype::getAlignment`: a primitive's from the alignment map (`TypeFactory::getAlignment`,
     /// the last entry for larger sizes), an array's its element's, an aggregate's its largest
-    /// field's.
-    pub(crate) fn alignment(&self, id: TypeId) -> u32 {
+    /// field's. Fails for one whose fields could not be read: prototypes are locked outside of a
+    /// function, where [`TypeFactory::ask`] would fail them all.
+    pub(crate) fn alignment(&self, id: TypeId) -> Result<u32, String> {
         let t = self.get(id);
-        match &t.kind {
-            Kind::Array { elem, .. } => self.alignment(*elem),
-            Kind::Fields(fs) => fs.iter().map(|f| self.alignment(f.2)).max().unwrap_or(1),
+        Ok(match &t.kind {
+            Kind::Array { elem, .. } => self.alignment(*elem)?,
+            Kind::Fields(fs) => match self.unread.get(&id) {
+                Some(why) => return Err(format!("facts: {why}")),
+                None => fs.iter().try_fold(1, |most, f| Ok::<_, String>(self.alignment(f.2)?.max(most)))?,
+            },
             Kind::Spacebase { .. } | Kind::PartialStruct { .. } => 1,
             _ if t.meta == Meta::Code => 1,
             // findAdd: alignment = getAlignment(getPrimitiveAlignSize(size))
             _ => self.align_of_size(self.primitive_align_size(t.size)),
-        }
+        })
     }
 
     /// `TypeFactory::setFields` for a struct (`union == false`, fields laid out in order) or a
@@ -648,7 +833,7 @@ impl TypeFactory {
                 return Err(format!("Illegal field void in structure: {name}"));
             }
             // TypeStruct::assignFieldOffsets: align, then advance by the field's align size
-            let (a, cursize) = (self.alignment(t).max(1), self.align_size(t));
+            let (a, cursize) = (self.alignment(t)?.max(1), self.align_size(t));
             align = align.max(a);
             let at = if union { 0 } else { off.div_ceil(a).checked_mul(a).ok_or_else(overflow)? };
             off = if union { off.max(cursize) } else { at.checked_add(cursize).ok_or_else(overflow)? };
@@ -666,15 +851,39 @@ impl TypeFactory {
         self.intern(Datatype { meta: Meta::Uint, submeta: sub::UINT_ENUM, size: 4, name: Some(name.to_string()), kind })
     }
 
-    /// `TypeFactory::getTypedef`: a copy of `of` under a new name.
-    pub(crate) fn typedef(&mut self, of: TypeId, name: &str) -> TypeId {
+    /// `TypeFactory::getTypedef`: a copy of `of` under a new name, and with the `id` of its record if
+    /// it has one.
+    pub(crate) fn typedef(&mut self, of: TypeId, name: &str, id: Option<u64>) -> TypeId {
         let mut t = self.get(of).clone();
         t.name = Some(name.to_string());
-        let id = self.intern(t);
+        let pointee = match t.kind {
+            Kind::Pointer { to, rel: None, .. } => Some(to),
+            _ => None,
+        };
+        let id = self.record(t, id);
         if id != of {
             self.typedefs.entry(id).or_insert(of);
+            self.copy_marks(of, id);
+            if let Some(made) = self.incomplete.get_mut(&pointee.unwrap_or(of)) {
+                made.push(id);
+                if pointee.is_none() {
+                    self.incomplete.entry(id).or_default();
+                }
+            }
         }
         id
+    }
+
+    /// The part of `Datatype::clone` that is not in the type itself: its prototype, its bitfields.
+    fn copy_marks(&mut self, of: TypeId, to: TypeId) {
+        for marks in [&mut self.prototyped, &mut self.bitfields] {
+            if marks.contains(&of) {
+                marks.insert(to);
+            }
+        }
+        if let Some(why) = self.unread.get(&of).cloned() {
+            self.unread.insert(to, why);
+        }
     }
 }
 
@@ -706,6 +915,12 @@ impl TypeFactory {
             nochar: None,
             align_map,
             typedefs: HashMap::new(),
+            bitfields: Default::default(),
+            prototyped: Default::default(),
+            incomplete: HashMap::new(),
+            records: HashMap::new(),
+            unread: HashMap::new(),
+            missed: Default::default(),
         };
         core.sort_by_key(|c| c.id);
         let mut ids = HashMap::new();
@@ -741,15 +956,19 @@ impl TypeFactory {
     }
 
     /// A named primitive that is no core type (`TypeBase` from a `<type>` record).
-    pub(crate) fn named_base(&mut self, name: &str, size: u32, meta: Meta) -> TypeId {
-        self.intern(Datatype { meta, submeta: base2sub(meta), size, name: Some(name.to_string()), kind: Kind::Base })
+    pub(crate) fn named_base(&mut self, name: &str, size: u32, meta: Meta, id: Option<u64>) -> TypeId {
+        let name = Some(name.to_string());
+        self.record(Datatype { meta, submeta: base2sub(meta), size, name, kind: Kind::Base }, id)
     }
 
     /// `TypeFactory::decodeStruct`/`decodeUnion`, first half: the named aggregate without its
     /// fields, so that the fields can point back at it.
-    pub(crate) fn declare_aggregate(&mut self, name: &str, union: bool, size: u32) -> TypeId {
+    pub(crate) fn declare_aggregate(&mut self, name: &str, union: bool, size: u32, id: Option<u64>) -> TypeId {
         let (meta, submeta) = if union { (Meta::Union, sub::UNION) } else { (Meta::Struct, sub::STRUCT) };
-        self.intern(Datatype { meta, submeta, size, name: Some(name.to_string()), kind: Kind::Fields(Vec::new()) })
+        let kind = Kind::Fields(Vec::new());
+        let id = self.record(Datatype { meta, submeta, size, name: Some(name.to_string()), kind }, id);
+        self.incomplete.entry(id).or_default();
+        id
     }
 
     /// `TypeFactory::setFields` of a declared aggregate: the fields (name, offset, type) at the
@@ -757,17 +976,83 @@ impl TypeFactory {
     // ponytail: the alignment is the largest field's, not the record's `alignment` (a packed
     // structure differs); read the attribute when a locked parameter of such a type shows up
     pub(crate) fn set_fields(&mut self, id: TypeId, fields: Vec<(String, u32, TypeId)>) {
-        let old = self.types[id.0 as usize].clone();
-        self.dedup.remove(&old);
-        let t = &mut self.types[id.0 as usize];
-        t.kind = Kind::Fields(fields);
-        self.dedup.insert(t.clone(), id);
+        self.change(id, |t| t.kind = Kind::Fields(fields.clone()));
+        let submeta = self.pointer_submeta(id);
+        for made in self.incomplete.remove(&id).unwrap_or_default() {
+            if self.ptr_to(made).is_some() {
+                // TypeFactory::recalcPointerSubmeta
+                self.change(made, |t| t.submeta = submeta);
+            } else {
+                // TypeFactory::resolveIncompleteTypedefs
+                self.copy_marks(id, made);
+                self.set_fields(made, fields.clone());
+            }
+        }
     }
 
-    /// `TypeFactory::decodeEnum` for an unsigned enumeration of `size` bytes.
-    pub(crate) fn enumeration_sized(&mut self, name: &str, size: u32, values: Vec<(String, u64)>) -> TypeId {
+    /// Notes that the fields of a declared aggregate, and of the typedefs made of it, could not be read.
+    pub(crate) fn mark_unread(&mut self, id: TypeId, why: &str) {
+        for made in self.incomplete.remove(&id).unwrap_or_default() {
+            if self.ptr_to(made).is_none() {
+                self.mark_unread(made, why);
+            }
+        }
+        self.unread.insert(id, why.to_string());
+    }
+
+    /// Notes that a field of a type is asked for. Of one whose fields could not be read the answer is
+    /// wrong, and [`TypeFactory::missed`] tells.
+    pub(crate) fn ask(&self, id: TypeId) {
+        if self.unread.contains_key(&id) {
+            self.missed.get_or_init(|| id);
+        }
+    }
+
+    /// Why the fields of a type that was asked for one could not be read.
+    pub(crate) fn missed(&self) -> Option<&str> {
+        self.unread.get(self.missed.get()?).map(String::as_str)
+    }
+
+    /// `TypeChar` of an unsigned type outside the core types (Java's `uchar`).
+    pub(crate) fn unsigned_char(&mut self, name: &str, id: Option<u64>) -> TypeId {
+        let (name, kind) = (Some(name.to_string()), Kind::Base);
+        self.record(Datatype { meta: Meta::Uint, submeta: sub::UINT_CHAR, size: 1, name, kind }, id)
+    }
+
+    /// Notes that a function type has a prototype.
+    pub(crate) fn mark_prototype(&mut self, id: TypeId) {
+        self.prototyped.insert(id);
+    }
+
+    /// Whether a function type has a prototype.
+    pub(crate) fn has_prototype(&self, id: TypeId) -> bool {
+        self.prototyped.contains(&id)
+    }
+
+    /// Notes that a structure has bitfields.
+    pub(crate) fn mark_bitfields(&mut self, id: TypeId) {
+        self.bitfields.insert(id);
+    }
+
+    /// Whether a structure has bitfields.
+    pub(crate) fn has_bitfields(&self, id: TypeId) -> bool {
+        self.bitfields.contains(&id)
+    }
+
+    /// `TypeFactory::decodeEnum` for an enumeration of `size` bytes: each value in its bytes.
+    pub(crate) fn enumeration_sized(
+        &mut self,
+        name: &str,
+        size: u32,
+        signed: bool,
+        mut values: Vec<(String, u64)>,
+        id: Option<u64>,
+    ) -> TypeId {
+        let mask = u64::MAX >> (64 - 8 * size.clamp(1, 8));
+        values.iter_mut().for_each(|v| v.1 &= mask);
+        let (meta, submeta) = if signed { (Meta::Int, sub::INT_ENUM) } else { (Meta::Uint, sub::UINT_ENUM) };
         let kind = Kind::Enum(values);
-        self.intern(Datatype { meta: Meta::Uint, submeta: sub::UINT_ENUM, size, name: Some(name.to_string()), kind })
+        self.record(Datatype { meta, submeta, size, name: Some(name.to_string()), kind }, id)
     }
 }
 
@@ -810,7 +1095,7 @@ mod tests {
         let ptr = f.pointer(8, px, 1);
         assert_eq!(f.ptr_to(ptr), Some(f.base(8, Meta::Unknown)));
         assert!(f.is_piece_structured(p) && !f.needs_resolution(p) && f.order(p, x16) > 0);
-        assert_eq!((f.align_size(p), f.alignment(p)), (8, 1));
+        assert_eq!((f.align_size(p), f.alignment(p)), (8, Ok(1)));
     }
 
     #[test]
@@ -845,12 +1130,12 @@ mod tests {
         let mut f = TypeFactory::new();
         let (i4, c) = (f.base(4, Meta::Int), f.base(1, Meta::Int));
         let s = f.aggregate("s", false, vec![("a".into(), i4), ("c".into(), c)]).unwrap();
-        assert_eq!((f.size(s), f.align_size(s), f.alignment(s)), (8, 8, 4));
+        assert_eq!((f.size(s), f.align_size(s), f.alignment(s)), (8, 8, Ok(4)));
         let s2 = f.aggregate("s2", false, vec![("c".into(), c), ("a".into(), i4)]).unwrap();
         assert_eq!(f.size(s2), 8);
         for (size, align_size, align) in [(3, 4, 4), (5, 8, 8), (6, 8, 8), (7, 8, 8), (10, 16, 8)] {
             let t = f.base(size, Meta::Unknown);
-            assert_eq!((f.align_size(t), f.alignment(t)), (align_size, align), "size {size}");
+            assert_eq!((f.align_size(t), f.alignment(t)), (align_size, Ok(align)), "size {size}");
         }
         let u3 = f.base(3, Meta::Unknown);
         let arr = f.array_of(u3, 2).unwrap();
@@ -907,18 +1192,18 @@ mod tests {
         let (u16, f10) = (f.base(16, Meta::Uint), f.base(10, Meta::Float));
         assert_eq!((f.name(u16), f.print_raw(f10).as_str()), (None, "float10"));
         // a structure that points at itself
-        let s = f.declare_aggregate("node", false, 8);
+        let s = f.declare_aggregate("node", false, 8, None);
         let p = f.pointer(4, s, 1);
         f.set_fields(s, vec![("next".into(), 0, p), ("value".into(), 4, i4)]);
         assert_eq!((f.first_field(s), f.ptr_to(p), f.size(s)), (Some((0, p)), Some(s), 8));
-        assert_eq!(f.declare_aggregate("other", false, 8), TypeId(s.0 + 2));
+        assert_eq!(f.declare_aggregate("other", false, 8, None), TypeId(s.0 + 2));
     }
 
     #[test]
     fn typedefs_and_resolution() {
         let mut f = TypeFactory::new();
         let (i4, c) = (f.base(4, Meta::Int), f.base(1, Meta::Int));
-        let td = f.typedef(i4, "myint");
+        let td = f.typedef(i4, "myint", None);
         assert_eq!((f.typedef_of(td), f.strip_typedefs(td), f.typedef_of(i4)), (Some(i4), i4, None));
         let one = f.aggregate("one", false, vec![("a".into(), i4)]).unwrap();
         let two = f.aggregate("two", false, vec![("a".into(), i4), ("c".into(), c)]).unwrap();
@@ -938,5 +1223,149 @@ mod tests {
         assert_eq!((f.find_compatible_resolve(un, c), f.find_compatible_resolve(a1, c)), (1, -1));
         assert_eq!((f.find_compatible_resolve(un, i4), f.find_compatible_resolve(one, a1)), (0, 0));
         assert_eq!(f.first_field(two), Some((0, i4)));
+    }
+
+    /// `TypeCode::compareBasic`: of two function types the one with a prototype is the more specific, so
+    /// propagation keeps it (`FARPROC` against `code *`).
+    #[test]
+    fn a_prototype_orders_first() {
+        let mut f = TypeFactory::new();
+        let plain = f.code();
+        let with = f.typedef(plain, "_func_int", None);
+        assert_eq!(f.compare(with, plain, 10), 0);
+        f.mark_prototype(with);
+        assert!(f.compare(with, plain, 10) < 0 && f.compare(plain, with, 10) > 0);
+    }
+
+    /// `TypeFactory::resolveIncompleteTypedefs`: a typedef made of a structure before its fields has them.
+    #[test]
+    fn a_typedef_gets_later_fields() {
+        let mut f = TypeFactory::new();
+        let i4 = f.base(4, Meta::Int);
+        let s = f.declare_aggregate("s", false, 8, None);
+        let first = f.typedef(s, "first", None);
+        let second = f.typedef(first, "second", None);
+        f.set_fields(s, vec![("a".into(), 0, i4), ("b".into(), 4, i4)]);
+        assert_eq!((f.sub_type(first, 4), f.sub_type(second, 4)), (Some((i4, 0)), Some((i4, 0))));
+    }
+
+    /// Whether an unread structure has one field, and its alignment, are not known. Making a pointer to it
+    /// asks for neither.
+    #[test]
+    fn the_forms_of_an_unread_structure() {
+        let mut f = TypeFactory::new();
+        let int = f.named_base("int4", 4, Meta::Int, None);
+        let wrap = f.declare_aggregate("Wrap", false, 4, Some(1));
+        f.mark_unread(wrap, "struct Wrap: why");
+        let pointer = f.pointer(4, wrap, 1);
+        let two = f.array_of(wrap, 2).unwrap();
+        assert_eq!((f.missed(), f.alignment(two)), (None, Err("facts: struct Wrap: why".into())));
+        let [to_int, to_short] = [4, 2].map(|size| {
+            let to = f.base(size, Meta::Int);
+            f.pointer(4, to, 1)
+        });
+        assert!(f.resolves_to_self(pointer) && !f.needs_resolution(pointer));
+        // the one field is as large as the structure
+        f.ask_form(pointer, to_short);
+        f.ask_form(pointer, pointer);
+        f.ask_form(to_int, pointer);
+        f.ask_form(pointer, int);
+        assert_eq!(f.missed(), None);
+        for asked in [
+            |f: &TypeFactory, wrap, _, _| f.resolves_to_self(wrap),
+            |f: &TypeFactory, _, pointer, to_int| {
+                f.ask_form(pointer, to_int);
+                true
+            },
+            |f: &TypeFactory, wrap, _, to_int| f.find_compatible_resolve(wrap, f.ptr_to(to_int).unwrap()) < 0,
+        ] {
+            let f = f.clone();
+            assert!(asked(&f, wrap, pointer, to_int));
+            assert_eq!(f.missed(), Some("struct Wrap: why"));
+        }
+    }
+
+    /// The rank of a pointer to an unread structure is asked for only where it changes the answer.
+    #[test]
+    fn the_order_of_a_pointer_to_an_unread_structure() {
+        let mut f = TypeFactory::new();
+        let [int, short] = [4, 2].map(|size| f.base(size, Meta::Int));
+        let void = f.base(0, Meta::Void);
+        let [w, v] = [("W", 1), ("V", 2)].map(|(name, id)| {
+            let t = f.declare_aggregate(name, false, 4, Some(id));
+            f.mark_unread(t, name);
+            t
+        });
+        let mut fields = |name: &str, size, fields: &[(u32, TypeId)]| {
+            let t = f.declare_aggregate(name, false, size, None);
+            f.set_fields(t, fields.iter().map(|&(at, ty)| (format!("f{at}"), at, ty)).collect());
+            t
+        };
+        let pair = fields("pair", 4, &[(0, short), (2, short)]);
+        let large = fields("large", 8, &[(0, int), (4, int)]);
+        let one = fields("one", 4, &[(0, int)]);
+        let alias = f.typedef(w, "alias", None);
+        let mut to = |t| f.pointer(4, t, 1);
+        let [pw, pv, ppair, plarge, pone, palias, pint, pvoid] =
+            [w, v, pair, large, one, alias, int, void].map(&mut to);
+        let [ppw, pppair, ppint] = [pw, ppair, pint].map(&mut to);
+        let missed = |a, b| {
+            let f = f.clone();
+            let order = f.order(a, b);
+            (order, f.missed().map(String::from))
+        };
+        let same = [(int, -1), (pint, -1), (pvoid, -1), (ppint, -1), (plarge, 1), (palias, 0)];
+        for (other, order) in same {
+            assert_eq!((missed(pw, other), missed(other, pw)), ((order, None), (-order, None)), "{other:?}");
+        }
+        assert_eq!(missed(ppw, ppint), (-1, None));
+        for (a, b) in [(pw, ppair), (pw, pone), (pw, pv), (ppw, pppair)] {
+            assert!(missed(a, b).1.is_some() && missed(b, a).1.is_some(), "{a:?} {b:?}");
+        }
+    }
+
+    /// `TypeFactory::findByIdLocal`: two records of one name and size are two types, one record is one.
+    #[test]
+    fn records_of_one_name_are_apart() {
+        let mut f = TypeFactory::new();
+        let i4 = f.base(4, Meta::Int);
+        let (a, b) = (f.declare_aggregate("Item", false, 8, Some(1)), f.declare_aggregate("Item", false, 8, Some(2)));
+        assert_ne!(a, b);
+        f.set_fields(b, vec![("p".into(), 0, i4), ("q".into(), 4, i4)]);
+        let p = f.pointer(4, b, 1);
+        f.set_fields(a, vec![("o".into(), 0, p), ("x".into(), 4, i4)]);
+        assert_eq!((f.first_field(a), f.first_field(b)), (Some((0, p)), Some((0, i4))));
+        assert_eq!(f.declare_aggregate("Item", false, 8, Some(1)), a);
+        let (one, two) = (f.typedef(a, "T", Some(3)), f.typedef(b, "T", Some(4)));
+        assert_eq!((f.typedef_of(one), f.typedef_of(two)), (Some(a), Some(b)));
+    }
+
+    /// `Datatype::clone`: a typedef has the prototype and the bitfields of its type, also of one that gets
+    /// them later.
+    #[test]
+    fn a_typedef_has_the_marks_of_its_type() {
+        let mut f = TypeFactory::new();
+        let code = f.named_base("_func_int", 1, Meta::Code, Some(1));
+        f.mark_prototype(code);
+        let td = f.typedef(code, "Callback", Some(2));
+        assert!(f.has_prototype(td));
+        let s = f.declare_aggregate("flags", false, 4, Some(3));
+        let before = f.typedef(s, "before", Some(4));
+        f.mark_bitfields(s);
+        f.set_fields(s, Vec::new());
+        let after = f.typedef(s, "after", Some(5));
+        assert!(f.has_bitfields(before) && f.has_bitfields(after));
+    }
+
+    /// `TypeFactory::recalcPointerSubmeta`: a pointer made before the fields of its structure is the one made
+    /// after them.
+    #[test]
+    fn a_pointer_follows_the_later_fields() {
+        let mut f = TypeFactory::new();
+        let i4 = f.base(4, Meta::Int);
+        let s = f.declare_aggregate("Wrap", false, 4, Some(1));
+        let p = f.pointer(4, s, 1);
+        f.set_fields(s, vec![("v".into(), 0, i4)]);
+        assert_eq!(f.pointer(4, s, 1), p);
     }
 }

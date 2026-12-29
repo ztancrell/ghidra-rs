@@ -30,7 +30,7 @@ fn token(name: &str) -> String {
 /// - for each IAT slot, a function at the slot (`nocode`, named after the import) and an
 ///   external reference from the slot to it, so `CALL [slot]` becomes a call to the import
 ///   instead of a decode of the bound address the slot holds;
-/// - `map function` for every function, with its FID name or export name when it has one;
+/// - `map function` for every function, with its PDB, FID or export name when it has one;
 /// - after a function's `map function` (which makes it the current function, as in the
 ///   datatests), `override flow <address> callreturn` for each instruction of its body with a
 ///   CALL_RETURN override in the facts (`factsout::call_returns`: Shared Return Calls and calls
@@ -62,7 +62,8 @@ pub fn prelude(img: &Image, an: &Analysis, fid: &BTreeMap<u64, crate::fid::Appli
     let exports: BTreeMap<u64, &str> = img.exports.iter().map(|(a, n)| (*a, n.as_str())).collect();
     let overrides = crate::factsout::call_returns(img, an, fid);
     for &f in &an.funcs {
-        let name = fid.get(&f).map(|a| a.name.as_str()).or_else(|| exports.get(&f).copied());
+        let debug = crate::factsout::pdb_function_name(img, f);
+        let name = debug.as_deref().or(fid.get(&f).map(|a| a.name.as_str())).or(exports.get(&f).copied());
         let _ = writeln!(s, "map function 0x{f:08x}{}", name.map(|n| format!(" {}", token(n))).unwrap_or_default());
         for a in an.bodies.get(&f).into_iter().flatten().filter(|a| overrides.contains(a)) {
             let _ = writeln!(s, "override flow 0x{a:x} callreturn");
@@ -605,7 +606,7 @@ impl Console {
                     }
                 }
                 let mut actions = action::universal(&disabled);
-                let set = match &self.break_start {
+                let mut set = match &self.break_start {
                     Some(b) => actions.set_break_start(b),
                     None => Ok(()),
                 };
@@ -632,8 +633,10 @@ impl Console {
                     fd.locked_locals = locked_locals;
                     fd.call_returns = self.call_returns.get(a).cloned().unwrap_or_default();
                     // the function symbol's prototype (`Funcdata::funcp`), locked by `parse line`
-                    if let Some(p) = arch.function_proto(*a) {
-                        fd.proto = p;
+                    match arch.function_proto(*a) {
+                        Ok(Some(p)) => fd.proto = p,
+                        Ok(None) => {}
+                        Err(e) => set = set.and(Err(e)), // of this function alone: a script goes on
                     }
                 }
                 // with facts, the function starts from its record

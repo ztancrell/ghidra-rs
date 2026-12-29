@@ -118,9 +118,7 @@ pub(crate) struct Facts {
     /// the data-types of the `type` records and the core types, by Ghidra's id; an error is
     /// kept for the decompile that reads the type
     types: TypeIds,
-    /// `TypeCode` with a prototype: the port's `code` types carry none, so a call through a
-    /// pointer to one fails
-    code_protos: HashSet<TypeId>,
+
     /// namespaces by id (`getNamespacePath`): the names from the outermost in, each with `::`
     ns: HashMap<u64, String>,
     /// the names of a namespace by its `ns` text (`a::b::`), the outermost first; `Err`: two
@@ -164,26 +162,52 @@ struct TypeDecoder<'a> {
     records: HashMap<u64, &'a str>,
     /// the data-types read so far, by id (borrowed from the loaded facts after the load)
     done: Cow<'a, TypeIds>,
-    code_protos: HashSet<TypeId>,
+    /// the records being read, each in the one before
+    depth: usize,
+    /// the declared structures and unions whose fields are still to read
+    later: Vec<(u64, TypeId)>,
 }
+
+/// How many records are read in one another. The structures past it wait in `TypeDecoder::later`: a chain
+/// of linked classes can be as long as a program has classes.
+const DEEP: usize = 64;
 
 /// Data-types by Ghidra's id; an error is kept for the decompile that reads the type.
 type TypeIds = HashMap<u64, std::result::Result<TypeId, String>>;
 
 impl TypeDecoder<'_> {
-    /// Port of `TypeFactory::decodeType`: a `<typeref>`, `<void>`, `<def>` or `<type>`.
+    /// Port of `TypeFactory::decodeType`: a `<typeref>`, `<void>`, `<def>` or `<type>`. The structures too
+    /// deep in others have their fields read here, one after the other.
     fn decode(&mut self, types: &mut TypeFactory, el: &Element) -> std::result::Result<TypeId, String> {
+        let t = self.decode_in(types, el);
+        while self.depth == 0 {
+            let Some((id, t)) = self.later.pop() else { break };
+            self.depth = 1;
+            match xml::parse(self.records.get(&id).copied().unwrap_or_default()) {
+                Ok(rec) => self.fields(types, &rec, t),
+                Err(e) => types.mark_unread(t, &e),
+            }
+            self.depth = 0;
+        }
+        t
+    }
+
+    fn decode_in(&mut self, types: &mut TypeFactory, el: &Element) -> std::result::Result<TypeId, String> {
         if let Some(id) = el.attr("id") {
             let id = u64::from_str_radix(id.trim_start_matches("0x"), 16).map_err(|e| e.to_string())?;
             if let Some(t) = self.done.get(&id) {
                 return t.clone();
             }
             let t = if el.name == "typeref" {
-                if el.attr("size").is_some() {
+                let rec = self.records.get(&id).copied().ok_or_else(|| format!("no data-type with id {id:#x}"))?;
+                // `size`: of a function definition, which has none of its own
+                if el.attr("size").is_some() && !rec.contains(" metatype=\"code\"") {
                     return Err("a variable-length data-type is not ported".into());
                 }
-                let rec = self.records.get(&id).copied().ok_or_else(|| format!("no data-type with id {id:#x}"))?;
-                xml::parse(rec).and_then(|r| self.decode_new(types, &r, Some(id)))
+                self.depth += 1;
+                let t = xml::parse(rec).and_then(|r| self.decode_new(types, &r, Some(id)));
+                self.depth -= 1;
+                t
             } else {
                 self.decode_new(types, el, Some(id))
             };
@@ -191,6 +215,41 @@ impl TypeDecoder<'_> {
             return t;
         }
         self.decode_new(types, el, None)
+    }
+
+    /// The fields of a declared structure or union. When they can't be read the type is without them, and
+    /// a function whose C needs one fails (`TypeFactory::missed`); those that only name the type do not.
+    fn fields(&mut self, types: &mut TypeFactory, el: &Element, t: TypeId) {
+        match self.read_fields(types, el, t) {
+            Ok(fields) => types.set_fields(t, fields),
+            Err(e) => types.mark_unread(t, &e),
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn read_fields(
+        &mut self,
+        types: &mut TypeFactory,
+        el: &Element,
+        t: TypeId,
+    ) -> std::result::Result<Vec<(String, u32, TypeId)>, String> {
+        let what = || format!("{} {}", el.attr("metatype").unwrap_or(""), el.attr("name").unwrap_or(""));
+        let mut fields = Vec::new();
+        for f in &el.kids {
+            // lean: bitfields are left out, and an access that prints as an unnamed field of
+            // such a structure fails (`PrintC::op_ptrsub`). Upgrade: TypeStruct's bitfields and
+            // the rules that make INSERT and ZPULL of them (docs/ports/pdb.md)
+            if f.name == "bitfield" {
+                types.mark_bitfields(t);
+                continue;
+            }
+            if f.name != "field" || f.attr_names().any(|a| !matches!(a, "name" | "offset" | "id")) {
+                return Err(format!("{}: a <{}> of this form is not ported", what(), f.name));
+            }
+            let [k] = f.kids.as_slice() else { return Err(format!("{}: bad field", what())) };
+            fields.push((f.req("name")?.to_string(), f.int("offset")? as u32, self.decode(types, k)?));
+        }
+        Ok(fields)
     }
 
     /// Port of `TypeFactory::decodeTypeNoRef`. `id` is the id the result is kept under; an
@@ -214,7 +273,7 @@ impl TypeDecoder<'_> {
                     return Err(format!("typedef {name}: a display format is not ported"));
                 }
                 let of = one(self, types)?;
-                Ok(types.typedef(of, name))
+                Ok(types.typedef(of, name, id))
             }
             ("type", Some("ptr")) => {
                 if el.attr("space").is_some() {
@@ -223,7 +282,7 @@ impl TypeDecoder<'_> {
                 let wordsize = el.attr("wordsize").map_or(Ok(1), |_| el.int("wordsize").map(|v| v as u32))?;
                 let to = one(self, types)?;
                 let p = types.pointer(size()?, to, wordsize);
-                Ok(if name.is_empty() { p } else { types.typedef(p, name) })
+                Ok(if name.is_empty() { p } else { types.typedef(p, name, id) })
             }
             ("type", Some("array")) => {
                 let elem = one(self, types)?;
@@ -234,39 +293,37 @@ impl TypeDecoder<'_> {
                 Ok(t)
             }
             ("type", Some(m @ ("struct" | "union"))) => {
-                let t = types.declare_aggregate(name, m == "union", size()?);
+                let t = types.declare_aggregate(name, m == "union", size()?, id);
                 if let Some(id) = id {
                     self.done.to_mut().insert(id, Ok(t));
                 }
-                let mut fields = Vec::new();
-                for f in &el.kids {
-                    if f.name != "field" || f.attr_names().any(|a| !matches!(a, "name" | "offset" | "id")) {
-                        return Err(format!("{m} {name}: a <{}> of this form is not ported", f.name));
-                    }
-                    let [k] = f.kids.as_slice() else { return Err(format!("{m} {name}: bad field")) };
-                    fields.push((f.req("name")?.to_string(), f.int("offset")? as u32, self.decode(types, k)?));
+                match id {
+                    Some(id) if self.depth > DEEP => self.later.push((id, t)),
+                    _ => self.fields(types, el, t),
                 }
-                types.set_fields(t, fields);
                 Ok(t)
             }
-            ("type", Some("enum_uint")) => {
+            ("type", Some(m @ ("enum_uint" | "enum_int"))) => {
                 let vals = el.kids.iter().map(|v| Ok((v.req("name")?.to_string(), v.int("value")? as u64)));
                 let vals = vals.collect::<std::result::Result<Vec<_>, String>>()?;
-                Ok(types.enumeration_sized(name, size()?, vals))
+                Ok(types.enumeration_sized(name, size()?, m == "enum_int", vals, id))
             }
             ("type", Some("code")) => {
-                let t = types.named_base(name, 1, Meta::Code);
+                let t = types.named_base(name, 1, Meta::Code, id);
                 if el.kid("prototype").is_some() {
-                    self.code_protos.insert(t);
+                    types.mark_prototype(t);
                 }
                 Ok(t)
             }
             ("type", Some(m)) => {
                 let meta = meta_of(m).ok_or_else(|| format!("a data-type of metatype {m} is not ported"))?;
+                if el.flag("char") && meta == Meta::Uint && size()? == 1 {
+                    return Ok(types.unsigned_char(name, id));
+                }
                 if el.flag("char") || el.flag("utf") {
                     return Err(format!("the character data-type {name} outside the core types is not ported"));
                 }
-                Ok(types.named_base(name, size()?, meta))
+                Ok(types.named_base(name, size()?, meta, id))
             }
             _ => Err(format!("<{}>: not a data-type", el.name)),
         }
@@ -422,7 +479,6 @@ impl Facts {
             tracked: BTreeMap::new(),
             overrides: HashMap::new(),
             types: HashMap::new(),
-            code_protos: HashSet::new(),
             ns: HashMap::new(),
             ns_paths: HashMap::new(),
             ns_names: HashSet::new(),
@@ -434,7 +490,7 @@ impl Facts {
         let mut scoped_data: Vec<(u64, String)> = Vec::new();
         let scope_id = |x: &str| attr_of(x, "<doc", "id").map_or(Ok(0), |id| hex(&id));
         let mut dec =
-            TypeDecoder { records: HashMap::new(), done: Cow::Owned(HashMap::new()), code_protos: HashSet::new() };
+            TypeDecoder { records: HashMap::new(), done: Cow::Owned(HashMap::new()), depth: 0, later: Vec::new() };
         let bad = |line: &str| facts_err(format!("bad record: {}", line.chars().take(60).collect::<String>()));
         for line in lines {
             let mut it = line.splitn(4, '\t');
@@ -594,16 +650,17 @@ impl Facts {
             let prefix = f.ns.get(&id).ok_or_else(|| facts_err(format!("no namespace with id {id:#x}")))?;
             f.ns_names.insert((prefix.clone(), name));
         }
-        let ids: Vec<u64> = dec.records.keys().copied().collect();
+        // in one order, so that every load gives the same types
+        let mut ids: Vec<u64> = dec.records.keys().copied().collect();
+        ids.sort_unstable();
         for id in ids {
             if !dec.done.contains_key(&id) {
                 let t = xml::parse(dec.records[&id]).and_then(|r| dec.decode_new(&mut arch.types, &r, Some(id)));
                 dec.done.to_mut().entry(id).or_insert(t);
             }
         }
-        let TypeDecoder { done, code_protos, .. } = dec;
+        let TypeDecoder { done, .. } = dec;
         f.types = done.into_owned();
-        f.code_protos = code_protos;
         // an external reference's symbol is named by its record (`<name>_exref`)
         let named: Vec<(u64, String)> = f
             .data
@@ -623,7 +680,7 @@ impl Facts {
     }
 
     fn decoder(&self) -> TypeDecoder<'_> {
-        TypeDecoder { records: HashMap::new(), done: Cow::Borrowed(&self.types), code_protos: HashSet::new() }
+        TypeDecoder { records: HashMap::new(), done: Cow::Borrowed(&self.types), depth: 0, later: Vec::new() }
     }
 
     /// The `data` record holding `addr`.
@@ -950,11 +1007,6 @@ impl Facts {
     pub(crate) fn overrides(&self, addr: u64) -> impl Iterator<Item = &str> {
         self.overrides.get(&addr).into_iter().flatten().map(|r| self.xml(r))
     }
-
-    /// Whether `ty` is a `code` data-type with a prototype (which the port does not keep).
-    pub(crate) fn code_with_prototype(&self, ty: TypeId) -> bool {
-        self.code_protos.contains(&ty)
-    }
 }
 
 /// Port of `ScopeGhidra::removeQuery` answered with a data symbol: the symbol holding `addr`
@@ -1022,7 +1074,7 @@ pub(crate) fn symbol_types(fd: &mut Funcdata, arch: &Arch) -> Result<()> {
         // ScopeGhidra::findContainer: the cache (the global scope) first, which keeps what
         // ActionNameVars gave a size-locked symbol over a restart; then Ghidra
         let cached = fd.symtab.find_container(GLOBAL, Space::Sleigh(ram), off, size, None)?;
-        let (name, ty, type_locked, addr, sz) = match cached {
+        let (ty, type_locked, addr) = match cached {
             Some((sym, ei)) => {
                 let s = fd.symtab.symbol(sym);
                 // a C++ symbol always has a data-type
@@ -1030,20 +1082,20 @@ pub(crate) fn symbol_types(fd: &mut Funcdata, arch: &Arch) -> Result<()> {
                     return err(format!("facts: the cached global symbol {} has no data-type", s.name));
                 };
                 let e = &s.entries[ei];
-                (s.name.clone(), ty, s.flags.type_locked, e.offset, e.size)
+                (ty, s.flags.type_locked, e.offset)
             }
             None => {
                 let Some(d) = facts.data_symbol(&mut fd.types, off)? else { continue };
-                (d.name, d.ty, d.type_locked, d.addr, d.size)
+                (d.ty, d.type_locked, d.addr)
             }
         };
-        let base = fd.types.strip_typedefs(ty);
-        if matches!(fd.types.meta(base), Meta::Struct | Meta::Union | Meta::Array) || fd.types.is_enum(base) {
-            return err(format!("facts: a variable in {name}, a symbol of a composite data-type, is not ported"));
-        }
-        // Symbol::getSizedType: the symbol's type for the whole symbol; a primitive has no pieces
-        if type_locked && off == addr && size == sz && fd.types.meta(ty) != Meta::Unknown {
-            update_type(fd, vn, ty, true, true);
+        // Symbol::getSizedType: the symbol's type for the whole symbol, else its component of
+        // that size, or a piece of the structure
+        if type_locked {
+            let piece = fd.types.exact_piece(ty, (off - addr) as i64, size)?;
+            if let Some(piece) = piece.filter(|&t| fd.types.meta(t) != Meta::Unknown) {
+                update_type(fd, vn, piece, true, true);
+            }
         }
     }
     Ok(())
@@ -1082,5 +1134,67 @@ mod tests {
         assert_eq!(function_name(x).as_deref(), Some("a<b>"));
         assert_eq!(attr_of(x, "<function", "size").as_deref(), Some("2"));
         assert_eq!(attr_of(x, "<function", "label"), None);
+    }
+
+    /// Reads the type of id 1 of some records.
+    fn decoded(records: &[(u64, String)]) -> (TypeFactory, TypeId) {
+        let mut types = TypeFactory::new();
+        let mut decoder = TypeDecoder {
+            records: records.iter().map(|(id, x)| (*id, x.as_str())).collect(),
+            done: Cow::Owned(TypeIds::new()),
+            depth: 0,
+            later: Vec::new(),
+        };
+        let root = xml::parse(r#"<typeref name="" id="0x1"/>"#).unwrap();
+        let t = decoder.decode(&mut types, &root).unwrap();
+        (types, t)
+    }
+
+    fn structure(name: &str, size: u32, fields: &str) -> String {
+        format!(r#"<type name="{name}" metatype="struct" size="{size}" alignment="4">{fields}</type>"#)
+    }
+
+    fn pointer_field(name: &str, offset: u32, to: u64) -> String {
+        format!(
+            r#"<field name="{name}" offset="{offset}"><type name="" metatype="ptr" size="4"><typeref name="" id="{to:#x}"/></type></field>"#
+        )
+    }
+
+    fn int_field(name: &str, offset: u32) -> String {
+        format!(r#"<field name="{name}" offset="{offset}"><type name="int4" metatype="int" size="4"/></field>"#)
+    }
+
+    /// `struct a::Item { b::Item *o; int x; }` and `struct b::Item { int p; int q; }`: the records have the
+    /// names without their namespaces.
+    #[test]
+    fn two_structures_of_one_name() {
+        let first = structure("Item", 8, &(pointer_field("o", 0, 2) + &int_field("x", 4)));
+        let second = structure("Item", 8, &(int_field("p", 0) + &int_field("q", 4)));
+        let (types, a) = decoded(&[(1, first), (2, second)]);
+        let b = types.ptr_to(types.sub_type(a, 0).unwrap().0).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(types.meta(types.sub_type(b, 0).unwrap().0), Meta::Int);
+    }
+
+    /// Of a chain longer than what is read at once one structure can't be read: those after it are, and it
+    /// tells why when it is asked for a field, not before.
+    #[test]
+    fn a_structure_that_cannot_be_read_is_loud() {
+        let last = 3 * DEEP as u64;
+        let record = |i: u64| {
+            let fields = match i {
+                _ if i == last => int_field("end", 0),
+                _ if i == last - 9 => "<bogus/>".to_string() + &pointer_field("next", 0, i + 1),
+                _ => pointer_field("other", 0, i + 1) + &pointer_field("next", 4, i % last + 1),
+            };
+            (i, structure(&format!("E{i}"), 8, &fields))
+        };
+        let (types, mut t) = decoded(&(1..=last).map(record).collect::<Vec<_>>());
+        for _ in 1..last - 9 {
+            t = types.sub_type(t, 4).and_then(|f| types.ptr_to(f.0)).unwrap();
+        }
+        assert_eq!((types.name(t), types.missed()), (Some("E183"), None));
+        assert_eq!(types.sub_type(t, 0), None);
+        assert_eq!(types.missed(), Some("struct E183: a <bogus> of this form is not ported"));
     }
 }

@@ -298,7 +298,7 @@ pub(crate) fn parse_line(types: &mut TypeFactory, text: &str, ptr_size: u32) -> 
         let base = p.specifier()?;
         let (name, ty) = p.declarator(base)?;
         let name = name.ok_or_else(|| perr("typedef without a name"))?;
-        Decl::Type(p.types.typedef(ty, &name))
+        Decl::Type(p.types.typedef(ty, &name, None))
     } else if p.peek_ident("extern") {
         p.pos += 1;
         let model = match p.peek() {

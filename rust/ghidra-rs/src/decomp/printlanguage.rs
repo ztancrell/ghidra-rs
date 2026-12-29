@@ -429,14 +429,15 @@ pub(crate) fn most_natural_base(val: u64) -> u32 {
     }
 }
 
-/// Where the namespace path glued before a name ends: the last `::` outside template brackets.
+/// Where the namespace path glued before a name ends: the last `::` outside template brackets and
+/// outside the braces of a table's name (`vftable'{for_`a::b'}`).
 pub(crate) fn scope_cut(name: &str) -> Option<usize> {
     let mut depth = 0u32;
     let mut cut = None;
     for (i, c) in name.char_indices() {
         match c {
-            '<' => depth += 1,
-            '>' => depth = depth.saturating_sub(1),
+            '<' | '{' => depth += 1,
+            '>' | '}' => depth = depth.saturating_sub(1),
             ':' if depth == 0 && name[i + 1..].starts_with(':') => cut = Some(i),
             _ => {}
         }

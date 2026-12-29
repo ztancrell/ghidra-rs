@@ -663,7 +663,7 @@ fn output_token(fd: &mut Funcdata, arch: &Arch, op: OpId) -> Result<TypeId> {
                 return output_local(fd, op);
             }
             let offset = fd.vn(input(fd, op, 1)?).offset as i64 * i64::from(WS);
-            if let Some((ret, 0)) = down_chain(fd, arch, ptype, offset, false)? {
+            if let Some((ret, 0)) = down_chain(fd, arch, ptype, offset, false, &mut None)? {
                 return Ok(ret);
             }
             let u1 = fd.types.base(1, Meta::Unknown);
@@ -681,6 +681,9 @@ fn try_resolution_adjustment(fd: &mut Funcdata, dt: TypeId, vn: VarnodeId, out: 
         return Ok(false);
     }
     let cur = high_type(fd, vn)?;
+    if !out {
+        fd.types.ask_form(cur, dt);
+    }
     if !fd.types.needs_resolution(cur) {
         return Ok(false);
     }
@@ -697,6 +700,12 @@ fn try_resolution_copy(fd: &mut Funcdata, op: OpId) -> Result<bool> {
     let out_type = high_type(fd, out)?;
     let in_type = high_type(fd, input(fd, op, 0)?)?;
     let (in_needs, out_needs) = (fd.types.needs_resolution(in_type), fd.types.needs_resolution(out_type));
+    // whether one is a form of the other; not whether the output pointer needs resolution: an input
+    // that gets no CAST here for that gets the same one in `cast_output`
+    fd.types.ask_form(in_type, out_type);
+    if in_needs {
+        fd.types.ask_form(out_type, in_type);
+    }
     if !in_needs && !out_needs {
         return Ok(false);
     }
@@ -1079,7 +1088,7 @@ mod tests {
         assert_eq!(cast_standard(&t, u4, pi, false, false), None);
         assert_eq!(cast_standard(&t, u4, pi, false, true), Some(u4));
         // typedefs of one type are the same type
-        let td = t.typedef(i4, "myint");
+        let td = t.typedef(i4, "myint", None);
         assert_eq!(cast_standard(&t, td, i4, true, true), None);
         let ptd = t.pointer(4, td, 1);
         assert!(is_op_identical(&t, ptd, pi));

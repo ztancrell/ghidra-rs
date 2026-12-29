@@ -351,7 +351,7 @@ their priorities (to port)". The rows marked "in part" below mostly point there.
 |---|---|---|---|---|---|
 | `SourceLanguageAnalyzer` (Base) | "Source Language Support": adds a source language's spec extensions to the program | 95 | not | yes; programs tagged with a source language (Rust and Swift check for the tag) | loader |
 | `DWARFAnalyzer` (Base) | imports DWARF: types, functions, variables | 101 | in part: `dwarf/` imports the data types and function signatures of an ELF's DWARF (`dwarf/mod.rs:2559`); other containers and the rest of the import not confirmed | yes; ELF, Mach-O and PE with DWARF | loader sections |
-| `PdbUniversalAnalyzer` (PDB) | "PDB Universal": reads a PDB in pure Java and applies its symbols and types | 101 | not | yes; PE (the source also contains `setPrototype()`; whether it is active was not checked) | the PDB module (752 files, 91,637 lines) |
+| `PdbUniversalAnalyzer` (PDB) | "PDB Universal": reads a PDB in pure Java and applies its symbols and types | 101 | built on `w5-pdb` for a PE, merged to master ([pdb.md](../ports/pdb.md)). Superseded: "not", "not merged" | yes; PE (the source also contains `setPrototype()`; whether it is active was not checked) | the PDB module (752 files, 91,637 lines) |
 | `PdbAnalyzer` (PDB) | "PDB MSDIA": the same through Microsoft's DIA SDK, or XML made with it | 101 | not | **no**: needs the DIA SDK, which is Windows only | |
 | `FidAnalyzer` (FunctionID) | "Function ID": names known functions by hash | 799 | **ported**: `fid.rs` (the hasher, the `.fidbf` reader, matching and naming; `fid.rs:551`) | yes; languages with a `.fidbf` database | functions and their bodies |
 | `ApplyDataArchiveAnalyzer` (Base) | "Apply Data Archives": gives named functions the prototypes of the `.gdt` archives | 801 | in part: `gdt/`, `--gdt` (`factsout.rs:1822`) | yes; off by default for Go programs | names from the loader, the demanglers and Function ID |
@@ -643,7 +643,7 @@ Wave 5, debug info, compilers and language runtimes:
 
 | # | Item | Java lines | Input |
 |---|---|---|---|
-| 1 | PDB, part 1 of 3: the reader | 91,637 for the whole module | clang with `-gcodeview` and `lld-link /debug` (installed, not run here) |
+| 1 | PDB, part 1 of 3: the reader. **Built on `w5-pdb`, merged to master** (Superseded: "not merged"; 2026-12-28, [pdb.md](../ports/pdb.md)) | 91,637 for the whole module | clang with `-gcodeview` and `lld-link /debug` (run on `w5-pdb`) |
 | 2 | The Microsoft code analyzers: RTTI in full, PE exceptions, the TEB, resource references, external parameters | 9,977 | M500; mingw and wine files |
 | 3 | Go: `GolangSymbolAnalyzer`, `GolangStringAnalyzer` | about 18,500 | Go 1.27.5, for every target it lists |
 | 4 | DWARF: what `dwarf/` lacks, the other containers; `GccExceptionAnalyzer` on every family | 23,223, in part done | `hppa-firmware.img` has debug info; any `-g` build |
@@ -663,7 +663,7 @@ Wave 6, old loaders, Dalvik and the JVM:
 | 5 | DEX, APK and CDEX loaders; the Dalvik family; the six `Dex*` analyzers | about 32,000 with the `android` package | none |
 | 6 | JVM: `JavaLoader`, `JavaAnalyzer`, `JvmSwitchAnalyzer`, the constant pool and the injections | 11,619 | the JDKs' class files |
 | 7 | COFF and Microsoft COFF loaders, with the x86 COFF relocations | about 5,100 | mingw objects; `gpasm` objects |
-| 8 | PDB, part 2 of 3: symbols | see wave 5 | as wave 5 |
+| 8 | PDB, part 2 of 3: symbols. **Built on `w5-pdb`, merged to master** (Superseded: "not merged"; 2026-12-28) | see wave 5 | as wave 5 |
 
 Wave 7, annotators, interop and leftovers:
 
@@ -676,7 +676,7 @@ Wave 7, annotators, interop and leftovers:
 | 5 | Interop and small loaders: Ghidra XML, SARIF, the decompiler's debug XML, `.def`, `.map`, `.dbg`; `.gzf` only if a reader for Ghidra's database exists | about 1,800, and Sarif's 13,673 | exports from Java Ghidra |
 | 6 | Crash dumps: `DumpFileLoader` | about 14,600 | none |
 | 7 | Small analyzers: Embedded Media, Condense Filler Bytes, the two aggressive finders, the variadic override in full, Stack in the queue | about 2,400 | the samples in use |
-| 8 | PDB, part 3 of 3: types; then Toy as the engine's regression suite | see wave 5 | as wave 5 |
+| 8 | PDB, part 3 of 3: types. **Built on `w5-pdb`, merged to master** (Superseded: "not merged"; 2026-12-28; bitfields in the decompiler, virtual tables and lines are left); then Toy as the engine's regression suite | see wave 5 | as wave 5 |
 
 **Step (c), the decompiler on each family, has no slot yet.** Wave 1 item 5 will show what a
 second kind of processor costs; the slots should be cut after it reports. It needs, beyond big
