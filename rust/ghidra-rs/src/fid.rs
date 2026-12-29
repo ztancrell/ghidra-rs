@@ -1,7 +1,8 @@
 //! Function ID: port of Ghidra's FID hasher (`MessageDigestFidHasher`), reader for its
 //! `.fidbf` databases (Ghidra's buffer file and B-tree tables, `Framework/DB`) and its matching
 //! and naming (`FidProgramSeeker`, `ApplyFidEntriesCommand`, `MatchNameAnalysis`).
-use crate::analysis::{Analysis, Flow, Format, Image, Ins};
+use crate::analysis::pe::loader_names;
+use crate::analysis::{Analysis, Flow, Image, Ins};
 use crate::sleigh::{FidObj, Sleigh};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -729,50 +730,12 @@ pub fn open_all(
 }
 
 /// `hasUserOrImportedSymbols`: the functions the loader of a PE names, which Function ID
-/// leaves as they are: the exports, the TLS callbacks (`tls_callback_<i>`) and the entry
-/// (`entry`).
-fn loader_named(img: &Image) -> HashSet<u64> {
-    let mut named: HashSet<u64> = img.exports.iter().map(|e| e.0).collect();
-    named.extend(tls_callbacks(img));
-    // lean: the entry of a 64-bit PE only. The facts of a 32-bit PE have no `entry` label, so
-    // a 32-bit entry that Function ID names would go from its library name to `FUN_<address>`.
-    // Upgrade: the loader's label in the 32-bit facts, then no test of the size here.
-    if img.format == Format::Pe && img.ptr_size() == 8 {
-        named.extend(img.entry);
-    }
-    named
-}
-
-/// The TLS callbacks of a PE, which Java's loader labels `tls_callback_<i>` as imported symbols
-/// (`TLSDataDirectory.markup`, TLSDataDirectory.java:73-88): the pointers at the directory's
-/// AddressOfCallBacks up to the first that is null or cannot be read, 20 at most. The
-/// directory is taken where Java takes one: its index is under NumberOfRvaAndSizes, its
-/// address is not 0 and inside the image, its size is not negative
-/// (`DataDirectory.processDataDirectory`, `NTHeader.checkRVA`).
-// lean: the directory is read through the loaded image, as the base relocations are; Java
-// reads it in the file. Upgrade: the loader keeps the callbacks in `Image`.
-fn tls_callbacks(img: &Image) -> Vec<u64> {
-    const TLS: u64 = 9; // IMAGE_DIRECTORY_ENTRY_TLS
-    const MAX: u64 = 20;
-    if img.format != Format::Pe {
-        return Vec::new();
-    }
-    let ptr = u64::from(img.ptr_size());
-    let table = || {
-        let base = img.sections.first()?.addr;
-        // the optional header, behind the signature and the file header
-        let opt = base + u64::from(img.read_u32(base + 0x3c)?) + 24;
-        let dirs = opt + if ptr == 8 { 112 } else { 96 };
-        let (count, image_size) = (img.read_u32(dirs - 4)?, img.read_u32(opt + 56)?);
-        let (rva, size) = (img.read_u32(dirs + 8 * TLS)?, img.read_u32(dirs + 8 * TLS + 4)?);
-        if u64::from(count) <= TLS || rva == 0 || rva >= image_size || (size as i32) < 0 {
-            return None;
-        }
-        // TLSDirectory: StartAddressOfRawData, EndAddressOfRawData, AddressOfIndex, AddressOfCallBacks
-        img.read_ptr(base + u64::from(rva) + 3 * ptr).filter(|&t| t != 0)
-    };
-    let Some(table) = table() else { return Vec::new() };
-    (0..MAX).map_while(|i| img.read_ptr(table.wrapping_add(i * ptr)).filter(|&c| c != 0)).collect()
+/// leaves as they are: the exports, and those of [`loader_names`], also where a symbol of the COFF table is
+/// ahead of the label, as that is an imported symbol too.
+// lean: a function with a symbol of the COFF table alone is still marked. Upgrade: the names of that table
+// (`coff_symbols`, analysis/pe.rs)
+pub(crate) fn loader_named(img: &Image) -> HashSet<u64> {
+    img.exports.iter().map(|e| e.0).chain(loader_names(img).into_keys()).collect()
 }
 
 /// Run Function ID over every function of `an` (FidAnalyzer with default options) and
@@ -976,40 +939,8 @@ pub fn hash_insns<'a>(img: &'a Image, an: &'a Analysis, sl: &Sleigh, f: u64) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::Section;
+    use crate::analysis::pe::tests::{with_tls, BASE};
     use crate::lang::x86::{X86, X86_64_WIN};
-    use crate::lang::Language;
-
-    const BASE: u64 = 0x400000;
-
-    /// A PE of 0x4000 bytes at `BASE` with its entry at 0x401000: the headers with `count` data
-    /// directories and the TLS directory at `tls`, and at 0x402000 a TLS directory whose
-    /// callbacks, at 0x402100, are `callbacks`.
-    fn pe(lang: &'static Language, count: u32, tls: u32, callbacks: &[u64]) -> Image {
-        let ptr = lang.ptr_size as usize;
-        let mut headers = vec![0u8; 0x400];
-        let mut put = |at: usize, v: u32| headers[at..at + 4].copy_from_slice(&v.to_le_bytes());
-        let opt = 0x80 + 24;
-        let dirs = opt + if ptr == 8 { 112 } else { 96 };
-        put(0x3c, 0x80);
-        put(opt + 56, 0x4000); // SizeOfImage
-        put(dirs - 4, count); // NumberOfRvaAndSizes
-        put(dirs + 8 * 9, tls);
-        let mut data = vec![0u8; 0x400];
-        let mut word = |at: usize, v: u64| data[at..at + ptr].copy_from_slice(&v.to_le_bytes()[..ptr]);
-        word(3 * ptr, BASE + 0x2100); // AddressOfCallBacks
-        callbacks.iter().enumerate().for_each(|(i, c)| word(0x100 + i * ptr, *c));
-        let section = |name: &str, addr, data| Section {
-            name: name.into(),
-            exec: false,
-            readonly: true,
-            zero_tail: 0,
-            addr,
-            data,
-        };
-        let sections = vec![section("Headers", BASE, headers), section(".rdata", BASE + 0x2000, data)];
-        Image { sections, lang, entry: Some(BASE + 0x1000), ..Image::default() }
-    }
 
     /// What Function ID leaves alone because the loader names it: the entry of a 64-bit PE
     /// (`entry`) and the TLS callbacks up to the null. The entry of a 32-bit PE is not in it,
@@ -1017,22 +948,9 @@ mod tests {
     #[test]
     fn a_32_bit_entry_keeps_its_library_name_and_a_64_bit_one_is_skipped() {
         let (entry, f, g) = (BASE + 0x1000, BASE + 0x1100, BASE + 0x1200);
-        let img = pe(&X86_64_WIN, 16, 0x2000, &[f, g, 0, BASE + 0x1300]);
+        let img = with_tls(&X86_64_WIN, 16, 0x2000, &[f, g, 0, BASE + 0x1300]);
         assert_eq!(loader_named(&img), HashSet::from([entry, f, g]));
-        let img = pe(&X86, 16, 0x2000, &[f, 0]);
+        let img = with_tls(&X86, 16, 0x2000, &[f, 0]);
         assert_eq!(loader_named(&img), HashSet::from([f]));
-    }
-
-    /// The TLS callbacks of a file that is not as it should be: a list without an end stops at
-    /// 20, as Java's; fewer directories than the TLS one's index, a directory outside the image
-    /// and no directory give none.
-    #[test]
-    fn the_tls_callbacks_of_a_damaged_pe() {
-        let many: Vec<u64> = (0..30).map(|i| BASE + 0x1000 + 16 * i).collect();
-        assert_eq!(tls_callbacks(&pe(&X86, 16, 0x2000, &many)), many[..20]);
-        assert_eq!(tls_callbacks(&pe(&X86_64_WIN, 16, 0x2000, &many)), many[..20]);
-        assert!(tls_callbacks(&pe(&X86, 9, 0x2000, &many)).is_empty());
-        assert!(tls_callbacks(&pe(&X86, 16, 0x4000, &many)).is_empty());
-        assert!(tls_callbacks(&pe(&X86, 16, 0, &many)).is_empty());
     }
 }

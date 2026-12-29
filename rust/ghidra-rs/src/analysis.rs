@@ -22,7 +22,7 @@ pub mod macho;
 mod noreturn;
 mod operands;
 mod patterns;
-mod pe;
+pub(crate) mod pe;
 mod plt_thunks;
 mod propagate;
 mod prx;

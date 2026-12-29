@@ -428,9 +428,31 @@ struct Func {
     underived: bool,
     /// ELF: the names of its namespaces, the outermost first
     ns: Vec<String>,
+    /// a thunk with a label of the loader: the name it has without the label (`key`)
+    behind: Option<String>,
 }
 
 impl Func {
+    /// The name that finds its prototype: a thunk has that of the function at the end of its chain, whatever
+    /// its own label is (FunctionDB.getParameters, getReturn, getCallingConventionName, getStackPurgeSize:
+    /// FunctionDB.java:732, 320, 1322, 551).
+    fn key(&self) -> &str {
+        self.behind.as_deref().unwrap_or(&self.name)
+    }
+
+    /// The name that finds its call fixup: a thunk has that of the end of its chain too (getCallFixup,
+    /// FunctionDB.java:1426), but an import has one only from the name of a thunk of it, as the installer
+    /// looks at the functions in memory (CallFixupAnalyzer.java:78-90).
+    // lean: another thunk of the import, without a label, would give it to this one as well. Upgrade: the
+    // fixups by import slot
+    fn fixup_key(&self) -> &str {
+        if self.import.is_some() {
+            &self.name
+        } else {
+            self.key()
+        }
+    }
+
     /// Take the name of a symbol through the demangler Ghidra picks by the program's format
     /// (`DemanglerAnalyzer`: GnuDemangler for ELF, MicrosoftDemangler for PE).
     /// `arch`: the pointer width of a PE, none for ELF (`ms_arch`).
@@ -885,7 +907,7 @@ pub fn call_fixups(
     let none = Protos::default();
     let funcs = name_functions(img, an, inputs.fid, inputs.protos.unwrap_or(&none));
     let early = name_functions(img, an, &BTreeMap::new(), inputs.protos.unwrap_or(&none));
-    let fixup = |func: &Func| pcode.get(fixup_of(&names, &func.name)?);
+    let fixup = |func: &Func| pcode.get(fixup_of(&names, func.fixup_key())?);
     Ok(funcs
         .iter()
         .filter_map(|(&f, func)| Some((f, (early.get(&f).and_then(fixup).is_some(), fixup(func)?.clone()))))
@@ -903,7 +925,7 @@ pub(crate) fn early_fixups(
 ) -> crate::analysis::Fixups {
     name_functions(img, an, &BTreeMap::new(), &Protos::default())
         .iter()
-        .filter_map(|(&f, func)| Some((f, (true, pcode.get(fixup_of(names, &func.name)?)?.clone()))))
+        .filter_map(|(&f, func)| Some((f, (true, pcode.get(fixup_of(names, func.fixup_key())?)?.clone()))))
         .collect()
 }
 
@@ -955,7 +977,7 @@ impl Exporter<'_> {
                 xml.insert_str(end, " noreturn=\"true\"");
             }
         }
-        if let Some(i) = fixup_of(&self.fixups, &f.name) {
+        if let Some(i) = fixup_of(&self.fixups, f.fixup_key()) {
             xml = xml.replacen("</prototype></function>", &format!("<inject>{i}</inject></prototype></function>"), 1);
         }
         xml.replace("@PC@", &format!("0x{:x}", addr.wrapping_sub(1)))
@@ -980,21 +1002,17 @@ impl Exporter<'_> {
         // Archives applied (`archived`)
         let proto = match archived {
             Some((n, _)) => self.protos.by_name.get(n),
-            None => self.protos.by_name.get(&f.name).filter(|_| f.import.is_some() && !self.img.is_elf()),
+            None => self.protos.by_name.get(f.key()).filter(|_| f.import.is_some() && !self.img.is_elf()),
         };
         if let Some(xml) = proto {
             let mut xml = xml.clone();
-            if let Some((n, ccid)) = archived {
-                // the function keeps its name (FunctionRenameOption.RENAME_IF_DEFAULT) and its
-                // stack variables
-                let (from, to) = (esc(n), esc(&f.name));
-                xml = xml
-                    .replacen(
-                        &format!(" name=\"{from}\" size=\"@SIZE@\""),
-                        &format!(" name=\"{to}\" size=\"@SIZE@\""),
-                        1,
-                    )
-                    .replacen(&format!("<scope name=\"{from}\">"), &format!("<scope name=\"{to}\">"), 1);
+            // the function keeps its name (FunctionRenameOption.RENAME_IF_DEFAULT), a thunk its label
+            let (from, to) = (esc(archived.map_or(f.key(), |a| a.0)), esc(&f.name));
+            xml = xml
+                .replacen(&format!(" name=\"{from}\" size=\"@SIZE@\""), &format!(" name=\"{to}\" size=\"@SIZE@\""), 1)
+                .replacen(&format!("<scope name=\"{from}\">"), &format!("<scope name=\"{to}\">"), 1);
+            if let Some((_, ccid)) = archived {
+                // and its stack variables
                 if !locals.is_empty() {
                     xml = match xml.contains("<symbollist/>") {
                         true => xml.replacen("<symbollist/>", &format!("<symbollist>{locals}</symbollist>"), 1),
@@ -1069,7 +1087,7 @@ impl Exporter<'_> {
             false => format!("<symbollist>{params}{locals}</symbollist>"),
         };
         let ns = self.ns_id(&f.ns);
-        let inject = fixup_of(&self.fixups, &f.name).map(|i| format!("<inject>{i}</inject>")).unwrap_or_default();
+        let inject = fixup_of(&self.fixups, f.fixup_key()).map(|i| format!("<inject>{i}</inject>")).unwrap_or_default();
         format!(
             "<doc id=\"0x{ns:x}\"><mapsym><function id=\"0x0\" name=\"{name}\" size=\"{size}\"{nr}>\
              <addr space=\"ram\" offset=\"0x{addr:x}\"/><localdb lock=\"false\" main=\"stack\">\
@@ -1585,28 +1603,33 @@ fn plate_comment(fid: Option<&Option<String>>, raw: Option<&str>, arch: u32) -> 
     })
 }
 
-/// The names of the functions: an export's, Function ID's, a thunk's, or `FUN_<address>`.
+/// The names of the functions: the PDB's or the loader's, an export's, Function ID's, a thunk's, or `FUN_<address>`.
 fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u64, Applied>, protos: &Protos) -> BTreeMap<u64, Func> {
     let mut exports: HashMap<u64, &str> = img.exports.iter().map(|(a, n)| (*a, n.as_str())).collect();
     // ELF: the symbol tables name every function, local ones too (ElfProgramBuilder), ahead of
     // the names of the entries
     // (a function of a PE's exception directory has no name)
     exports.extend(img.elf_funcs.iter().filter(|(_, n)| !n.is_empty()).map(|(a, n)| (*a, n.as_str())));
+    let labels = loader_labels(img);
     let mut funcs: BTreeMap<u64, Func> = BTreeMap::new();
     for &f in &an.funcs {
         let mut func = Func { name: format!("FUN_{f:08x}"), ..Func::default() };
         // the PDB's name; a public symbol's only where nothing else has one
         let debug = img.pdb.as_deref().and_then(|p| p.functions.get(&f)).map(|d| &d.name);
-        let entry = is_entry(img, f);
-        if let Some(PdbName::Path(ns, name)) = debug.filter(|_| !entry) {
+        let label = labels.get(&f);
+        if let Some(PdbName::Path(ns, name)) = debug.filter(|_| label.is_none()) {
             (func.name, func.ns) = (name.clone(), ns.clone());
             funcs.insert(f, func);
             continue;
         }
         let public = debug.and_then(|n| if let PdbName::Raw(n) = n { Some(n.as_str()) } else { None });
-        let raw = exports.get(&f).copied().or(public).or_else(|| fid.get(&f).map(|a| a.name.as_str()));
-        // `entry` is a label only: the function can be a thunk
-        if let Some(raw) = raw.filter(|_| !entry) {
+        let raw = exports
+            .get(&f)
+            .copied()
+            // the loader's label is a label only: the function can be a thunk
+            .or(public.filter(|_| label.is_none()))
+            .or_else(|| fid.get(&f).map(|a| a.name.as_str()));
+        if let Some(raw) = raw {
             func.name_from(raw, ms_arch(img));
             // a C++ name only the PDB has: the demangled one, without the signature of its mangling
             if cpp_name(raw) && public == Some(raw) {
@@ -1634,16 +1657,29 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u64, Applied>, prot
                 func.thunked = an.stored_thunk(f);
             }
         }
-        if entry {
-            func.name = "entry".into();
+        if let Some(label) = label {
+            // the demangler gives the calling convention of a symbol behind the label, too
+            // (AbstractDemanglerAnalyzer.demangleNonPrimarySymbols), and makes a thunk a function of its own
+            // where it takes the symbol for a C function: `shouldThunkBePreserved` is false with two symbols
+            // at the address (DemangledFunction.java:455-465, :535). A mark of the store stays
+            let marked = an.thunks.get(&f).is_some_and(|t| t.is_some());
+            let c = |raw: &str| ms_arch(img).is_some_and(|arch| c_function(raw, arch).is_some());
+            let thunk = func.thunked.is_some() || func.import.is_some();
+            if let Some(raw) = public.filter(|p| raw.is_none() && (!thunk || !marked && c(p))) {
+                func.name_from(raw, ms_arch(img));
+                (func.thunked, func.import) = (None, None);
+            }
+            (func.name, func.ns) = (label.clone(), Vec::new());
         }
         // the label of a labelled start pattern is the primary symbol, ahead of Function ID's
-        // name (`Analysis::start_labels`); a symbol that has the label in its name keeps it
-        // (`setFunctionLabel`, FunctionStartAnalyzer.java:356-361)
-        if let Some(label) = an.start_labels.get(&f).map(String::as_str) {
-            let symbol = if entry { Some("entry") } else { exports.get(&f).copied() };
-            if func.name != label && !symbol.is_some_and(|e| e.contains(label)) {
-                func.name = label.to_string();
+        // name (`Analysis::start_labels`), but where a symbol of the address has the label in its
+        // name (`setFunctionLabel`, FunctionStartAnalyzer.java:340-361)
+        // lean: only the loader's label, one export and the PDB's public name are compared; Java looks at
+        // every symbol. Upgrade: all exports of the address, and the names of the COFF symbols
+        if let Some(start) = an.start_labels.get(&f).map(String::as_str) {
+            let symbols = [label.map(String::as_str), exports.get(&f).copied(), public];
+            if func.name != start && !symbols.iter().flatten().any(|s| s.contains(start)) {
+                func.name = start.to_string();
             }
         }
         funcs.insert(f, func);
@@ -1652,12 +1688,15 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u64, Applied>, prot
     // default one
     let entries: Vec<u64> = funcs.keys().copied().collect();
     // each function of a chain is asked for a name of its own in turn (FunctionSymbol.doGetName,
-    // doGetParentNamespace): a chain through the loader's `entry` has that name, without a namespace.
-    // Found before the loop, which shortens the chains
-    let label = img.entry.filter(|&e| is_entry(img, e)).and_then(|e| Some((e, funcs.get(&e)?.name.clone())));
-    let through = |f: u64, e: u64| std::iter::successors(Some(f), |t| funcs[t].thunked).take(17).any(|t| t == e);
-    let labelled: Option<(BTreeSet<u64>, String)> =
-        label.map(|(e, name)| (entries.iter().copied().filter(|&f| through(f, e)).collect(), name));
+    // doGetParentNamespace): a chain through a function with a label of the loader has that name, without a
+    // namespace. Found before the loop, which shortens the chains
+    let labelled: BTreeMap<u64, String> = entries
+        .iter()
+        .filter_map(|&f| {
+            let mut chain = std::iter::successors(Some(f), |t| funcs[t].thunked).take(17);
+            Some((f, funcs[&chain.find(|t| labels.contains_key(t))?].name.clone()))
+        })
+        .collect();
     for f in entries {
         let (mut t, mut hops) = (f, 0);
         while let Some(next) = funcs[&t].thunked.filter(|_| hops < 16) {
@@ -1682,30 +1721,29 @@ fn name_functions(img: &Image, an: &Analysis, fid: &BTreeMap<u64, Applied>, prot
                 me.name_from(raw, ms_arch(img));
             }
         }
-        if let Some((_, name)) = labelled.as_ref().filter(|(of, _)| of.contains(&f)) {
+        if let Some(name) = labelled.get(&f) {
             let me = funcs.get_mut(&f).unwrap();
-            (me.name, me.ns) = (name.clone(), Vec::new());
+            let own = std::mem::replace(&mut me.name, name.clone());
+            me.behind = (me.thunked.is_some() || me.import.is_some()).then_some(own);
+            me.ns = Vec::new();
         }
     }
     funcs
 }
 
-/// Whether the loader's label `entry` (PeLoader.java:769) is the primary symbol of the function `f`:
-/// ahead of Function ID's name, behind an export's, which the loader makes first. A PDB's symbol takes
-/// its place with a signature, a namespace or a mangled name; a public C name does not
+/// The names the loader gives to functions (`pe::loader_names`) where no symbol of the COFF table
+/// (`Image::coff_symbols`) or of the PDB is in front. One of the PDB takes the place of the loader's with a
+/// signature, a namespace or a mangled name; a public C name does not
 /// (`DefaultPdbApplicator.createSymbolInternal`).
-// lean: a 32-bit PE is without it, in the facts and in `--functions`. Upgrade: drop the test of the
-// pointer size
-fn is_entry(img: &Image, f: u64) -> bool {
+fn loader_labels(img: &Image) -> BTreeMap<u64, String> {
     let of_pdb = |d: &crate::pdb::applied::Function| match &d.name {
         PdbName::Path(ns, _) => d.signature.is_some() || !ns.is_empty(),
         PdbName::Raw(raw) => raw.starts_with('?'),
     };
-    img.entry == Some(f)
-        && !img.is_elf()
-        && img.ptr_size() == 8
-        && !img.exports.iter().any(|e| e.0 == f)
-        && !img.pdb.as_deref().and_then(|p| p.functions.get(&f)).is_some_and(of_pdb)
+    let mut labels = crate::analysis::pe::loader_names(img);
+    labels.retain(|f, _| !img.coff_symbols.contains(f));
+    labels.retain(|f, _| !img.pdb.as_deref().and_then(|p| p.functions.get(f)).is_some_and(of_pdb));
+    labels
 }
 
 /// Java's CALL_RETURN flow override at the instruction `i` at `a`, of function `f`: a jump to another
@@ -2291,7 +2329,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         let size = ex.func_size(f);
         // an import without a prototype of the archives has the purge the loader gave it
         let loader = match func.import {
-            Some(slot) if func.model != Some("__cdecl") && !ex.protos.by_name.contains_key(&func.name) => {
+            Some(slot) if func.model != Some("__cdecl") && !ex.protos.by_name.contains_key(func.key()) => {
                 loader_purge(img, lib_exports, slot)
             }
             _ => Ok(None),
@@ -2941,11 +2979,14 @@ fn pdb_data_name(name: &PdbName, def: Option<&Def>, arch: u32) -> (Vec<String>, 
     }
 }
 
-/// The name a function of the PDB has: of its own symbol, else of a public one, as the facts have it
-/// (`entry` where the loader's label stays in front, `is_entry`).
-pub(crate) fn pdb_function_name(img: &Image, f: u64) -> Option<String> {
-    let function = img.pdb.as_deref()?.functions.get(&f)?;
-    Some(if is_entry(img, f) { "entry".into() } else { function_name(&function.name, 8 * img.ptr_size()) })
+/// The names functions have from the PDB (of its own symbol, else of a public one) and from the loader
+/// (`loader_labels`), as the facts have them: ahead of an export's and of Function ID's.
+pub(crate) fn symbol_names(img: &Image) -> BTreeMap<u64, String> {
+    let functions = img.pdb.iter().flat_map(|p| &p.functions);
+    let mut names: BTreeMap<u64, String> =
+        functions.map(|(&f, d)| (f, function_name(&d.name, 8 * img.ptr_size()))).collect();
+    names.extend(loader_labels(img));
+    names
 }
 
 fn function_name(name: &PdbName, arch: u32) -> String {
@@ -3056,9 +3097,9 @@ mod tests {
             let an = Analysis::run(&img, &sl, &[0x1_4000_1000, 0x1_4000_1010], true).unwrap();
             let funcs = name_functions(&img, &an, &BTreeMap::new(), &Protos::default());
             assert_eq!(funcs[&0x1_4000_1000].name, name);
-            assert_eq!(pdb_function_name(&img, 0x1_4000_1000), pdb.map(|_| name.to_string()));
+            assert_eq!(symbol_names(&img)[&0x1_4000_1000], name);
             assert_eq!(funcs[&0x1_4000_1010].name, "Vec");
-            assert_eq!(pdb_function_name(&img, 0x1_4000_1010).as_deref(), Some("Vec"));
+            assert_eq!(symbol_names(&img).get(&0x1_4000_1010).map(String::as_str), Some("Vec"));
             let out = facts(&img, &an, &sl);
             assert!(out.contains("underived\t140002000\tdata\t14000200f\n"), "{out}");
             if name == "entry" {
@@ -3097,6 +3138,219 @@ mod tests {
                 assert_eq!((funcs[&f].thunked, funcs[&f].import), (Some(end), import.then_some(slot)), "{f:x}");
             }
         }
+    }
+
+    /// The names of the loader in the facts, the CSV and the console prelude, in 32 and 64 bits: a callback
+    /// that is a jump is a thunk with its own name, one that is exported has the callback's name and the
+    /// export's calling convention, and the entry has one in 64 bits. A symbol of a PDB with a signature is
+    /// ahead of them, a public C name is not.
+    #[test]
+    fn the_names_of_the_loader() {
+        use crate::analysis::pe::tests::{with_tls, BASE};
+        let (entry, jump, exported, end) = (BASE + 0x1000, BASE + 0x1010, BASE + 0x1020, BASE + 0x1030);
+        for lang in [&crate::lang::x86::X86, &crate::lang::x86::X86_64_WIN] {
+            let wide = lang.ptr_size == 8;
+            let sl = lang.load_sleigh(&lang.sla_path()).unwrap();
+            // `jump` is in the list again: the first label names it
+            let mut img = with_tls(lang, 16, 0x2000, &[jump, exported, jump]);
+            let mut data = vec![0xcc; 0x40];
+            for (at, code) in [(0, &[0xc3][..]), (0x10, &[0xe9, 0x1b, 0, 0, 0]), (0x20, &[0xc3]), (0x30, &[0xc3])] {
+                data[at..at + code.len()].copy_from_slice(code);
+            }
+            let text = crate::analysis::Section {
+                name: ".text".into(),
+                exec: true,
+                readonly: true,
+                zero_tail: 0,
+                addr: entry,
+                data,
+            };
+            img.sections.insert(1, text);
+            img.exports = vec![(exported, "@cb@12".into())];
+            let an = Analysis::run(&img, &sl, &[entry, jump, exported, end], true).unwrap();
+            let first = if wide { "entry" } else { "FUN_00401000" };
+
+            let funcs = name_functions(&img, &an, &BTreeMap::new(), &Protos::default());
+            let names: Vec<&str> = funcs.values().map(|f| f.name.as_str()).collect();
+            assert_eq!(names, [first, "tls_callback_0", "tls_callback_1", "FUN_00401030"]);
+            assert_eq!(funcs[&jump].thunked, Some(end));
+            if !wide {
+                assert_eq!(funcs[&exported].model, Some("__fastcall"));
+            }
+            let out = facts(&img, &an, &sl);
+            for (f, name) in [(jump, "tls_callback_0"), (exported, "tls_callback_1"), (entry, first)] {
+                assert!(out.contains(&format!("label\t{f:x}\t{name}")), "{name}: {out}");
+            }
+
+            let mut csv = Vec::new();
+            crate::scripts::export_functions(&img, &an, &BTreeMap::new(), &mut csv).unwrap();
+            let csv = String::from_utf8(csv).unwrap();
+            let named: Vec<&str> = csv.lines().skip(1).filter_map(|l| l.split(',').nth(2)).collect();
+            let quoted = |n: &str| csv.contains(&format!(",\"{n}\",")) || named.contains(&n);
+            assert!(quoted("tls_callback_0") && quoted("tls_callback_1") && quoted("entry") == wide, "{csv}");
+
+            let prelude = crate::console::prelude(&img, &an, &BTreeMap::new());
+            let maps: Vec<&str> = prelude.lines().filter(|l| l.starts_with("map function")).collect();
+            assert!(maps[1].ends_with(" tls_callback_0") && maps[2].ends_with(" tls_callback_1"), "{prelude}");
+            assert_eq!(maps[0].ends_with(" entry"), wide, "{prelude}");
+
+            let function =
+                |name, signature| crate::pdb::applied::Function { name, signature, noreturn: false, purge: None };
+            let mut pdb = crate::pdb::applied::Applied::default();
+            let path = PdbName::Path(Vec::new(), "on_thread".into());
+            pdb.functions.insert(jump, function(path, Some(Ok(String::new()))));
+            pdb.functions.insert(exported, function(PdbName::Raw("@cb@12".into()), None));
+            (img.pdb, img.exports) = (Some(pdb.into()), Vec::new());
+            let funcs = name_functions(&img, &an, &BTreeMap::new(), &Protos::default());
+            assert_eq!((funcs[&jump].name.as_str(), funcs[&exported].name.as_str()), ("on_thread", "tls_callback_1"));
+            assert_eq!(funcs[&exported].model, (!wide).then_some("__fastcall"));
+            let names = symbol_names(&img);
+            assert_eq!((names[&jump].as_str(), names[&exported].as_str()), ("on_thread", "tls_callback_1"));
+        }
+    }
+
+    /// A callback, or the entry in 64 bits, that is a jump through an import slot, and a thunk of it: the
+    /// record has the loader's label as name, and the prototype and the purge of the import. One that jumps to a
+    /// function has the call fixup of that.
+    #[test]
+    fn a_labelled_thunk_has_the_prototype_of_its_import() {
+        use crate::analysis::pe::tests::{with_tls, BASE};
+        let (label, thunk, end, slot) = (BASE + 0x1000, BASE + 0x1010, BASE + 0x1020, BASE + 0x2200);
+        let far = "<doc id=\"0x0\"><mapsym><function id=\"0x0\" name=\"Far\" size=\"@SIZE@\">\
+                   <addr space=\"ram\" offset=\"@ADDR@\"/><localdb lock=\"false\" main=\"stack\"><scope name=\"Far\">\
+                   <parent id=\"0x0\"/><rangelist/><symbollist><mapsym><symbol name=\"reason\"/></mapsym></symbollist>\
+                   </scope></localdb><prototype extrapop=\"16\" model=\"__stdcall\"/></function></mapsym></doc>";
+        let protos = Protos::parse(&format!("ghidra-rs-protos 1\nproto\tFar\t{far}\n")).unwrap();
+        for (lang, name) in [(&crate::lang::x86::X86, "tls_callback_0"), (&crate::lang::x86::X86_64_WIN, "entry")] {
+            let wide = lang.ptr_size == 8;
+            let sl = lang.load_sleigh(&lang.sla_path()).unwrap();
+            let mut img = with_tls(lang, 16, 0x2000, &[label][usize::from(wide)..]);
+            let mut data = vec![0xcc; 0x30];
+            data[..2].copy_from_slice(&[0xff, 0x25]); // JMP [slot]
+            let to = if wide { slot - (label + 6) } else { slot };
+            data[2..6].copy_from_slice(&(to as u32).to_le_bytes());
+            data[0x10..0x15].copy_from_slice(&[0xe9, 0xeb, 0xff, 0xff, 0xff]); // JMP label
+            data[0x20] = 0xc3; // RET
+            let text = crate::analysis::Section {
+                name: ".text".into(),
+                exec: true,
+                readonly: true,
+                zero_tail: 0,
+                addr: label,
+                data,
+            };
+            img.sections.insert(1, text);
+            img.imports.insert(slot, ("a.dll".into(), "Far".into()));
+            for import in [true, false] {
+                if !import {
+                    img.sections[1].data[..5].copy_from_slice(&[0xe9, 0x1b, 0, 0, 0]); // JMP end
+                    img.exports = vec![(end, "__chkstk".into())];
+                }
+                let an = Analysis::run(&img, &sl, &[label, thunk, end], true).unwrap();
+                let out = facts_with(&img, &an, &sl, Some(&protos));
+                for f in [label, thunk] {
+                    let rec = out.lines().find(|l| l.starts_with(&format!("func\t{f:x}\t"))).unwrap();
+                    assert!(rec.contains(&format!(" name=\"{name}\" size=")), "{rec}");
+                    assert!(rec.contains(&format!("<scope name=\"{name}\">")), "{rec}");
+                    if import {
+                        assert!(rec.contains("name=\"reason\"") && rec.contains("extrapop=\"16\""), "{rec}");
+                        assert!(!out.contains(&format!("underived\t{f:x}\tfunction")), "{out}");
+                    } else {
+                        assert!(rec.contains("<inject>"), "{rec}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A callback that is one jump, with a public C name in the PDB: a function of its own where the demangler
+    /// takes that for a C function, with its calling convention, and a thunk of it is one of that function; the
+    /// thunk stays where the demangler makes nothing of the name, or the store marks it.
+    #[test]
+    fn a_public_c_name_behind_the_label_breaks_the_thunk() {
+        use crate::analysis::pe::tests::{with_tls, BASE};
+        let (label, thunk, end, slot) = (BASE + 0x1000, BASE + 0x1010, BASE + 0x1020, BASE + 0x2200);
+        let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+        for import in [false, true] {
+            let mut img = with_tls(&crate::lang::x86::X86, 16, 0x2000, &[label]);
+            let mut data = vec![0xcc; 0x30];
+            data[..5].copy_from_slice(&[0xe9, 0x1b, 0, 0, 0]); // JMP end
+            if import {
+                data[..2].copy_from_slice(&[0xff, 0x25]); // JMP [slot]
+                data[2..6].copy_from_slice(&(slot as u32).to_le_bytes());
+                img.imports.insert(slot, ("a.dll".into(), "Far".into()));
+            }
+            data[0x10..0x15].copy_from_slice(&[0xe9, 0xeb, 0xff, 0xff, 0xff]); // JMP label
+            data[0x20] = 0xc3; // RET
+            let text = crate::analysis::Section {
+                name: ".text".into(),
+                exec: true,
+                readonly: true,
+                zero_tail: 0,
+                addr: label,
+                data,
+            };
+            img.sections.insert(1, text);
+            let mut an = Analysis::run(&img, &sl, &[label, thunk, end], true).unwrap();
+            for (raw, marked) in [("_cb", false), ("cb", false), ("_cb", true)] {
+                let mut pdb = crate::pdb::applied::Applied::default();
+                let public = crate::pdb::applied::Function {
+                    name: PdbName::Raw(raw.into()),
+                    signature: None,
+                    noreturn: false,
+                    purge: None,
+                };
+                pdb.functions.insert(label, public);
+                img.pdb = Some(pdb.into());
+                an.thunks.remove(&label);
+                if marked {
+                    an.thunks.insert(label, Some(end));
+                }
+                let funcs = name_functions(&img, &an, &BTreeMap::new(), &Protos::default());
+                let (me, of_me) = (&funcs[&label], &funcs[&thunk]);
+                assert_eq!((me.name.as_str(), of_me.name.as_str()), ("tls_callback_0", "tls_callback_0"));
+                if raw == "_cb" && !marked {
+                    assert_eq!((me.thunked, me.import, me.model), (None, None, Some("__cdecl")));
+                    assert_eq!((me.behind.as_deref(), me.key()), (None, "tls_callback_0"));
+                    assert_eq!((of_me.thunked, of_me.import, of_me.model), (Some(label), None, Some("__cdecl")));
+                    assert_eq!(of_me.key(), "tls_callback_0");
+                } else {
+                    assert!(me.thunked.is_some() || me.import.is_some(), "{raw} {marked}");
+                    assert_eq!(me.model, None);
+                    let far = import && !marked;
+                    assert_eq!(me.key(), if far { "Far" } else { "thunk_FUN_00401020" });
+                }
+            }
+        }
+    }
+
+    /// `setFunctionLabel`: the label of a start pattern is no name where a symbol of the address has it in its
+    /// own: the loader's, an export behind that, or a public name of the PDB.
+    #[test]
+    fn a_start_label_looks_at_every_symbol() {
+        use crate::analysis::pe::tests::{with_tls, BASE};
+        let at = BASE + 0x1000;
+        let mut img = with_tls(&crate::lang::x86::X86, 16, 0x2000, &[at]);
+        let (mut an, _) = crate::analysis::tests::bare(&[], &[]);
+        an.funcs = [at].into();
+        an.start_labels.insert(at, "start_pat".into());
+        let public = |raw: &str| {
+            let mut pdb = crate::pdb::applied::Applied::default();
+            let name = PdbName::Raw(raw.into());
+            pdb.functions
+                .insert(at, crate::pdb::applied::Function { name, signature: None, noreturn: false, purge: None });
+            Some(Box::new(pdb))
+        };
+        let name = |img: &Image, an: &Analysis| {
+            name_functions(img, an, &BTreeMap::new(), &Protos::default())[&at].name.clone()
+        };
+        assert_eq!(name(&img, &an), "start_pat");
+        img.pdb = public("other");
+        assert_eq!(name(&img, &an), "start_pat");
+        img.pdb = public("my_start_pat");
+        assert_eq!(name(&img, &an), "tls_callback_0");
+        (img.pdb, img.exports) = (None, vec![(at, "a_start_pat".into())]);
+        assert_eq!(name(&img, &an), "tls_callback_0");
     }
 
     /// The demangler at a function: `_initterm` is the C function `initterm`, `_CIpow` stays.
@@ -3376,10 +3630,14 @@ mod tests {
 
     /// The facts of an analysis without any input of Ghidra's.
     fn facts(img: &Image, an: &Analysis, sl: &Sleigh) -> String {
+        facts_with(img, an, sl, None)
+    }
+
+    fn facts_with(img: &Image, an: &Analysis, sl: &Sleigh, protos: Option<&Protos>) -> String {
         let inputs = Inputs {
             exports: None,
             fid: &BTreeMap::new(),
-            protos: None,
+            protos,
             analyzed: None,
             purges: &HashMap::new(),
             cspec: crate::analysis::X86_WIN_CSPEC,

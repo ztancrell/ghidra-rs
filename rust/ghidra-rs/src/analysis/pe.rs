@@ -1,10 +1,11 @@
 //! The loader of a PE (`Image::from_pe`): a 32-bit one (PE32) and a 64-bit one of x86-64 (PE32+),
 //! as Java's PeLoader imports them. docs/ports/pe64.md has what of the 64-bit import is ported.
 
-use super::{Image, Section};
+use super::{Format, Image, Section};
 use crate::lang::{x86, Language};
 use object::read::pe::{ImageNtHeaders, ImageOptionalHeader, PeFile, PeFile32, PeFile64};
 use object::{pe, LittleEndian as LE, Object};
+use std::collections::{BTreeMap, HashSet};
 
 /// What PeLoader.CompilerOpinion tells of the compiler, as far as an opinion of x86.opinion goes by
 /// it: `gcc` and `clang` are the secondary keys of a 64-bit PE; any other answer (Visual Studio,
@@ -417,10 +418,72 @@ fn load<Pe: ImageNtHeaders>(file: &PeFile<Pe>, bytes: &[u8], lang: &'static Lang
         }
         d = add(d, 20);
     }
+    img.coff_symbols = coff_symbols(file, bytes, base);
     if wide {
         runtime_functions(file, &mut img, va, image_size);
     }
     Ok(img)
+}
+
+/// The addresses at which Java makes a symbol of the COFF table the primary one (FileHeader.processSymbols,
+/// AbstractPeDebugLoader.processDebugCoffSymbol): one of a section, with a value and a name that is not
+/// the section's. A native program's values count from the image base.
+// lean: the addresses only, so that no other name of the loader stands there (`factsout::loader_labels`);
+// the function has the name it would have without a label. Upgrade: keep the names, and give them to the
+// facts, the CSV and the prelude ahead of the callbacks', the exports' and `entry`
+// lean: a section's symbol (`.text$a`) counts nowhere. Java does not make it primary, but at the entry it is made
+// before `entry`, so it would be the first label there. Upgrade: with the names
+fn coff_symbols<Pe: ImageNtHeaders>(file: &PeFile<Pe>, bytes: &[u8], base: u64) -> HashSet<u64> {
+    const SIZE: usize = 18;
+    const MAX_SANE_COUNT: usize = 0x10000;
+    // the mark LordPE leaves in the two fields (FileHeader.isLordPE)
+    const LORD_PE: (u32, u32) = (0x726f_4c5b, 0x5d45_5064);
+    let header = file.nt_headers().file_header();
+    let (table, count) = (header.pointer_to_symbol_table.get(LE), header.number_of_symbols.get(LE));
+    let mut found = HashSet::new();
+    if table == 0 || (table, count) == LORD_PE || count as usize > MAX_SANE_COUNT {
+        return found;
+    }
+    let (table, count) = (table as usize, count as usize);
+    let native = file.nt_headers().optional_header().subsystem() == pe::IMAGE_SUBSYSTEM_NATIVE;
+    let add = |a: u64, n: u32| match file.nt_headers().is_type_64() {
+        true => a.wrapping_add(n.into()),
+        false => u64::from((a as u32).wrapping_add(n)),
+    };
+    let mut i = 0;
+    while i < count {
+        let Some(symbol) = bytes.get(table + SIZE * i..).and_then(|b| b.first_chunk::<SIZE>()) else { break };
+        // the symbol's auxiliary records follow it
+        i += 1 + usize::from(symbol[17]);
+        let int = |at: usize| u32::from_le_bytes([symbol[at], symbol[at + 1], symbol[at + 2], symbol[at + 3]]);
+        // a short name in place, else the offset of a long one in the string table behind the symbols
+        let text = match int(0) {
+            0 if int(4) as i32 <= 0 => continue,
+            0 => bytes.get(table + SIZE * count + int(4) as usize..).unwrap_or_default(),
+            _ => &symbol[..8],
+        };
+        let name = String::from_utf8_lossy(text.split(|&c| c == 0).next().unwrap_or_default());
+        let name = name.trim();
+        // the number is signed: 0 is undefined, -1 absolute, -2 a debug symbol
+        let number = i16::from_le_bytes([symbol[12], symbol[13]]);
+        let section = usize::try_from(number).ok().and_then(|n| file.section_table().iter().nth(n.checked_sub(1)?));
+        // (a section without bytes has no block, so no address)
+        let section = section.filter(|s| s.virtual_size.get(LE) != 0 || s.size_of_raw_data.get(LE) != 0);
+        let (value, Some(section)) = (int(8), section) else { continue };
+        let of_section = long_section_name(file, bytes, section_name(section));
+        let rest = name.strip_prefix(of_section.as_str());
+        let invalid = |c: char| c.is_whitespace() || c.is_control(); // no label (SymbolUtilities.validateName)
+        if value == 0
+            || name.is_empty()
+            || name.contains(invalid)
+            || rest.is_some_and(|r| r.is_empty() || r.starts_with('$'))
+        {
+            continue;
+        }
+        let start = if native { base } else { add(base, section.virtual_address.get(LE)) };
+        found.insert(add(start, value));
+    }
+    found
 }
 
 /// ExceptionDataDirectory and ImageRuntimeFunctionEntries_X86: the exception directory (`.pdata`)
@@ -467,9 +530,70 @@ fn runtime_functions<Pe: ImageNtHeaders>(file: &PeFile<Pe>, img: &mut Image, va:
     }
 }
 
+/// The names Java's loader of a PE gives to functions besides the exports' and those of the COFF symbol
+/// table (`SourceType.IMPORTED`), by the first label made at the address, which is the primary symbol
+/// (`SymbolManager.createLabel`, SymbolManager.java:3249) until another is made primary.
+/// - `tls_callback_<i>` (TLSDataDirectory.java:86): made with the data directories, before the exports
+///   (PeLoader.java:140, 144), so an export there is a second symbol; of two callbacks at one address the
+///   first names it;
+/// - `entry` (PeLoader.java:769): made last (:154), so an export or a callback there comes before it.
+///
+/// The function has another symbol as its name where the COFF table has one (made between the two, and
+/// made primary: PeLoader.java:152) or the PDB: `factsout::loader_labels` leaves those out. Function ID
+/// keeps off all of them (`fid::loader_named`).
+// lean: the entry of a 64-bit PE only. The facts of a 32-bit PE have no `entry` label, and Function ID
+// names its entry. Upgrade: drop the test of the pointer size, after a comparison with Java's facts
+pub(crate) fn loader_names(img: &Image) -> BTreeMap<u64, String> {
+    let mut names = BTreeMap::new();
+    for (i, callback) in tls_callbacks(img).into_iter().enumerate() {
+        names.entry(callback).or_insert_with(|| format!("tls_callback_{i}"));
+    }
+    let labelled = |e: &u64| img.format == Format::Pe && img.ptr_size() == 8 && img.exports.iter().all(|x| x.0 != *e);
+    if let Some(entry) = img.entry.filter(labelled) {
+        names.entry(entry).or_insert_with(|| "entry".into());
+    }
+    names
+}
+
+/// The TLS callbacks of a PE, which Java's loader labels `tls_callback_<i>` as imported symbols
+/// (`TLSDataDirectory.markup`, TLSDataDirectory.java:73-88): the pointers at the directory's
+/// AddressOfCallBacks up to the first that is null or cannot be read, 20 at most. The
+/// directory is taken where Java takes one: its index is under NumberOfRvaAndSizes, its
+/// address is not 0 and inside the image, its size is not negative
+/// (`DataDirectory.processDataDirectory`, `NTHeader.checkRVA`).
+// lean: the directory is read through the loaded image, as the base relocations are; Java
+// reads it in the file. Upgrade: the loader keeps the callbacks in `Image`.
+fn tls_callbacks(img: &Image) -> Vec<u64> {
+    const TLS: u64 = 9; // IMAGE_DIRECTORY_ENTRY_TLS
+    const MAX: u64 = 20;
+    if img.format != Format::Pe {
+        return Vec::new();
+    }
+    let ptr = u64::from(img.ptr_size());
+    let table = || {
+        let base = img.sections.first()?.addr;
+        // the optional header, behind the signature and the file header
+        let opt = base + u64::from(img.read_u32(base + 0x3c)?) + 24;
+        let dirs = opt + if ptr == 8 { 112 } else { 96 };
+        let (count, image_size) = (img.read_u32(dirs - 4)?, img.read_u32(opt + 56)?);
+        let (rva, size) = (img.read_u32(dirs + 8 * TLS)?, img.read_u32(dirs + 8 * TLS + 4)?);
+        if u64::from(count) <= TLS || rva == 0 || rva >= image_size || (size as i32) < 0 {
+            return None;
+        }
+        // TLSDirectory: StartAddressOfRawData, EndAddressOfRawData, AddressOfIndex, AddressOfCallBacks
+        img.read_ptr(base + u64::from(rva) + 3 * ptr).filter(|&t| t != 0)
+    };
+    let Some(table) = table() else { return Vec::new() };
+    (0..MAX).map_while(|i| img.read_ptr(table.wrapping_add(i * ptr)).filter(|&c| c != 0)).collect()
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use super::{tls_callbacks, HashSet};
+    use crate::analysis::Section;
     use crate::analysis::{Analysis, Image};
+    use crate::lang::x86::{X86, X86_64_WIN};
+    use crate::lang::Language;
     use crate::sleigh::Sleigh;
 
     /// The base relocation blocks of an image: each one's page and entries.
@@ -649,6 +773,61 @@ mod tests {
             put(at, &[0x48, 0x89, code, 0xc3]); // MOV RAX,reg; RET
         }
         b
+    }
+
+    /// AbstractPeDebugLoader.processDebugCoffSymbol: a symbol of the COFF table is the primary one, ahead of
+    /// the label of a TLS callback and of `entry`, which Function ID keeps off all the same. The symbols Java
+    /// skips are not, nor is a section's.
+    #[test]
+    fn a_coff_symbol_is_ahead_of_the_names_of_the_loader() {
+        const TEXT: u64 = 0x1_4000_1000;
+        let mut b = pe64(0x80);
+        let mut put = |at: usize, bytes: &[u8]| b[at..at + bytes.len()].copy_from_slice(bytes);
+        put(0x98 + 16, &0x1010u32.to_le_bytes()); // entry point
+        put(0x98 + 112 + 8 * 9, &[0, 0x21, 0, 0, 40, 0, 0, 0]); // the TLS directory at 0x2100
+        put(0x700 + 24, &(TEXT + 0x1140).to_le_bytes());
+        for (i, callback) in [0x20, 0x30, 0x40].into_iter().enumerate() {
+            put(0x740 + 8 * i, &(TEXT + callback).to_le_bytes());
+        }
+        // name, value, section, auxiliary records; the auxiliary one would be a symbol of 0x30 by itself
+        let symbols: [(&[u8; 8], u32, i16, u8); 11] = [
+            (b"mainCRTS", 0x10, 1, 1),
+            (b"aux\0\0\0\0\0", 0x30, 1, 0),
+            (b"\0\0\0\0\x04\0\0\0", 0x20, 1, 0), // the long name
+            (b".text\0\0\0", 0x30, 1, 0),
+            (b".text$a\0", 0x30, 1, 0),
+            (b"undef\0\0\0", 0x30, 0, 0),
+            (b"abs\0\0\0\0\0", 0x30, -1, 0),
+            (b"debug\0\0\0", 0x30, -2, 0),
+            (b"\0\0\0\0\0\0\0\0", 0x30, 1, 0),
+            (b"zero\0\0\0\0", 0, 1, 0),
+            (b"none\0\0\0\0", 0x30, 3, 0),
+        ];
+        put(0x80 + 12, &0x800u32.to_le_bytes());
+        put(0x80 + 16, &(symbols.len() as u32).to_le_bytes());
+        for (name, value, section, aux) in symbols {
+            b.extend([&name[..], &value.to_le_bytes(), &section.to_le_bytes(), &[0, 0, 2, aux]].concat());
+        }
+        b.extend(*b"\x13\0\0\0__dyn_tls_init\0");
+        let names = |img: &Image| -> Vec<(u64, String)> {
+            crate::factsout::symbol_names(img).into_iter().map(|(a, n)| (a - TEXT, n)).collect()
+        };
+        let label = |a: u64, n: &str| (a, n.to_string());
+
+        let img = Image::from_pe(&b).unwrap();
+        assert_eq!(img.coff_symbols, HashSet::from([TEXT + 0x10, TEXT + 0x20]));
+        assert_eq!(names(&img), [label(0x30, "tls_callback_1"), label(0x40, "tls_callback_2")]);
+        let kept: HashSet<u64> = [0x10, 0x20, 0x30, 0x40].map(|a| TEXT + a).into();
+        assert_eq!(crate::fid::loader_named(&img), kept);
+
+        // a native program: from the image base
+        b[0x98 + 68] = 1;
+        let img = Image::from_pe(&b).unwrap();
+        assert!(img.coff_symbols.contains(&(TEXT - 0x1000 + 0x10)) && !img.coff_symbols.contains(&(TEXT + 0x10)));
+        assert_eq!(names(&img).len(), 4);
+        // no table
+        b[0x80 + 12..0x80 + 16].fill(0);
+        assert!(Image::from_pe(&b).unwrap().coff_symbols.is_empty());
     }
 
     /// PeLoader on a PE32+: addresses of 64 bits, import thunks of 8 bytes whose top bit names an
@@ -956,5 +1135,49 @@ mod tests {
         assert_eq!(Image::from_pe(&chpe).unwrap().elf_funcs.len(), 2);
         chpe[0x7c8] = 1; // CHPEMetadataPointer
         assert!(Image::from_pe(&chpe).unwrap().elf_funcs.is_empty());
+    }
+
+    pub(crate) const BASE: u64 = 0x400000;
+
+    /// A PE of 0x4000 bytes at `BASE` with its entry at 0x401000: the headers with `count` data
+    /// directories and the TLS directory at `tls`, and at 0x402000 a TLS directory whose
+    /// callbacks, at 0x402100, are `callbacks`.
+    pub(crate) fn with_tls(lang: &'static Language, count: u32, tls: u32, callbacks: &[u64]) -> Image {
+        let ptr = lang.ptr_size as usize;
+        let mut headers = vec![0u8; 0x400];
+        let mut put = |at: usize, v: u32| headers[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        let opt = 0x80 + 24;
+        let dirs = opt + if ptr == 8 { 112 } else { 96 };
+        put(0x3c, 0x80);
+        put(opt + 56, 0x4000); // SizeOfImage
+        put(dirs - 4, count); // NumberOfRvaAndSizes
+        put(dirs + 8 * 9, tls);
+        let mut data = vec![0u8; 0x400];
+        let mut word = |at: usize, v: u64| data[at..at + ptr].copy_from_slice(&v.to_le_bytes()[..ptr]);
+        word(3 * ptr, BASE + 0x2100); // AddressOfCallBacks
+        callbacks.iter().enumerate().for_each(|(i, c)| word(0x100 + i * ptr, *c));
+        let section = |name: &str, addr, data| Section {
+            name: name.into(),
+            exec: false,
+            readonly: true,
+            zero_tail: 0,
+            addr,
+            data,
+        };
+        let sections = vec![section("Headers", BASE, headers), section(".rdata", BASE + 0x2000, data)];
+        Image { sections, lang, entry: Some(BASE + 0x1000), ..Image::default() }
+    }
+
+    /// The TLS callbacks of a file that is not as it should be: a list without an end stops at
+    /// 20, as Java's; fewer directories than the TLS one's index, a directory outside the image
+    /// and no directory give none.
+    #[test]
+    fn the_tls_callbacks_of_a_damaged_pe() {
+        let many: Vec<u64> = (0..30).map(|i| BASE + 0x1000 + 16 * i).collect();
+        assert_eq!(tls_callbacks(&with_tls(&X86, 16, 0x2000, &many)), many[..20]);
+        assert_eq!(tls_callbacks(&with_tls(&X86_64_WIN, 16, 0x2000, &many)), many[..20]);
+        assert!(tls_callbacks(&with_tls(&X86, 9, 0x2000, &many)).is_empty());
+        assert!(tls_callbacks(&with_tls(&X86, 16, 0x4000, &many)).is_empty());
+        assert!(tls_callbacks(&with_tls(&X86, 16, 0, &many)).is_empty());
     }
 }

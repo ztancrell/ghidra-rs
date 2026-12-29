@@ -30,7 +30,8 @@ fn token(name: &str) -> String {
 /// - for each IAT slot, a function at the slot (`nocode`, named after the import) and an
 ///   external reference from the slot to it, so `CALL [slot]` becomes a call to the import
 ///   instead of a decode of the bound address the slot holds;
-/// - `map function` for every function, with its PDB, FID or export name when it has one;
+/// - `map function` for every function, with the name of its PDB, the loader's (`tls_callback_<i>`, `entry`),
+///   Function ID's or its export's, when it has one;
 /// - after a function's `map function` (which makes it the current function, as in the
 ///   datatests), `override flow <address> callreturn` for each instruction of its body with a
 ///   CALL_RETURN override in the facts (`factsout::call_returns`: Shared Return Calls and calls
@@ -60,10 +61,11 @@ pub fn prelude(img: &Image, an: &Analysis, fid: &BTreeMap<u64, crate::fid::Appli
         let _ = writeln!(s, "map externalref {slot} {slot} {name}");
     }
     let exports: BTreeMap<u64, &str> = img.exports.iter().map(|(a, n)| (*a, n.as_str())).collect();
+    let symbols = crate::factsout::symbol_names(img);
     let overrides = crate::factsout::call_returns(img, an, fid);
     for &f in &an.funcs {
-        let debug = crate::factsout::pdb_function_name(img, f);
-        let name = debug.as_deref().or(fid.get(&f).map(|a| a.name.as_str())).or(exports.get(&f).copied());
+        let name =
+            symbols.get(&f).map(String::as_str).or(fid.get(&f).map(|a| a.name.as_str())).or(exports.get(&f).copied());
         let _ =
             writeln!(s, "map function {}{}", raw_addr(f), name.map(|n| format!(" {}", token(n))).unwrap_or_default());
         for a in an.bodies.get(&f).into_iter().flatten().filter(|a| overrides.contains(a)) {
