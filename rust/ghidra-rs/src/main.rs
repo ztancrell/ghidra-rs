@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 const USAGE: &str = "usage: ghidra-rs disasm <binary|psp-prx|raw|hex> [--func <symbol>|--addr <hex>] [--count N] [--pcode] [--context <name>=<value>] [--sla <file>] [raw and hex options]
-       ghidra-rs analyze <pe32|pe64|elf64|i386-elf|aarch64-elf|ppc32be-elf|ppc64-elf|arm-elf|riscv-elf|mach-o|psp-prx|raw|hex> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--references <txt>] [--blocks <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
+       ghidra-rs analyze <pe32|pe64|elf64|i386-elf|aarch64-elf|ppc32be-elf|ppc64-elf|arm-elf|riscv-elf|mach-o|psp-prx|raw|hex> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--references <txt>] [--classes <txt>] [--rtti <txt>] [--blocks <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
                          [--pdb <file>] [--decomp-prelude <out>] [--facts <out> [--protos <file> | --gdt <archive>] [--exports <dir>]...] [--seeds <csv> | --functions-from <csv>]... [--store <file>] [--sla <file>] [raw and hex options]
            raw and hex options (a raw binary, an Intel HEX or a Motorola S-record file; the names of Java's -processor, -loader and -loader-<option>):
                      --processor <language id> [--loader BinaryLoader|IntelHexLoader|MotorolaHexLoader] [--loader-baseAddr <hex>] [--loader-blockName <name>]
@@ -707,7 +707,7 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
     let mut store = None;
     let mut abi: Option<(String, String)> = None;
     let mut prelude = None;
-    let (mut purges, mut references) = (None, None);
+    let (mut purges, mut references, mut classes, mut rtti) = (None, None, None, None);
     let (mut facts, mut protos, mut gdt) = (None, None, None);
     let mut export_dirs: Vec<String> = Vec::new();
     let (mut flat, mut blocks) = (analysis::raw::Options::default(), None);
@@ -726,6 +726,8 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
             "--purges" => purges = Some(val),
             "--references" => references = Some(val),
             "--blocks" => blocks = Some(val),
+            "--classes" => classes = Some(val),
+            "--rtti" => rtti = Some(val),
             "--decomp-prelude" => prelude = Some(val),
             "--facts" => facts = Some(val),
             "--protos" => protos = Some(val),
@@ -1146,6 +1148,21 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
             .and_then(|n| w.flush().map(|()| n))
             .map_err(|e| format!("{p}: {e}"))?;
         println!("dumped {n} references");
+    }
+    if let Some(p) = classes {
+        // a function by its export, or by its address
+        let names: std::collections::HashMap<u64, &str> = img.exports.iter().map(|(a, n)| (*a, n.as_str())).collect();
+        let name = |f: u64| match names.get(&f) {
+            Some(n) => scripts::demangle(n).unwrap_or_else(|_| n.to_string()),
+            None => format!("FUN_{f:08x}"),
+        };
+        let text = analysis::classes::write(&img, &an.rtti, &name);
+        std::fs::write(&p, &text).map_err(|e| format!("{p}: {e}"))?;
+        println!("wrote {} classes, {} vftables", text.matches("\nclass ").count(), an.rtti.tables.len());
+    }
+    if let Some(p) = rtti {
+        std::fs::write(&p, analysis::classes::dump(&img, &an.rtti)).map_err(|e| format!("{p}: {e}"))?;
+        println!("dumped {} RTTI structures", an.rtti.data.len());
     }
     if let Some(p) = blocks {
         // the memory blocks and the labels of the loader, as tools/ghidra/DumpBlocks.java

@@ -2,6 +2,7 @@
 // hand-made 32-bit .text: an exported function calling a second one, and a third that only
 // the prologue pattern search finds.
 use ghidra_rs::analysis::{Analysis, Image, Section};
+use ghidra_rs::lang::x86::X86_64_CLANG;
 use ghidra_rs::scripts::{dump_purges, export_functions, export_gaps};
 use ghidra_rs::sleigh::Sleigh;
 
@@ -725,6 +726,107 @@ fn code_behind_a_pointer_may_end_in_a_call_that_does_not_return_arm() {
     assert!(an.insns.contains_key(&0x1_0034) && an.insns.contains_key(&0x1_003c));
 }
 
+fn words(data: &mut Vec<u8>, at: usize, words: &[u32]) {
+    data.resize(at, 0);
+    data.extend(words.iter().flat_map(|w| w.to_le_bytes()));
+}
+
+// clang's DOS header and stub: the RTTI analyzer runs on its programs and Visual Studio's only
+fn clang_headers() -> Section {
+    let mut data = Vec::new();
+    words(&mut data, 0x3c, &[0x78]);
+    data.extend([0x0e, 0x1f, 0xba, 0x0e, 0x00, 0xb4, 0x09, 0xcd, 0x21, 0xb8, 0x01, 0x4c, 0xcd, 0x21]);
+    data.extend(b"This program cannot be run in DOS mode.$");
+    data.resize(0x200, 0);
+    Section { name: "Headers".into(), exec: false, readonly: true, zero_tail: 0, addr: 0x400000, data }
+}
+
+// `/MERGE:.rdata=.text`: the structures of the RTTI analyzer stand in the executable block. They are defined
+// data, and Java takes no function there (PseudoDisassembler.java:964): the second locator's bytes would be
+// code up to a `ret`, so that its pointer ended up as a function of the vftable before it.
+#[test]
+fn rtti_data_in_the_code_block_is_no_code() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let mut text = vec![0xc3];
+    // two functions, the class hierarchy, its array and the class itself
+    words(&mut text, 0x10, &[0xc3]);
+    words(&mut text, 0x20, &[0xc3]);
+    words(&mut text, 0x40, &[0, 0, 1, 0x401050]);
+    words(&mut text, 0x50, &[0x401060]);
+    words(&mut text, 0x60, &[0x402000, 0, 0, u32::MAX, 0, 0x40, 0x401040]);
+    // two locators, the second of the part at offset 8 (two zero words in front are never code); the tables
+    // behind the pointers to them
+    words(&mut text, 0x80, &[0, 0, 0, 0x402000, 0x401040, 0xc3c3c3c3]);
+    words(&mut text, 0xa0, &[0, 8, 0, 0x402000, 0x401040, 0xc3c3c3c3]);
+    words(&mut text, 0xc0, &[0x401080, 0x401010, 0x4010a0, 0x401020, 0]);
+    text.resize(0x200, 0);
+    let mut data = Vec::new();
+    words(&mut data, 0, &[0x401100, 0]);
+    data.extend(b".?AVfoo@@\0");
+    data.resize(0x20, 0);
+    let img = Image {
+        sections: vec![
+            clang_headers(),
+            Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: text },
+            Section { name: ".data".into(), exec: false, readonly: false, zero_tail: 0, addr: 0x402000, data },
+        ],
+        ..Image::default()
+    };
+    let an = Analysis::run(&img, &sl, &[0x401000], false).unwrap();
+    let tables: Vec<_> = an.rtti.tables.iter().map(|t| (t.at, t.count)).collect();
+    assert_eq!(tables, [(0x4010c4, 1), (0x4010cc, 1)]);
+    assert_eq!(an.funcs.iter().copied().collect::<Vec<_>>(), [0x401000, 0x401010, 0x401020]);
+}
+
+// A slot behind a vftable that code reads ends the table (RttiUtil.referenceIndicatesEndOfTable), also where a
+// 64-bit instruction names it RIP-relative; one read through a register, which only analysis finds, does not.
+#[test]
+fn a_slot_named_by_code_ends_a_vftable_x86_64() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86-64")).unwrap();
+    let mut text = vec![
+        0x48, 0x8b, 0x05, 0x89, 0x10, 0x00, 0x00, // 140001000 MOV RAX,[0x140002090]
+        0x48, 0x8d, 0x0d, 0x92, 0x10, 0x00, 0x00, // 140001007 LEA RCX,[0x1400020a0]
+        0x48, 0x8b, 0x41, 0x08, // 14000100e MOV RAX,[RCX + 0x8]
+        0xc3, // 140001012 RET
+    ];
+    (2..6).for_each(|k| words(&mut text, 16 * k, &[0xc3]));
+    text.resize(0x100, 0);
+    let mut rdata = Vec::new();
+    // the class hierarchy, its array and the class itself, two locators, the tables behind the pointers to them
+    words(&mut rdata, 0, &[0, 0, 1, 0x2010, 0x2020]);
+    words(&mut rdata, 0x20, &[0x3000, 0, 0, u32::MAX, 0, 0x40, 0x2000]);
+    words(&mut rdata, 0x40, &[1, 0, 0, 0x3000, 0x2000, 0x2040]);
+    words(&mut rdata, 0x60, &[1, 8, 0, 0x3000, 0x2000, 0x2060]);
+    words(&mut rdata, 0x80, &[0x40002040, 1, 0x40001020, 1, 0x40001030, 1]);
+    words(&mut rdata, 0x98, &[0x40002060, 1, 0x40001040, 1, 0x40001050, 1]);
+    rdata.resize(0x200, 0);
+    let mut data = Vec::new();
+    words(&mut data, 0, &[0x40002100, 1, 0, 0]);
+    data.extend(b".?AVfoo@@\0");
+    data.resize(0x20, 0);
+    let section = |name: &str, addr, data| Section {
+        name: name.into(),
+        exec: name == ".text",
+        readonly: name != ".data",
+        zero_tail: 0,
+        addr,
+        data,
+    };
+    let img = Image {
+        sections: vec![
+            Section { addr: 0x140000000, ..clang_headers() },
+            section(".text", 0x140001000, text),
+            section(".rdata", 0x140002000, rdata),
+            section(".data", 0x140003000, data),
+        ],
+        lang: &X86_64_CLANG,
+        ..Image::default()
+    };
+    let an = Analysis::run(&img, &sl, &[0x140001000], false).unwrap();
+    let tables: Vec<_> = an.rtti.tables.iter().map(|t| (t.at, t.count)).collect();
+    assert_eq!(tables, [(0x140002088, 1), (0x1400020a0, 2)]);
+}
+
 // RTTI Analyzer makes the functions of the vftables itself (EHDataTypeUtilities.createFunctionIfNeeded),
 // so the no-return analyzer sees them, and Repair Flow Damage does not clear one behind a call that
 // does not return.
@@ -742,24 +844,38 @@ fn a_function_of_a_vftable_behind_a_no_return_call_stays() {
     }
     text.resize(0xa0, 0);
     let mut data = Vec::new();
-    // the CompleteObjectLocator's address, the vftable
-    for w in [0x402040u32, 0x401060, 0x401065, 0x401070, 0x401080, 0x401090, 0] {
-        data.extend(w.to_le_bytes());
-    }
-    data.resize(0x4c, 0);
-    data.extend(0x402060u32.to_le_bytes()); // its type descriptor
-    data.resize(0x68, 0);
-    data.extend(b".?AVfoo@@\0");
+    // the address of the complete object locator, the vftable
+    words(&mut data, 0, &[0x402040, 0x401060, 0x401065, 0x401070, 0x401080, 0x401090, 0]);
+    // the locator, the class hierarchy, its array and the class itself, of the type descriptor at
+    // 403000; the vftable of `type_info` would be at 4020a0
+    words(&mut data, 0x40, &[0, 0, 0, 0x403000, 0x402060]);
+    words(&mut data, 0x60, &[0, 0, 1, 0x402070]);
+    words(&mut data, 0x70, &[0x402080]);
+    words(&mut data, 0x80, &[0x403000, 0, 0, u32::MAX, 0, 0x40, 0x402060]);
     data.resize(0x110, 0);
+    let mut descriptor = Vec::new();
+    words(&mut descriptor, 0, &[0x4020a0, 0]);
+    descriptor.extend(b".?AVfoo@@\0");
+    descriptor.resize(0x20, 0);
     let img = Image {
         sections: vec![
+            clang_headers(),
             Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: text },
             Section { name: ".rdata".into(), exec: false, readonly: true, zero_tail: 0, addr: 0x402000, data },
+            Section {
+                name: ".data".into(),
+                exec: false,
+                readonly: false,
+                zero_tail: 0,
+                addr: 0x403000,
+                data: descriptor,
+            },
         ],
         imports: [(0x402100, ("KERNEL32.DLL".into(), "ExitProcess".into()))].into(),
         ..Image::default()
     };
     let an = Analysis::run(&img, &sl, &[0x401000], false).unwrap();
+    assert_eq!(an.rtti.tables.iter().map(|t| (t.at, t.count)).collect::<Vec<_>>(), [(0x402004, 5)]);
     assert!(an.is_noreturn(0x401040));
     assert_eq!(an.bodies.get(&0x401065), Some(&vec![0x401065, 0x401067]));
 }

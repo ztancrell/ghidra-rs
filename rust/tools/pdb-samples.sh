@@ -6,6 +6,7 @@
 #
 #   OUT   another directory
 # Names: c1 (C, two modules), cc1 (C++), cc2 (C++, two modules); -o: optimized; -64: x86-64.
+# rtti: C++ with RTTI, 32-bit; rtti.sed moves symbols of its assembly onto RTTI data (pdb.md "With RTTI").
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 out=${OUT:-$here/../target/w5-pdb/samples}
@@ -33,3 +34,12 @@ for arch in i686 x86_64; do
         rm -f ./*.obj
     done
 done
+
+flags=(--target=i686-pc-windows-msvc19.40 -g -gcodeview -O0 -fno-stack-protector -ffreestanding -fms-extensions
+    "-ffile-prefix-map=$src=src" -fdebug-compilation-dir=. -gno-codeview-command-line -fno-exceptions)
+clang++ "${flags[@]}" -S "$src/rtti.cpp" -o rtti.s0
+sed -f "$src/rtti.sed" rtti.s0 > rtti.s
+clang++ --target=i686-pc-windows-msvc19.40 -c rtti.s -o rtti.obj
+clang++ "${flags[@]}" -fno-rtti -c "$src/rttib.cpp" -o rttib.obj
+"${link[@]}" /out:rtti.exe /pdb:rtti.pdb rtti.obj rttib.obj
+rm -f rtti.s0 rtti.s rtti.obj rttib.obj

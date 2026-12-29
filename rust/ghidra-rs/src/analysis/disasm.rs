@@ -657,10 +657,6 @@ impl Analysis {
         } else if constants {
             self.propagate(img, sl);
         }
-        // the RTTI analyzer comes before the operand references and the address tables; MSVC's
-        if constants && img.format == Format::Pe && self.vf_slots.is_empty() {
-            self.vf_tables(img, sl, &mut p, &owner);
-        }
         refs.dests.extend(self.table_slots.values().chain(self.vf_slots.values()));
         while constants && !log.is_empty() {
             let mut queue = self.operand_targets(img, sl, &mut p, &mut owner, &mut refs, &mut checked, &log);
@@ -706,6 +702,7 @@ impl Analysis {
             let o = (slot - self.code_lo) as usize;
             owner[o..].iter_mut().take(w).filter(|b| **b == 0).for_each(|b| *b = 4);
         }
+        self.mark_rtti(img, &self.rtti, &mut owner);
         owner
     }
 

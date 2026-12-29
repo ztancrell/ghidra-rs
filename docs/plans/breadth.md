@@ -378,7 +378,7 @@ their priorities (to port)". The rows marked "in part" below mostly point there.
 | `TEBAnalyzer` (MicrosoftCodeAnalyzer) | creates the Thread Environment Block and points FS or GS at it | 102 | in part: the TEB's fields for `--facts` (`factsout.rs:69`) | yes; x86 PE | PE loader |
 | `GolangSymbolAnalyzer` (Base) | "Golang Symbols": Go's runtime type and function tables | 102 | not | yes; Go binaries of any format (input: installed Go 1.27.5) | package `golang` (85 files, 16,718 lines) |
 | `CliMetadataTokenAnalyzer` (Base) | rewrites .NET metadata tokens | 400 | not | **no**: a prototype that wants a language id containing `CLI`; none of the 39 families has one | |
-| `RttiAnalyzer` (MicrosoftCodeAnalyzer) | "Windows x86 PE RTTI Analyzer": RTTI records and their vftables | 599 | in part: `Task::Rtti`; `factsout.rs:353` and `:394` mark what is missing ("the analyzer's own order", "one record kind each") | yes; PE from Visual Studio or clang | PE loader; references |
+| `RttiAnalyzer` (MicrosoftCodeAnalyzer) | "Windows x86 PE RTTI Analyzer": RTTI records and their vftables | 599 | yes, built on `w5-rtti`: `analysis/rtti.rs`, [rtti.md](../ports/rtti.md). Superseded: "in part", the vftables only | yes; PE from Visual Studio or clang | PE loader; references |
 | `GolangStringAnalyzer` (Base) | "Golang Strings": finds and labels Go string structures | 603 | not | yes; Go binaries | `GolangSymbolAnalyzer` |
 | `PefAnalyzer` (Base, `ghidra.app.plugin.core.analysis`) | "PEF Indirect Addressing": references through R2 | 698 | not | yes; PEF | PEF loader |
 | `ObjcMessageAnalyzer` (Objective-C) | resolves `_objc_msgSend` calls | 698 | not | yes; Objective-C 2 | functions; the type metadata |
@@ -644,7 +644,7 @@ Wave 5, debug info, compilers and language runtimes:
 | # | Item | Java lines | Input |
 |---|---|---|---|
 | 1 | PDB, part 1 of 3: the reader. **Built on `w5-pdb`, merged to master** (Superseded: "not merged"; 2026-12-28, [pdb.md](../ports/pdb.md)) | 91,637 for the whole module | clang with `-gcodeview` and `lld-link /debug` (run on `w5-pdb`) |
-| 2 | The Microsoft code analyzers: RTTI in full, PE exceptions, the TEB, resource references, external parameters | 9,977 | M500; mingw and wine files |
+| 2 | The Microsoft code analyzers: RTTI in full (built on `w5-rtti`: [rtti.md](../ports/rtti.md)), PE exceptions, the TEB, resource references, external parameters | 9,977 | M500; mingw and wine files |
 | 3 | Go: `GolangSymbolAnalyzer`, `GolangStringAnalyzer` | about 18,500 | Go 1.27.5, for every target it lists |
 | 4 | DWARF: what `dwarf/` lacks, the other containers; `GccExceptionAnalyzer` on every family | 23,223, in part done | `hppa-firmware.img` has debug info; any `-g` build |
 | 5 | The Mach-O analyzers and Objective-C | about 7,600 | clang can emit Objective-C Mach-O objects (not run here); no linked image |

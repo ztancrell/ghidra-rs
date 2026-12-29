@@ -48,6 +48,31 @@ ghidra-rs pdb <pdb> <out>        # the records of a PDB file, as text
 4. The function search starts at the PDB's functions too; `factsout.rs` writes the names,
    prototypes with their call fixups (`<inject>`), and types; `load facts` gives them to the decompiler.
 
+**With RTTI.** A program can have both ([rtti.md](rtti.md)). In Java the PDB analyzer comes first (priority
+101), then the RTTI analyzer (599), then the demangler (897).
+
+- **Data**: the RTTI analyzer clears what is in its way (`DataApplyOptions.clearDefinedData`), so its type stays
+  and typed data of the PDB under it goes; that data keeps its name. What the code read there sizes nothing, as the
+  PDB's type still lay there when constant propagation (596) ran: a single undefined byte is left.
+- **Names**: the RTTI analyzer makes its own symbol the primary one, and the demangler then the one of a mangled
+  public symbol (`DemangledVariable.applyTo` always does): ``Api::`vftable'`` and not `Api::vftable`, also where a
+  global or a C symbol has the same address. Without a mangled symbol the RTTI analyzer's name stays, but for two:
+  - the zero word behind a vftable, where the analyzer makes a pointer and no symbol: any name of the PDB stays;
+  - a type descriptor whose name in the PDB is in the namespace of the class (``Root::`RTTI Type Descriptor'``).
+    ``Root `RTTI Type Descriptor'``, with a space, is no such name, and the analyzer's wins.
+- **Pointers** to RTTI data are named after the name it ends with: ``PTR_`vftable'_004021f4``.
+- Seen in Java 12.3 on `rtti`, a program for this (`tools/corpus/pdb/rtti.cpp`; `rtti.sed` moves some of its symbols
+  onto RTTI data, which no C++ source does). All 59 records of `.rdata` and `.data` have Java's name, size and type
+  but one, a pointer that Java names `.rdata$h`: the PDB's section groups (`S_COFFGROUP`) are not ported. Java has
+  two more, the debug directory and what it points to (see "What differs"). 18 of 19 functions print Java's C; the
+  other has `shape::Box` in the name of a pointer, for Java's `shape__Box`. Superseded: until then the names were
+  read from Java's source only, and a C symbol, a global or a constant at RTTI data gave another name than Java's.
+- What is left out: where RTTI structures overlap, the PDB's type under one that a later one took away stays; Java
+  had cleared it (`under_rtti` in `factsout.rs`). Not seen in a program.
+  Two mangled public symbols at one address, as where the linker folds two equal vftables: only the first is used
+  (`Data::mangled` in `pdb/program.rs`). By Java's source it applies each, and the last one that demangles to a new
+  name is the primary one. Not seen in a program.
+
 ## Limits
 
 A PDB cannot make more than its size stands for. What a limit cuts is counted and reported
@@ -99,6 +124,7 @@ types failed by name. Ported for it, from `Ghidra/Features/Decompiler/src/decomp
 
 The samples are C (`c1`) and C++ (`cc1`, and `cc2` of two modules), each without and with optimization
 (`-o`), built for 32 and 64 bits by `tools/pdb-samples.sh` from `tools/corpus/pdb/` with clang and lld-link.
+One more program, `rtti`, is for RTTI alone (see "With RTTI").
 
 **Reader** (`tools/pdb-check.sh`, against `llvm-pdbutil dump`): every record and field is the same
 on the 8 samples of `c1` and `cc1`, 235 to 478 records each; none unknown, none damaged.

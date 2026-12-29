@@ -3593,14 +3593,25 @@ fn convert_cpp(o: &Out, obj: &ObjectCpp, original: &str) -> R<Option<GhidraDeman
     Ok(Some(r))
 }
 
+/// What `TypeDescriptorModel` reads from the name of a type descriptor (`microsoft_demangle_type`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypeName {
+    /// the names `DemangledObject.getNamespaceList` gives, outermost first and the type's own name
+    /// last, each a `DemangledType.setName` safe name
+    pub path: Vec<String>,
+    /// `getNamespaceString` under `DEFAULT_UNDERLYING_OUTPUT`: the name plate comments have
+    pub plate: String,
+    /// `getOriginalDemangled`: `class outer::name`
+    pub original: String,
+}
+
 /// `MicrosoftDemangler.demangleType` (MicrosoftDemangler.java:106-137) of the name of a type
 /// descriptor (`.?AVname@@`), and `MicrosoftDemanglerUtil.convertToDemangledDataType` for an
 /// `MDComplexType` (MicrosoftDemanglerUtil.java:886-909) that is a class or a struct, the types
-/// `TypeDescriptorModel.isPermittedType` takes: the names `DemangledObject.getNamespaceList`
-/// reads from it, outermost first and the type's own name last, each a `DemangledType.setName`
-/// safe name. `Ok(None)` for any other type and where Java returns `null` or throws a
-/// `DemangledException`; `Err` for a case this port does not convert.
-pub fn microsoft_demangle_type(mangled: &str, ctx: Context) -> Result<Option<Vec<String>>, Error> {
+/// `TypeDescriptorModel.isPermittedType` takes, alone or behind pointers and references
+/// (`.PAVname@@`: the class is the pointer's too). `Ok(None)` for any other type and where Java
+/// returns `null` or throws a `DemangledException`; `Err` for a case this port does not convert.
+pub fn microsoft_demangle_type(mangled: &str, ctx: Context) -> Result<Option<TypeName>, Error> {
     let cfg =
         Config { arch: ctx.arch, is_function: ctx.is_function, error_on_remaining: true, only_known_patterns: true };
     let d = match demangle(mangled, cfg) {
@@ -3609,26 +3620,35 @@ pub fn microsoft_demangle_type(mangled: &str, ctx: Context) -> Result<Option<Vec
         _ => return Ok(None),
     };
     let Item::DataType(dt) = &d.item else { return Ok(None) };
-    // the `?A` of a descriptor's name is an `MDQuestionModifierType`: processDataType's last
-    // branch (java:851-884) converts the type it refers to
-    let dt = match &dt.kind {
-        DtKind::Modifier(m) => match (&m.kind, &m.r) {
-            (ModKind::Question, TypeRef::Data(r)) => &**r,
-            _ => return err("not ported: MicrosoftDemanglerUtil.processDataType of a pointer, reference or array"),
-        },
-        _ => &**dt,
-    };
+    // the `?A` of a descriptor's name is an `MDQuestionModifierType`; every branch of
+    // processDataType (java:710-884) goes on to the type a modifier refers to
+    let mut dt = &**dt;
+    while let DtKind::Modifier(m) = &dt.kind {
+        match &m.r {
+            TypeRef::Data(r) => dt = r,
+            TypeRef::Func(_) => return Ok(None),
+        }
+    }
+    if matches!(dt.kind, DtKind::ArrayRef { .. }) {
+        return err("not ported: MicrosoftDemanglerUtil.processDataType of an array");
+    }
     let DtKind::Complex { tag: "class" | "struct", qn } = &dt.kind else { return Ok(None) };
-    let o = Out { opts: GHIDRA_OUTPUT, arch: d.arch, fault: &d.fault };
-    let mut name = String::new();
-    render_reusable(&o, &mut name, &qn.name);
-    clean(&mut name);
-    let mut path: Vec<String> = convert_namespace(&o, &qn.qual).into_iter().rev().map(|n| n.name).collect();
-    path.push(strip_superfluous_spaces(&name).replace(' ', "_"));
+    // the names, outermost first, as they are printed and as safe names
+    let names = |opts: OutputOptions| -> Vec<NsNode> {
+        let o = Out { opts, arch: d.arch, fault: &d.fault };
+        let mut demangled = String::new();
+        render_reusable(&o, &mut demangled, &qn.name);
+        clean(&mut demangled);
+        let own = NsNode { name: strip_superfluous_spaces(&demangled).replace(' ', "_"), demangled };
+        convert_namespace(&o, &qn.qual).into_iter().rev().chain([own]).collect()
+    };
+    let path = names(GHIDRA_OUTPUT).into_iter().map(|n| n.name).collect();
+    let plate = names(OutputOptions::default()).iter().map(|n| n.demangled.as_str()).collect::<Vec<_>>().join("::");
+    let original = d.original()?;
     let fault = d.fault.borrow().clone();
     match fault {
         Some(f) => Err(Error(f)),
-        None => Ok(Some(path)),
+        None => Ok(Some(TypeName { path, plate, original })),
     }
 }
 
@@ -3670,12 +3690,26 @@ mod tests {
     #[test]
     fn type_descriptor_names() {
         let ctx = Context { arch: 32, is_function: false };
-        let ty = |s: &str| microsoft_demangle_type(s, ctx).ok().flatten();
+        let full = |s: &str| microsoft_demangle_type(s, ctx).ok().flatten();
+        let ty = |s: &str| full(s).map(|t| t.path);
         assert_eq!(ty(".?AVhkpEntityListener@@"), Some(vec!["hkpEntityListener".to_string()]));
         assert_eq!(ty(".?AUfoo@inner@outer@@"), Some(vec!["outer".to_string(), "inner".into(), "foo".into()]));
         assert_eq!(ty(".?AV?$allocator@D@std@@"), Some(vec!["std".to_string(), "allocator<char>".into()]));
         assert_eq!(ty(".?AW4Colour@@"), None); // an enum
         assert_eq!(ty(".H"), None); // int
+                                    // a pointer to a class, as `throw` makes them, is of its class (isClass)
+        let p = full(".PAVCMemoryException@@").unwrap();
+        assert_eq!(
+            (p.path, p.original),
+            (vec!["CMemoryException".to_string()], "class CMemoryException *".to_string())
+        );
+        // the plate comments name an anonymous namespace as the demangler does, the namespaces by its number
+        let a = full(".?AUfoo@?A0x1234abcd@@").unwrap();
+        assert_eq!(a.path, ["_anon_1234ABCD", "foo"]);
+        assert_eq!(
+            (a.plate.as_str(), a.original.as_str()),
+            ("`anonymous namespace'::foo", "struct `anonymous namespace'::foo")
+        );
     }
 
     /// Java overflows its stack on this (a caught `StackOverflowError`); the port fails the demangle.

@@ -68,7 +68,10 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
     does. `plt_thunks.rs`: the AArch64 PLT thunks. `pseudo.rs`: PseudoDisassembler's checks of a
     valid subroutine.
   - `operands.rs`: the Reference analyzer (operands and the data words they point at).
-    `address_tables.rs`: Create Address Tables. `vftables.rs`: the RTTI analyzer's vftables.
+    `address_tables.rs`: Create Address Tables.
+  - `rtti.rs`: the RTTI analyzer, its models and what it lays down
+    ([docs/ports/rtti.md](../docs/ports/rtti.md)). `vftables.rs`: its turn in the queue and the
+    functions of a vftable. `classes.rs`: the class hierarchy as text (`--classes`, `--rtti`).
   - `switch.rs`: the switch tables read from the bytes (x86, the PIC switch of x86-64, AArch64,
     MIPS).
   - `noreturn.rs`: non-returning functions. `shared_returns.rs`: Shared Return Calls.
@@ -483,7 +486,7 @@ tools were decided on 2026-12-05 (`../DESIGN.md`).
 ## Analysis (Milestone 2): the mercs2 Ghidra scripts
 
 ```sh
-ghidra-rs analyze <pe32|pe64|elf64|i386-elf|aarch64-elf|ppc32be-elf|arm-elf|riscv-elf|mach-o|psp-prx> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--references <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
+ghidra-rs analyze <pe32|pe64|elf64|i386-elf|aarch64-elf|ppc32be-elf|arm-elf|riscv-elf|mach-o|psp-prx> [--functions <csv>] [--gaps <csv>] [--purges <txt>] [--references <txt>] [--classes <txt>] [--rtti <txt>] [--abi-callers <register_abi.csv> <out.csv> [--data-pointers]]
                          [--decomp-prelude <out>] [--facts <out> [--protos <file>] [--exports <dir>]...] [--seeds <csv> | --functions-from <csv>]... [--store <file>] [--sla <file>]
 ```
 
@@ -837,6 +840,11 @@ ghidra-rs instead of a Ghidra project:
   function, follows conditions, runs the call fixups set before 596 and makes the references of parameters, returned
   values and `LEA`. The walk above still serves ARM, MIPS, PowerPC and RISC-V, and the stack
   slots and access sizes of the facts on every processor. See [`docs/ports/constprop.md`](../docs/ports/constprop.md).
+- `analyze --classes <txt>` writes the classes of a C++ program with Microsoft's RTTI: each with its
+  base classes (a virtual one with its place in the vbtable), its vftables and their functions;
+  `--rtti <txt>` lists every structure behind them, with its data-type, symbol and comments, as
+  `tools/ghidra/DumpRtti.java` lists Java's. The format and an example:
+  [docs/ports/rtti.md](../docs/ports/rtti.md).
 - `analyze --references <txt>` writes one `<from> <to> <RW|DATA|CALL|JUMP>` line for each reference
   that is no direct flow; `tools/refs-diff.sh` compares it with `tools/ghidra/DumpReferences.java`.
 - `CALL ESI` counts as an import call when the nearest write of ESI before it in the function
@@ -6028,6 +6036,10 @@ known 1,723 -> 1,733. The function lists do not change (plain discovery against 
 same for both rows (346 / 499 and 189 / 499), no function newly misses. `analyze --facts`
 111 s with Java's function list, 57 s plain, one run each under varying load.
 
+Superseded (2026-12-28, branch `w5-rtti`): the slots came from `scripts::vftables` before the
+queue ran. The analyzer now runs in full at its turn (`Analysis::rtti_analyzer`,
+[docs/ports/rtti.md](../docs/ports/rtti.md)).
+
 Not modelled, ranked by what is left of the 1,743:
 
 Superseded (2026-11-19) for the first two items: see "Bodies from creation" below.
@@ -9642,6 +9654,10 @@ pointer at a table's terminator and the plate comments are not made. A descripto
 is a pointer, reference or array type is not converted (the vftable is `underived`; none on
 mercs2). The `_<address>` rule goes by the order of the vftables' addresses, not the
 analyzer's; mercs2 has no such namespace, so only the test covers it.
+Superseded (2026-12-28, branch `w5-rtti`): all of these limits but the array type are gone. The
+structures, their names, the terminators and the comments are made by `analysis/rtti.rs`, and
+`rtti_data` (`factsout.rs`) replaces `vftable_namespaces` and `vftable_data`; see
+[docs/ports/rtti.md](../docs/ports/rtti.md).
 
 **Test.** `type_descriptor_names` (`mdmang.rs`): a class, a struct in two namespaces, a
 template class, and nothing for an enum or `int`.

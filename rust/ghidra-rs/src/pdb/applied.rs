@@ -31,6 +31,8 @@ pub struct Data {
     pub name: Name,
     /// the reference to its type, and its size
     pub ty: Option<(String, u64)>,
+    /// the mangled public symbol there
+    pub mangled: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -81,7 +83,7 @@ impl Applied {
         for (&a, d) in &p.data {
             // a type without a size (an array without a bound) makes no data
             let ty = d.ty.and_then(|t| ex.data(t).ok());
-            out.data.insert(a, Data { name: name(&d.name), ty });
+            out.data.insert(a, Data { name: name(&d.name), ty, mangled: d.mangled.clone() });
         }
         let texts = out.functions.values().filter_map(|f| f.signature.as_ref()?.as_deref().ok());
         let types = ex.records(texts.chain(out.data.values().filter_map(|d| Some(d.ty.as_ref()?.0.as_str()))));
