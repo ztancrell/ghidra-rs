@@ -101,8 +101,8 @@ Java, so the two files can be compared as they are.
 
 ## Results against Java 12.3
 
-On the code of `338cf32643`, desktop, through `heavy-run`; the numbers of `22b3d4002a`, before the review, were the
-same. "Before" is `0f7747edaf`.
+On `e591095a7a`, which holds `master` at `2c31fb5d56`, desktop, through `heavy-run`. The two tables of mercs2 marked
+`338cf32643` are of the branch before that merge; there "before" is `0f7747edaf`.
 
 **The structures.** `--rtti` against `DumpRtti.java`: address, size, data-type, symbol, namespace, both
 comments and the bookmarks.
@@ -115,13 +115,22 @@ comments and the bookmarks.
 | `names.exe`: templates, namespaces, a local class | 81 | 80 | the same |
 | `throws.exe`: thrown classes, pointers, an enum | 31 | 30 | the same |
 | `lib.dll`: an exported class | 19 | 17 | the same, and the name of the exported vftable |
+| `deep12.exe`: a chain of 13 classes | 118 | 117 | `type_info`'s vftable |
+| `deep24.exe`: a chain of 25, of which Java takes 19 | 184 | 183 | the same |
+| 64-bit `single.exe`, `virt.exe`, `names.exe`, `throws.exe` | 57, 82, 78, 30 | 56, 81, 77, 29 | the same |
+| 64-bit `deep24.exe`, `lib.dll` | 201, 19 | 200, 17 | the same, and in `lib.dll` the name |
+| 64-bit `MxGame2021.exe`, built by Visual Studio | 32 | 32 | |
+| 64-bit `steam_api64.dll` | 0 | 0 | |
 
 The pointer at `type_info`'s vftable is Data Reference's in Java, so it is no line of `--rtti`; the code
-behind it is found here too. Functions and references are Java's in four of the five samples. In `throws.exe` Java
+behind it is found here too. Functions and references are Java's in all of the built samples but the two `throws.exe`. In the 32-bit one Java
 has `00401130` as well, an unwind funclet that only the exception data names, and three references to the
-thread's block (`ffdff000`).
+thread's block (`ffdff000`); in the 64-bit one 15 references, none from a structure of the analyzer:
+most belong to the jump table of a `switch`, whose entries are offsets from the table.
+`steam_api64.dll` has 15 class names, but its DOS stub is overwritten ("VLV"), so its compiler is not known and
+Java's analyzer does not run.
 
-**mercs2's facts**, `data` records with the same symbol, size and data-type:
+**mercs2's facts** (`338cf32643`), `data` records with the same symbol, size and data-type:
 
 | kind | before | after | Java |
 |---|---|---|---|
@@ -134,7 +143,20 @@ thread's block (`ffdff000`).
 
 None is missing, extra or different, and all 2,250 have Java's full namespace path.
 
-| mercs2, plain | before | after |
+**With `master`**, against a build of `2c31fb5d56`:
+
+| mercs2, plain | `master` | with RTTI |
+|---|---|---|
+| functions: both / only Java / only ghidra-rs | 30,367 / 44 / 348 | 30,367 / 44 / 346 |
+| instructions: only Java / only ghidra-rs | 7,613 / 16,059 | 7,612 / 16,015 |
+| references: both, only ghidra-rs | 214,310, 13,251 | 214,310, 13,246 |
+| C equal to Java's, m500 | 389 of 408 | 390 of 408 (`0x42c340`) |
+| C equal to Java's, m8 | 6 of 7 | 6 of 7 |
+
+Of the seven 64-bit samples of [pe64.md](pe64.md) one differs from `master`: `MxGame2021.exe` has the function
+`1400025fc`, which only Java had, so its 403 are Java's. The functions and references of the others are the same.
+
+| mercs2, plain (`338cf32643`) | before | after |
 |---|---|---|
 | functions: both / only Java / only ghidra-rs | 30,353 / 58 / 331 | 30,353 / 58 / 329 |
 | references both have, of Java's 225,248 | 214,336 | 214,336 |
@@ -151,13 +173,10 @@ None is missing, extra or different, and all 2,250 have Java's full namespace pa
   file named it.
 - The two functions that are gone, `004242a0` and `00444954`, are not in Java.
 - One thread and many give the same functions, references, structures and classes. `--abi-callers` on
-  mercs2's project is byte for byte master's (57,694 lines, 661 `violation`).
-- The 57 bars of m8 were the same as master's on `22b3d4002a`; not run again, since the one change outside the
-  analyzer's turn (`Analysis::listing`) does nothing where no structure is in an executable block.
-- Time: 147 s after, 160 s before, one run each beside other work: no clear change.
-- Tests: 402 passed, 0 failed, 1 ignored (390 before).
-
-The 64-bit forms are checked on hand-made images only.
+  mercs2's project is byte for byte master's (57,695 lines, 661 `violation`).
+- The 57 bars of m8 are the same as master's.
+- Time: 117 s, as `master`, one run each: no clear change.
+- Tests: 448 passed, 0 failed, 1 ignored.
 
 **Edge cases and hostile files** of an independent review, `--rtti` against Java's listing. Each takes about 0.5 s
 and 230 MB, most of it for the `.sla`, where nothing else is said:
@@ -176,7 +195,7 @@ and 230 MB, most of it for the `.sla`, where nothing else is said:
   ghidra-rs: the array of 1,000 bases asks for 4 MB in a block of 110,592 bytes. The line that differs is the name of
   the descriptor, of which Java keeps the last 100 characters too.
   Superseded: "The reason is not known", with 5,005 structures here at `f997e6d9ec`.
-- Damaged files: 1,200 copies of `edge.exe` and `virt.exe`, with changed words, structures copied over others and
+- Damaged files, on `338cf32643`: 1,200 copies of `edge.exe` and `virt.exe`, with changed words, structures copied over others and
   shifted ones. No panic, no error and none over the limit of 20 s; the slowest took 1.6 s, and in 32 the analyzer
   ended early and said so.
 
