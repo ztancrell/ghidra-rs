@@ -25,7 +25,8 @@ the analysis. Now `analysis/rtti.rs` is the analyzer.
    A structure that stands there already is not followed again, which ends the walk where classes lead to
    each other.
 5. **The vftables**: behind each pointer to a locator. Its length is the number of words that are functions
-   (`vf_table_count`, by the code found so far). Each slot gets a function.
+   (`vf_table_count`, by the code found so far). Each slot gets a function. Structures in an executable block
+   are defined data by then (`Analysis::mark_rtti`), so none is taken for a function.
 
 The symbols are in the namespace of the class. A second type descriptor of the same name gets
 `<name>_<address>`.

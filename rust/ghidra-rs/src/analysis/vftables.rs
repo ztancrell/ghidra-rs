@@ -1,7 +1,7 @@
 //! The RTTI analyzer in the analysis: its turn in the queue (`rtti.rs` has the analyzer) and the
 //! functions of a vftable (RttiUtil.getVfTableCount), which go by the code found so far.
 
-use super::rtti::{self, Rtti};
+use super::rtti::{self, Kind, Rtti};
 use super::{Analysis, Format, Image};
 use crate::sleigh::Sleigh;
 use std::collections::{BTreeSet, HashSet};
@@ -55,7 +55,7 @@ impl Analysis {
         img: &Image,
         sl: &Sleigh,
         p: &mut crate::sleigh::Parse,
-        owner: &[u8],
+        owner: &mut [u8],
     ) -> Vec<u64> {
         if img.format != Format::Pe || !rtti::visual_studio_or_clang(img) {
             return Vec::new();
@@ -75,8 +75,18 @@ impl Analysis {
         }
         let code_in =
             |lo: u64, hi: u64| self.insns.range(..=hi).next_back().is_some_and(|(&a, i)| a + u64::from(i.len) > lo);
-        let mut count = |table| self.vf_table_count(img, sl, p, owner, &dests, &ends, table);
+        // the structures are defined data when Java counts: one in an executable block is no function
+        let mut listing: Option<Vec<u8>> = None;
+        let mut count = |rtti: &Rtti, table| {
+            let listing = listing.get_or_insert_with(|| {
+                let mut listing = owner.to_vec();
+                self.mark_rtti(img, rtti, &mut listing);
+                listing
+            });
+            self.vf_table_count(img, sl, p, listing, &dests, &ends, table)
+        };
         let found = Rtti::find(img, &code_in, &mut count);
+        self.mark_rtti(img, &found, owner);
         if let Some((at, first)) = found.notes.first() {
             self.warnings.push(format!(
                 "RTTI Analyzer: {} structures Java marks with an error bookmark, first at 0x{at:x}: {first}",
@@ -90,6 +100,17 @@ impl Analysis {
         functions
     }
 
+    /// Marks what the RTTI analyzer laid down in the executable blocks as defined data in the listing
+    /// `owner`: a lone pointer as one of an address table (4), the rest as a table (3).
+    pub(super) fn mark_rtti(&self, img: &Image, rtti: &Rtti, owner: &mut [u8]) {
+        let ptr = img.ptr_size().into();
+        for (&at, &kind) in rtti.data.iter().filter(|d| self.is_code(img, *d.0)) {
+            let mark = if kind == Kind::Pointer { 4 } else { 3 };
+            let bytes = owner[(at - self.code_lo) as usize..].iter_mut().take(kind.size(ptr) as usize);
+            bytes.filter(|b| **b == 0).for_each(|b| *b = mark);
+        }
+    }
+
     /// Where the pointers of the RTTI analyzer's data lead out of that data: what Data Reference
     /// looks at (DataOperandReferenceAnalyzer; no defined data, OperandReferenceAnalyzer.java:360).
     pub(super) fn rtti_leads<'a>(&'a self, img: &'a Image) -> impl Iterator<Item = u64> + 'a {
@@ -100,7 +121,6 @@ impl Analysis {
 
 #[cfg(test)]
 mod tests {
-    use super::super::rtti::Kind;
     use super::*;
     use std::collections::BTreeMap;
 

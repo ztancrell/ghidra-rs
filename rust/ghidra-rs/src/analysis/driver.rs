@@ -460,7 +460,7 @@ impl Analysis {
                 Task::Rtti => {
                     // the checks go by every mark, the disassembly by the imports'
                     std::mem::swap(&mut an.noreturn, &mut body_noreturn);
-                    rtti = an.rtti_analyzer(img, sl, &mut p, &owner);
+                    rtti = an.rtti_analyzer(img, sl, &mut p, &mut owner);
                     std::mem::swap(&mut an.noreturn, &mut body_noreturn);
                     op_refs.dests.extend(an.vf_slots.values());
                     an.funcs.extend(&rtti);

@@ -701,6 +701,7 @@ impl Analysis {
             let o = (slot - self.code_lo) as usize;
             owner[o..].iter_mut().take(w).filter(|b| **b == 0).for_each(|b| *b = 4);
         }
+        self.mark_rtti(img, &self.rtti, &mut owner);
         owner
     }
 

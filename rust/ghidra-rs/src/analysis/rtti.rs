@@ -731,11 +731,11 @@ impl Maker<'_> {
 impl Rtti {
     /// `RttiAnalyzer.added`: what it makes of the image. `code_in` tells whether an instruction lies
     /// in the addresses given, both ends included, and `functions_at` is `RttiUtil.getVfTableCount`: how
-    /// many virtual functions a table at an address has.
+    /// many virtual functions a table at an address has, with the structures laid down by then.
     pub(super) fn find(
         img: &Image,
         code_in: &dyn Fn(u64, u64) -> bool,
-        functions_at: &mut dyn FnMut(u64) -> u32,
+        functions_at: &mut dyn FnMut(&Rtti, u64) -> u32,
     ) -> Rtti {
         let px = Program::new(img, code_in);
         let (ptr, base) = (px.ptr, px.base);
@@ -846,13 +846,13 @@ impl Rtti {
 impl Maker<'_> {
     /// `CreateRtti4BackgroundCmd.createAssociatedVfTables`: the table behind each pointer to an RTTI 4,
     /// of several the last, then their data in the order of the RTTI 4s.
-    fn vftables(&mut self, searched: &[&Section], rtti4s: &[u64], functions_at: &mut dyn FnMut(u64) -> u32) {
+    fn vftables(&mut self, searched: &[&Section], rtti4s: &[u64], functions_at: &mut dyn FnMut(&Rtti, u64) -> u32) {
         let ptr = self.px.ptr;
         let mut found: HashMap<u64, VfTable> = HashMap::new();
         for (meta, locator) in places(searched, &rtti4s.iter().copied().collect(), ptr as usize) {
             let at = meta + ptr;
             // VfTableModel: not without a function
-            let count = if self.px.has(at) { functions_at(at) } else { 0 };
+            let count = if self.px.has(at) { functions_at(&self.out, at) } else { 0 };
             if self.px.fits(at, ptr * u64::from(count), ptr).is_err() {
                 continue;
             }
@@ -1011,7 +1011,9 @@ mod tests {
         fn find(&self) -> Rtti {
             let text = |v: &u64| (TEXT..TEXT + 0x1000).contains(v);
             let slot = |at: u64, i: u64| self.img.read_word(at + self.ptr * i).filter(text);
-            Rtti::find(&self.img, &|_, _| false, &mut |at| (0..).take_while(|&i| slot(at, i).is_some()).count() as u32)
+            Rtti::find(&self.img, &|_, _| false, &mut |_, at| {
+                (0..).take_while(|&i| slot(at, i).is_some()).count() as u32
+            })
         }
 
         /// `Base` and `Derived : Base`, each with a vftable of two functions.

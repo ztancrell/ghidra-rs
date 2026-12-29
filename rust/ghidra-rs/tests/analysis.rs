@@ -725,6 +725,58 @@ fn code_behind_a_pointer_may_end_in_a_call_that_does_not_return_arm() {
     assert!(an.insns.contains_key(&0x1_0034) && an.insns.contains_key(&0x1_003c));
 }
 
+fn words(data: &mut Vec<u8>, at: usize, words: &[u32]) {
+    data.resize(at, 0);
+    data.extend(words.iter().flat_map(|w| w.to_le_bytes()));
+}
+
+// clang's DOS header and stub: the RTTI analyzer runs on its programs and Visual Studio's only
+fn clang_headers() -> Section {
+    let mut data = Vec::new();
+    words(&mut data, 0x3c, &[0x78]);
+    data.extend([0x0e, 0x1f, 0xba, 0x0e, 0x00, 0xb4, 0x09, 0xcd, 0x21, 0xb8, 0x01, 0x4c, 0xcd, 0x21]);
+    data.extend(b"This program cannot be run in DOS mode.$");
+    data.resize(0x200, 0);
+    Section { name: "Headers".into(), exec: false, readonly: true, zero_tail: 0, addr: 0x400000, data }
+}
+
+// `/MERGE:.rdata=.text`: the structures of the RTTI analyzer stand in the executable block. They are defined
+// data, and Java takes no function there (PseudoDisassembler.java:964): the second locator's bytes would be
+// code up to a `ret`, so that its pointer ended up as a function of the vftable before it.
+#[test]
+fn rtti_data_in_the_code_block_is_no_code() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86")).unwrap();
+    let mut text = vec![0xc3];
+    // two functions, the class hierarchy, its array and the class itself
+    words(&mut text, 0x10, &[0xc3]);
+    words(&mut text, 0x20, &[0xc3]);
+    words(&mut text, 0x40, &[0, 0, 1, 0x401050]);
+    words(&mut text, 0x50, &[0x401060]);
+    words(&mut text, 0x60, &[0x402000, 0, 0, u32::MAX, 0, 0x40, 0x401040]);
+    // two locators, the second of the part at offset 8 (two zero words in front are never code); the tables
+    // behind the pointers to them
+    words(&mut text, 0x80, &[0, 0, 0, 0x402000, 0x401040, 0xc3c3c3c3]);
+    words(&mut text, 0xa0, &[0, 8, 0, 0x402000, 0x401040, 0xc3c3c3c3]);
+    words(&mut text, 0xc0, &[0x401080, 0x401010, 0x4010a0, 0x401020, 0]);
+    text.resize(0x200, 0);
+    let mut data = Vec::new();
+    words(&mut data, 0, &[0x401100, 0]);
+    data.extend(b".?AVfoo@@\0");
+    data.resize(0x20, 0);
+    let img = Image {
+        sections: vec![
+            clang_headers(),
+            Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: text },
+            Section { name: ".data".into(), exec: false, readonly: false, zero_tail: 0, addr: 0x402000, data },
+        ],
+        ..Image::default()
+    };
+    let an = Analysis::run(&img, &sl, &[0x401000], false).unwrap();
+    let tables: Vec<_> = an.rtti.tables.iter().map(|t| (t.at, t.count)).collect();
+    assert_eq!(tables, [(0x4010c4, 1), (0x4010cc, 1)]);
+    assert_eq!(an.funcs.iter().copied().collect::<Vec<_>>(), [0x401000, 0x401010, 0x401020]);
+}
+
 // RTTI Analyzer makes the functions of the vftables itself (EHDataTypeUtilities.createFunctionIfNeeded),
 // so the no-return analyzer sees them, and Repair Flow Damage does not clear one behind a call that
 // does not return.
@@ -742,10 +794,6 @@ fn a_function_of_a_vftable_behind_a_no_return_call_stays() {
     }
     text.resize(0xa0, 0);
     let mut data = Vec::new();
-    let words = |data: &mut Vec<u8>, at: usize, words: &[u32]| {
-        data.resize(at, 0);
-        data.extend(words.iter().flat_map(|w| w.to_le_bytes()));
-    };
     // the address of the complete object locator, the vftable
     words(&mut data, 0, &[0x402040, 0x401060, 0x401065, 0x401070, 0x401080, 0x401090, 0]);
     // the locator, the class hierarchy, its array and the class itself, of the type descriptor at
@@ -759,22 +807,9 @@ fn a_function_of_a_vftable_behind_a_no_return_call_stays() {
     words(&mut descriptor, 0, &[0x4020a0, 0]);
     descriptor.extend(b".?AVfoo@@\0");
     descriptor.resize(0x20, 0);
-    // clang's DOS header and stub: the analyzer runs on its programs and Visual Studio's only
-    let mut headers = Vec::new();
-    words(&mut headers, 0x3c, &[0x78]);
-    headers.extend([0x0e, 0x1f, 0xba, 0x0e, 0x00, 0xb4, 0x09, 0xcd, 0x21, 0xb8, 0x01, 0x4c, 0xcd, 0x21]);
-    headers.extend(b"This program cannot be run in DOS mode.$");
-    headers.resize(0x200, 0);
     let img = Image {
         sections: vec![
-            Section {
-                name: "Headers".into(),
-                exec: false,
-                readonly: true,
-                zero_tail: 0,
-                addr: 0x400000,
-                data: headers,
-            },
+            clang_headers(),
             Section { name: ".text".into(), exec: true, readonly: true, zero_tail: 0, addr: 0x401000, data: text },
             Section { name: ".rdata".into(), exec: false, readonly: true, zero_tail: 0, addr: 0x402000, data },
             Section {
