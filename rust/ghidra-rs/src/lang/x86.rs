@@ -110,10 +110,13 @@ const WIN64: Language = Language {
     cspec: "x86-64-win.cspec",
     ptr_size: 8,
     reg_size: 8,
+    // Function ID: Ghidra's `_x64.fidbf` databases are made for the compiler spec `windows`, so
+    // `fid.rs` opens none for the entry of clang below (docs/ports/fid64.md)
+    fid: true,
     stage: "a 64-bit PE (loaded and analyzed: docs/ports/pe64.md)",
     sp: "RSP",
     call_rules: CallRules::Cspec(include_str!("../../../../Ghidra/Processors/x86/data/languages/x86-64-win.cspec")),
-    not_ported: Some("not ported for a 64-bit PE: Function ID, RTTI, the references of the exception directory's unwind info, the TEB, the data types of the headers and directories; the X86 Function Callee Purge analyzer does not run on 64-bit (Java's canAnalyze)"),
+    not_ported: Some("not ported for a 64-bit PE: RTTI, the references of the exception directory's unwind info, the TEB, the data types of the headers and directories; the X86 Function Callee Purge analyzer does not run on 64-bit (Java's canAnalyze)"),
     compiler: "windows",
     trap_byte: Some(0xcc),
     switch_table: Some(hooks::x86_64_switch),
@@ -124,7 +127,7 @@ const WIN64: Language = Language {
 pub static X86_64_WIN: Language = WIN64;
 
 /// The same with the compiler spec `clangwindows` (clang: x86-64-win.cspec too), for which
-/// patternconstraints.xml names no pattern file.
+/// patternconstraints.xml names no pattern file and Function ID has no database.
 pub static X86_64_CLANG: Language = Language { compiler: "clangwindows", ..WIN64 };
 
 /// x86:LE:32:default as an i386 ELF has it, with gcc's compiler spec (x86gcc.cspec) and the

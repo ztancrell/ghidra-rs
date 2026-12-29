@@ -75,11 +75,13 @@ fn template_arg(s: &str) -> Option<(String, &str)> {
 }
 
 /// The name the Demangler analyzer leaves on a function's symbol (`mdmang::microsoft_demangle`
-/// at a function of a 32-bit program; `DemangledObject.applyTo`: its namespaces' and its safe
+/// at a function; `DemangledObject.applyTo`: its namespaces' and its safe
 /// names, as `getName(true)` shows them), else the symbol's own name (where Java returns `null`
-/// or fails). An error where the conversion is not ported.
-pub fn demangle(sym: &str) -> std::io::Result<String> {
-    let ctx = crate::mdmang::Context { arch: 32, is_function: true };
+/// or fails). `bits`: the size of the program's addresses, which decides what a C name is
+/// (`MDObjectC`: `_initterm` is `initterm` in a 32-bit program and stays in a 64-bit one). An
+/// error where the conversion is not ported.
+pub fn demangle(sym: &str, bits: u32) -> std::io::Result<String> {
+    let ctx = crate::mdmang::Context { arch: bits, is_function: true };
     Ok(match crate::mdmang::microsoft_demangle(sym, ctx) {
         Ok(Some(d)) => d.qualified_name().unwrap_or_else(|| sym.to_string()),
         Err(e) if e.is_not_ported() => return Err(std::io::Error::other(format!("{sym}: {e}"))),
@@ -202,9 +204,9 @@ pub fn export_functions(
         let debug = crate::factsout::pdb_function_name(img, f);
         let name = match (exports.get(&f), fid.get(&f)) {
             _ if debug.is_some() => debug.unwrap_or_default(),
-            (Some(s), _) => demangle(s)?,
+            (Some(s), _) => demangle(s, 8 * img.ptr_size())?,
             (None, Some(a)) if a.conflict => a.name.clone(),
-            (None, Some(a)) => demangle(&a.name)?,
+            (None, Some(a)) => demangle(&a.name, 8 * img.ptr_size())?,
             _ => stub.map_or(String::new(), |(_, n)| n.clone()),
         };
         writeln!(
@@ -320,4 +322,17 @@ pub fn dump_references(img: &Image, an: &Analysis, out: &mut dyn Write) -> std::
         }
     }
     Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::demangle;
+
+    /// A C name by the size of the program: `MDObjectC` takes the `_` of `__cdecl` off in a
+    /// 32-bit program only.
+    #[test]
+    fn a_c_name_in_32_and_64_bits() {
+        assert_eq!(demangle("_initterm", 32).unwrap(), "initterm");
+        assert_eq!(demangle("_initterm", 64).unwrap(), "_initterm");
+    }
 }
