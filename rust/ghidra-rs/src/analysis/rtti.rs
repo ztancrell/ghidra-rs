@@ -219,8 +219,10 @@ impl<'a> Program<'a> {
     fn room(&self, at: u64, count: u32) -> Check<()> {
         let bad = |why| Err(Invalid { at, why });
         let len = (4 * u64::from(count)).saturating_mul(count.into());
-        let block =
-            self.img.block_of(at).map_or(0, |s| (s.data.len() as u64).next_multiple_of(self.alignment) + s.addr);
+        let block = self
+            .img
+            .block_of(at)
+            .map_or(0, |s| s.addr.saturating_add((s.data.len() as u64).next_multiple_of(self.alignment)));
         if len > block.saturating_sub(at) {
             return bad("doesn't fit in a single memory block");
         }
@@ -1342,6 +1344,17 @@ mod tests {
         }
         let r = b.find();
         assert!(r.ended.as_ref().is_some_and(|e| e.1.contains("overlap")), "{:?}", r.warnings());
+    }
+
+    /// A block close to the last address, whose rounded end is past it.
+    #[test]
+    fn the_room_at_the_top_of_the_address_space() {
+        let mut b = Build::new(true);
+        b.words(BASE + 0x3c, &[0x78]);
+        b.words(BASE + 0x78 + 24 + 32, &[0x10000]);
+        let at = u64::MAX - 0x2fff;
+        b.img.sections[2].addr = at;
+        assert!(Program::new(&b.img, &|_, _| false).room(at, 4).is_ok());
     }
 
     /// The data-type of an array of a 64-bit program has Java's name (IBO32DataType).
