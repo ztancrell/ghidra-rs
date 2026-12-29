@@ -329,6 +329,7 @@ pub(crate) fn array_nearest(fd: &Funcdata, t: TypeId, off: i64, forward: bool) -
             Ok(None)
         }
         Kind::Fields(ref fields) => {
+            fd.types.ask(t);
             for (_, _, ty) in fields {
                 let near = array_nearest(fd, *ty, off, forward)?;
                 if near.is_some() {

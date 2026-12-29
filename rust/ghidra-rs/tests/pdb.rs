@@ -654,6 +654,34 @@ fn this_without_a_class_is_a_void_pointer() {
 /// A structure whose record can't be read: the function that takes a member of it fails and says why, the
 /// others print.
 #[test]
+fn the_one_field_of_a_structure_that_cannot_be_read() {
+    let (facts, _) = analyzed("wrap", "cc2", true, &[]);
+    let (exe, _) = sample("wrap", "cc2");
+    // `return cookie;`, with `cookie` a structure
+    let at = facts.lines().find(|l| l.starts_with("data\t") && l.contains(" name=\"cookie\"")).expect("cookie");
+    let of = facts.lines().find(|l| l.starts_with("func\t") && l.contains(" name=\"nop\"")).expect("nop");
+    let addr = format!("0x{}", of.split('\t').nth(1).unwrap());
+    let said = |field: &str| {
+        let start = at.find("<type").unwrap();
+        let end = start + at[start..].find("/>").unwrap();
+        let wrap = format!("<type name=\"Wrap\" metatype=\"struct\" size=\"4\" alignment=\"4\">{field}</type>");
+        let other = exe.with_extension("other");
+        std::fs::write(&other, facts.replace(at, &format!("{}{wrap}{}", &at[..start], &at[end + 2..]))).unwrap();
+        let (mut console, mut c) = (ghidra_rs::console::Console::default(), Vec::new());
+        let load = [format!("load file {}", exe.display()), format!("load facts {}", other.display())];
+        for line in load.iter().map(String::as_str).chain([&*format!("load addr {addr}"), "decompile"]) {
+            console.command(line, &mut c).unwrap_or_else(|e| panic!("{line}: {e:?}"));
+        }
+        format!("{:?} {}", console.command("print C", &mut c), String::from_utf8_lossy(&c))
+    };
+    let int = "<type name=\"int4\" metatype=\"int\" size=\"4\"/>";
+    let read = said(&format!("<field name=\"v\" offset=\"0\">{int}</field>"));
+    assert!(read.contains("needs resolution"), "{read}");
+    let unread = said("<bogus/>");
+    assert!(unread.contains("struct Wrap: a <bogus> of this form is not ported"), "{unread}");
+}
+
+#[test]
 fn a_type_that_cannot_be_read_is_loud() {
     let (facts, _) = analyzed("unread", "cc2", true, &[]);
     let (exe, _) = sample("unread", "cc2");

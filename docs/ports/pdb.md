@@ -210,8 +210,12 @@ The types by record id (`efb96c824d`) change none of the 2,553, with either fact
   `(code *)0x0` where Java prints `(FARPROC)0x0`, on master too.
 - **Next, 2**: a piece of a locked stack parameter or local, such as half of a `long long`: it fails by name.
 - A structure whose record in the facts has a form that is not ported (a display format, a pointer with an address
-  space): a function whose C needs one of its members fails by name, others print. Superseded: until `981f1b9947`
-  such a structure could be empty without a word.
+  space): a function whose C needs its members fails by name, also where the question is only whether it has one
+  (`needsResolution`) or how it is aligned; others print. A pointer to it sorts as one to a structure of several
+  fields. Superseded: until `981f1b9947` such a structure could be empty without a word, and until `34e84dee15`
+  one with a single field printed as a number.
+- `TypeFactory::compare` (`decomp/types.rs`) says two structures of one size are equal, where
+  `TypeStruct::compare` (`type.cc:1894`) goes on to the fields.
 - PDB functions enter with the entry points, not at Java's priority 101.
 
 ## Not checked

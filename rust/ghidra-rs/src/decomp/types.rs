@@ -260,12 +260,21 @@ impl TypeFactory {
     /// `Datatype::needsResolution`: a union, a one-element array, a structure with one field
     /// filling it, or a pointer to one of those (not through another pointer).
     pub(crate) fn needs_resolution(&self, id: TypeId) -> bool {
+        let of = self.ptr_to(id).unwrap_or(id);
+        if self.meta(of) == Meta::Struct {
+            self.ask(of);
+        }
+        self.has_forms(id)
+    }
+
+    /// `Datatype::needsResolution` for the making of types, which is not a question of the C.
+    fn has_forms(&self, id: TypeId) -> bool {
         let t = self.get(id);
         match &t.kind {
             _ if t.meta == Meta::Union => true,
             Kind::Array { count, .. } => *count == 1,
             Kind::Fields(f) if t.meta == Meta::Struct => f.len() == 1 && self.size(f[0].2) == t.size,
-            Kind::Pointer { to, .. } => self.meta(*to) != Meta::Ptr && self.needs_resolution(*to),
+            Kind::Pointer { to, .. } => self.meta(*to) != Meta::Ptr && self.has_forms(*to),
             _ => false,
         }
     }
@@ -296,6 +305,9 @@ impl TypeFactory {
                 -1
             }
         };
+        if matches!(t.kind, Kind::Fields(_)) {
+            self.ask(id);
+        }
         match &t.kind {
             Kind::Pointer { to, .. } => match self.get(ct).kind {
                 Kind::Pointer { to: other, .. } => self.find_compatible_resolve(*to, other),
@@ -467,7 +479,7 @@ impl TypeFactory {
     /// compares as a pointer into a struct.
     fn pointer_submeta(&self, to: TypeId) -> u8 {
         match self.meta(to) {
-            Meta::Struct if !self.needs_resolution(to) => sub::PTR_STRUCT,
+            Meta::Struct if !self.has_forms(to) => sub::PTR_STRUCT,
             Meta::Union => sub::PTR_STRUCT,
             _ => sub::PTR,
         }
@@ -741,17 +753,21 @@ impl TypeFactory {
 
     /// `Datatype::getAlignment`: a primitive's from the alignment map (`TypeFactory::getAlignment`,
     /// the last entry for larger sizes), an array's its element's, an aggregate's its largest
-    /// field's.
-    pub(crate) fn alignment(&self, id: TypeId) -> u32 {
+    /// field's. Fails for one whose fields could not be read: prototypes are locked outside of a
+    /// function, where [`TypeFactory::ask`] would fail them all.
+    pub(crate) fn alignment(&self, id: TypeId) -> Result<u32, String> {
         let t = self.get(id);
-        match &t.kind {
-            Kind::Array { elem, .. } => self.alignment(*elem),
-            Kind::Fields(fs) => fs.iter().map(|f| self.alignment(f.2)).max().unwrap_or(1),
+        Ok(match &t.kind {
+            Kind::Array { elem, .. } => self.alignment(*elem)?,
+            Kind::Fields(fs) => match self.unread.get(&id) {
+                Some(why) => return Err(format!("facts: {why}")),
+                None => fs.iter().try_fold(1, |most, f| Ok::<_, String>(self.alignment(f.2)?.max(most)))?,
+            },
             Kind::Spacebase { .. } | Kind::PartialStruct { .. } => 1,
             _ if t.meta == Meta::Code => 1,
             // findAdd: alignment = getAlignment(getPrimitiveAlignSize(size))
             _ => self.align_of_size(self.primitive_align_size(t.size)),
-        }
+        })
     }
 
     /// `TypeFactory::setFields` for a struct (`union == false`, fields laid out in order) or a
@@ -769,7 +785,7 @@ impl TypeFactory {
                 return Err(format!("Illegal field void in structure: {name}"));
             }
             // TypeStruct::assignFieldOffsets: align, then advance by the field's align size
-            let (a, cursize) = (self.alignment(t).max(1), self.align_size(t));
+            let (a, cursize) = (self.alignment(t)?.max(1), self.align_size(t));
             align = align.max(a);
             let at = if union { 0 } else { off.div_ceil(a).checked_mul(a).ok_or_else(overflow)? };
             off = if union { off.max(cursize) } else { at.checked_add(cursize).ok_or_else(overflow)? };
@@ -1031,7 +1047,7 @@ mod tests {
         let ptr = f.pointer(8, px, 1);
         assert_eq!(f.ptr_to(ptr), Some(f.base(8, Meta::Unknown)));
         assert!(f.is_piece_structured(p) && !f.needs_resolution(p) && f.order(p, x16) > 0);
-        assert_eq!((f.align_size(p), f.alignment(p)), (8, 1));
+        assert_eq!((f.align_size(p), f.alignment(p)), (8, Ok(1)));
     }
 
     #[test]
@@ -1066,12 +1082,12 @@ mod tests {
         let mut f = TypeFactory::new();
         let (i4, c) = (f.base(4, Meta::Int), f.base(1, Meta::Int));
         let s = f.aggregate("s", false, vec![("a".into(), i4), ("c".into(), c)]).unwrap();
-        assert_eq!((f.size(s), f.align_size(s), f.alignment(s)), (8, 8, 4));
+        assert_eq!((f.size(s), f.align_size(s), f.alignment(s)), (8, 8, Ok(4)));
         let s2 = f.aggregate("s2", false, vec![("c".into(), c), ("a".into(), i4)]).unwrap();
         assert_eq!(f.size(s2), 8);
         for (size, align_size, align) in [(3, 4, 4), (5, 8, 8), (6, 8, 8), (7, 8, 8), (10, 16, 8)] {
             let t = f.base(size, Meta::Unknown);
-            assert_eq!((f.align_size(t), f.alignment(t)), (align_size, align), "size {size}");
+            assert_eq!((f.align_size(t), f.alignment(t)), (align_size, Ok(align)), "size {size}");
         }
         let u3 = f.base(3, Meta::Unknown);
         let arr = f.array_of(u3, 2).unwrap();
@@ -1183,6 +1199,29 @@ mod tests {
         let second = f.typedef(first, "second", None);
         f.set_fields(s, vec![("a".into(), 0, i4), ("b".into(), 4, i4)]);
         assert_eq!((f.sub_type(first, 4), f.sub_type(second, 4)), (Some((i4, 0)), Some((i4, 0))));
+    }
+
+    /// Whether an unread structure has one field, and its alignment, are not known. Making a pointer to it
+    /// asks for neither.
+    #[test]
+    fn the_forms_of_an_unread_structure() {
+        let mut f = TypeFactory::new();
+        let int = f.named_base("int4", 4, Meta::Int, None);
+        let wrap = f.declare_aggregate("Wrap", false, 4, Some(1));
+        f.mark_unread(wrap, "struct Wrap: why");
+        let pointer = f.pointer(4, wrap, 1);
+        let two = f.array_of(wrap, 2).unwrap();
+        assert_eq!((f.missed(), f.alignment(two)), (None, Err("facts: struct Wrap: why".into())));
+        assert!(f.resolves_to_self(pointer) && f.missed().is_none());
+        for asked in [
+            |f: &TypeFactory, wrap, _, _| f.resolves_to_self(wrap),
+            |f: &TypeFactory, _, pointer, _| !f.needs_resolution(pointer),
+            |f: &TypeFactory, wrap, _, int| f.find_compatible_resolve(wrap, int) < 0,
+        ] {
+            let f = f.clone();
+            assert!(asked(&f, wrap, pointer, int));
+            assert_eq!(f.missed(), Some("struct Wrap: why"));
+        }
     }
 
     /// `TypeFactory::findByIdLocal`: two records of one name and size are two types, one record is one.
