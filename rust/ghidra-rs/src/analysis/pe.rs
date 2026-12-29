@@ -188,6 +188,28 @@ fn long_section_name<Pe: ImageNtHeaders>(file: &PeFile<Pe>, bytes: &[u8], name: 
     long.unwrap_or(name)
 }
 
+/// PeLoader.getHeaderSize, in Java's signed numbers, which wrap: SizeOfHeaders, or up to the end of the
+/// section table behind an optional header of at least the standard size where that is more, rounded up
+/// to the file alignment.
+fn header_size<Pe: ImageNtHeaders>(file: &PeFile<Pe>) -> i32 {
+    let (header, opt) = (file.nt_headers().file_header(), file.nt_headers().optional_header());
+    let standard = if file.nt_headers().is_type_64() { 240 } else { 224 };
+    let optional = i32::from(header.size_of_optional_header.get(LE) as i16).max(standard);
+    let sections = 40 * i32::from(header.number_of_sections.get(LE));
+    let table_end = (file.dos_header().nt_headers_offset() as i32).wrapping_add(24 + optional + sections);
+    align_up(table_end.max(opt.size_of_headers() as i32), opt.file_alignment() as i32)
+}
+
+/// PeUtils.alignUp: `Math.ceilDiv(value, alignment) * alignment`.
+fn align_up(value: i32, alignment: i32) -> i32 {
+    if alignment == 0 {
+        return value;
+    }
+    let down = value.wrapping_div(alignment);
+    let up = (value ^ alignment) >= 0 && down.wrapping_mul(alignment) != value;
+    down.wrapping_add(up.into()).wrapping_mul(alignment)
+}
+
 /// PeLoader's import of the file: `file` is the PE32 or the PE32+ reading of `bytes`.
 fn load<Pe: ImageNtHeaders>(file: &PeFile<Pe>, bytes: &[u8], lang: &'static Language) -> Result<Image, String> {
     let opt = file.nt_headers().optional_header();
@@ -196,15 +218,18 @@ fn load<Pe: ImageNtHeaders>(file: &PeFile<Pe>, bytes: &[u8], lang: &'static Lang
     let add = move |a: u64, n: u64| if wide { a.wrapping_add(n) } else { u64::from((a as u32).wrapping_add(n as u32)) };
     let base = add(opt.image_base(), 0);
     let va = move |rva: u32| add(base, rva.into());
-    // PeLoader.getHeaderSize, processMemoryBlocks: the block of the headers is SizeOfHeaders (signed), or up to the
-    // end of the section table behind an optional header of at least the standard size where that is more, rounded
-    // up to the file alignment; it ends with the file
-    let header = file.nt_headers().file_header();
-    let optional = u64::from(header.size_of_optional_header.get(LE)).max(if wide { 240 } else { 224 });
-    let table = u64::from(file.dos_header().nt_headers_offset()) + 24 + optional;
-    let table_end = table + 40 * u64::from(header.number_of_sections.get(LE));
-    let headers = table_end.max((opt.size_of_headers() as i32).max(0) as u64);
-    let headers = headers.next_multiple_of(opt.file_alignment().max(1).into()).min(bytes.len() as u64) as usize;
+    // PeLoader.processMemoryBlocks: the block of the headers ends with the file at the latest. One of no bytes or
+    // less can't be made, and the import fails (MemoryMapDB.checkFileBytesRange)
+    let java_size = header_size(file);
+    let headers = u64::try_from(java_size).unwrap_or(0).min(bytes.len() as u64) as usize;
+    if headers == 0 {
+        return Err(format!(
+            "the headers: a block of {} bytes, by SizeOfHeaders {:#x} and FileAlignment {:#x}",
+            java_size,
+            opt.size_of_headers(),
+            opt.file_alignment()
+        ));
+    }
     let mut img = Image { lang, ..Image::default() };
     // A block lies inside the address space, in both classes: an address of the image that wraps
     // past the top is refused. Java's import fails there too (PeLoader.processMemoryBlocks:
@@ -777,6 +802,43 @@ mod tests {
 
     fn put32(b: &mut [u8], at: usize, v: u32) {
         b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    /// PeLoader.getHeaderSize takes the fields of the header as signed: a file whose headers' block has no
+    /// bytes or less is refused, as Java's import fails.
+    #[test]
+    fn the_size_of_the_headers_is_signed() {
+        const LFANEW: usize = 0x40;
+        // what is changed: the size of the optional header, the file alignment, SizeOfHeaders
+        let size = |optional: u16, alignment: u32, headers: u32| {
+            let mut b = pe(&[]);
+            b.resize(0x9000, 0);
+            // the section table lies behind the optional header, as long as it says
+            let table = b[0x138..0x138 + 80].to_vec();
+            let at = LFANEW + 24 + usize::from(optional);
+            b[at..at + 80].copy_from_slice(&table);
+            b[LFANEW + 20..LFANEW + 22].copy_from_slice(&optional.to_le_bytes());
+            put32(&mut b, LFANEW + 24 + 36, alignment);
+            put32(&mut b, LFANEW + 24 + 60, headers);
+            Image::from_pe(&b).map(|img| img.sections[0].data.len()).map_err(|e| e[..11].to_string())
+        };
+        let refused = Err("the headers".to_string());
+        let got = [
+            size(0xe0, 0x200, 0x300),
+            size(0xe0, 0, 0x300),
+            size(0xe0, 0x8000_0000, 0x400),
+            size(0xe0, 0xffff_fe00, 0x400),
+            size(0xe0, 0x200, 0x7fff_ffff),
+            size(0x8000, 0x200, 0x200),
+        ];
+        assert_eq!(got, [Ok(0x400), Ok(0x300), refused.clone(), Ok(0x400), refused, Ok(0x200)]);
+        // no field makes the load panic
+        const ODD: [u32; 9] = [0, 1, 3, 0x200, 0x7fff_fe01, 0x7fff_ffff, 0x8000_0000, 0xffff_fe00, u32::MAX];
+        for (alignment, headers) in ODD.into_iter().flat_map(|a| ODD.map(|h| (a, h))) {
+            for optional in [0x60, 0xe0, 0x7fff, 0x8000] {
+                let _ = size(optional, alignment, headers);
+            }
+        }
     }
 
     /// PeLoader.processMemoryBlocks, the bytes of a section: the size of the image has no part;
