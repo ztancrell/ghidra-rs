@@ -69,6 +69,9 @@ ghidra-rs pdb <pdb> <out>        # the records of a PDB file, as text
   read from Java's source only, and a C symbol, a global or a constant at RTTI data gave another name than Java's.
 - What is left out: where RTTI structures overlap, the PDB's type under one that a later one took away stays; Java
   had cleared it (`under_rtti` in `factsout.rs`). Not seen in a program.
+  Two mangled public symbols at one address, as where the linker folds two equal vftables: only the first is used
+  (`Data::mangled` in `pdb/program.rs`). By Java's source it applies each, and the last one that demangles to a new
+  name is the primary one. Not seen in a program.
 
 ## Limits
 
