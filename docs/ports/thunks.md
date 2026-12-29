@@ -1,6 +1,6 @@
 # Thunks and entries (wave 2, item 3)
 
-Built on `w2-thunks`, not merged. The reference is Java Ghidra 12.3. Paths are under `rust/ghidra-rs/src`.
+Built on `w2-thunks`, merged on `int-wave2` 2026-12-28 (Superseded: "not merged"). The reference is Java Ghidra 12.3. Paths are under `rust/ghidra-rs/src`.
 
 ## What is ported
 
@@ -96,7 +96,7 @@ the stub, its target and the function around it) were refused on `4c1d066ab0` an
 |---|---|---|---|
 | 1 | A stub of a `thunk="true"` pattern made while its target lay in another function's body, then the target made a function: the replay made a thunk the live edit had not, and `finish` refused | fixed: a `thunk` record of what the command came to | `a_pattern_thunk_is_what_it_was_when_its_function_was_made_mips` |
 | 2 | The function a pattern's thunk makes at its target is a thunk by its own code live, and a plain function on replay: refused | fixed: a `thunk` record for it | `the_target_of_a_pattern_thunk_is_a_thunk_by_its_code_mips` |
-| 3 | A function made inside a body that a `body` record fixed did not cut it: an instruction in two bodies, saved without an error; master cut it | fixed: Java's rule on the fixed body | `a_function_made_inside_a_fixed_body_cuts_it` |
+| 3 | A function made inside a body that a `body` record fixed did not cut it: an instruction in two bodies, saved without an error; master cut a body that removing a function had fixed (Superseded, 2026-12-28: "master cut it": measured only for a body fixed by removing a function; a body set by hand, `set_body`, was not cut on master either) | fixed: Java's rule on the fixed body | `a_function_made_inside_a_fixed_body_cuts_it` |
 | 4 | A jump through a register with two constant targets is a thunk of the first | fixed: the second is kept (`jump_more`), and `known_target` gives no target then | `a_second_target_of_a_register_jump_is_kept`, `a_register_jump_with_two_targets_is_no_thunk`; not the guard in `known_target` |
 | 5 | Function Start Search's flows and Repair Flow Damage's references read the first target of such a jump only | fixed | none |
 
@@ -146,6 +146,13 @@ Each has a `lean:` comment at the code.
   and `Project::thunked` show it as a plain function.
 - Superseded: "a body an edit fixed in a `body` record stays until a `reflow`: a function made inside it later
   does not cut it". It is cut ("After the second review").
+- The cut of a fixed body covers less than Java's (the check of the second review's fixes, 2026-12-28; no `lean:`
+  comment at the code yet): only the functions that own the new entry are cut, where Java takes every function
+  the new body overlaps (`CreateFunctionCmd.java:411`) and also reduces the new body (`java:456`), so a body set
+  by hand over instructions of another function leaves them in two bodies; a body set by hand that does not hold
+  its own entry is not refused.
+- Making a stub at a `thunk="true"` pattern whose target does not return writes a `noreturn` record for the
+  stub, and the record stays when the stub is removed.
 - Of the targets the constants find at a computed jump, two are kept (`Ins::computed` or `jump_refs`, and
   `jump_more`); a third is dropped. More than one is no thunk, and the flows and references of a third are not
   seen.
