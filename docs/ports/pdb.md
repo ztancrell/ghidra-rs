@@ -250,14 +250,21 @@ Superseded as the current numbers: the two paragraphs above.
   `(code *)0x0` where Java prints `(FARPROC)0x0`, on master too.
 - **Next, 2**: a piece of a locked stack parameter or local, such as half of a `long long`: it fails by name.
 - A structure whose record in the facts has a form that is not ported (a display format, a pointer with an address
-  space): a function fails by name where its C depends on the members. It takes one, or has a value of the type
-  (with one field it prints otherwise, `needsResolution`), or casts a pointer to it to a pointer to something of the
-  same size (`&p->field` if that is the one field). Others print, also those that pass, compare or cast a pointer to it.
-  With a stored prototype (`proto` in a store) that has it by value, the function and its callers fail: its
-  alignment, and so where the parameters are, is not known. A pointer to it sorts as one to a structure of several
-  fields. Superseded: until `981f1b9947` such a structure could be empty without a word, until `34e84dee15` one
+  space): a function fails by name where its C depends on the members, in these cases:
+  - It takes a member, or has a value of the type (with one field it prints otherwise, `needsResolution`).
+  - It casts a pointer to it to a pointer to another type: it is `&p->field` if that is the first field
+    (`testStructOffset0`). This fails too for a type larger than the structure, which no field can be.
+  - It ranks a pointer to it against another type, and one field that fills the structure would change the answer
+    (`Datatype::compare`): `w == t` has the cast on `t` or on `w`, where `t` points to another structure.
+  - A stored prototype (`proto` in a store) has it by value: the function and its callers fail, as its alignment, and
+    so where the parameters are, is not known. A console script goes on to the next function.
+
+  Others print, also those that pass a pointer to it, compare it with a `void *`, or cast it to or from a number.
+  Superseded: until `981f1b9947` such a structure could be empty without a word, until `34e84dee15` one
   with a single field printed as a number, and at `27aefcf9ef` a pointer to it failed wherever it was printed or
-  cast, and one such stored prototype failed every function.
+  cast, and one such stored prototype failed every function. At `34f817b7bf` a pointer to it always ranked as one to
+  a structure of several fields, so `w == t` could have the cast on the wrong side without an error, and a script
+  ended at the function with the stored prototype.
 - `TypeFactory::compare` (`decomp/types.rs`) says two structures of one size are equal, where
   `TypeStruct::compare` (`type.cc:1894`) goes on to the fields.
 - PDB functions enter with the entry points, not at Java's priority 101.

@@ -606,7 +606,7 @@ impl Console {
                     }
                 }
                 let mut actions = action::universal(&disabled);
-                let set = match &self.break_start {
+                let mut set = match &self.break_start {
                     Some(b) => actions.set_break_start(b),
                     None => Ok(()),
                 };
@@ -633,8 +633,10 @@ impl Console {
                     fd.locked_locals = locked_locals;
                     fd.call_returns = self.call_returns.get(a).cloned().unwrap_or_default();
                     // the function symbol's prototype (`Funcdata::funcp`), locked by `parse line`
-                    if let Some(p) = arch.function_proto(*a).map_err(|e| e.to_string())? {
-                        fd.proto = p;
+                    match arch.function_proto(*a) {
+                        Ok(Some(p)) => fd.proto = p,
+                        Ok(None) => {}
+                        Err(e) => set = set.and(Err(e)), // of this function alone: a script goes on
                     }
                 }
                 // with facts, the function starts from its record

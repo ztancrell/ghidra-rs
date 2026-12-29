@@ -752,6 +752,64 @@ fn only_what_depends_on_an_unread_structure_fails() {
     assert_eq!(failing, [("int *", "1040"), ("value", "1040"), ("value", "1050"), ("value", "1070")]);
 }
 
+/// `return cookie == x;` of a pointer to a structure that can't be read and one to another type: the side that
+/// has the cast is the one that ranks last (`TypePointer::calcSubmeta`), which can depend on whether one field
+/// fills the structure. It fails where the C with one field and with two differs, and only there.
+#[test]
+fn a_comparison_with_a_pointer_to_an_unread_structure() {
+    let pointer = |to: &str| format!("<type name=\"\" metatype=\"ptr\" size=\"4\">{to}</type>");
+    let short = "<type name=\"int2\" metatype=\"int\" size=\"2\"/>";
+    let field = |name: &str, at: u32, ty: &str| format!("<field name=\"{name}\" offset=\"{at}\">{ty}</field>");
+    let halves = field("a", 0, short) + &field("b", 2, short);
+    let small = "<type name=\"int1\" metatype=\"int\" size=\"1\"/>";
+    let pair = |name: &str, id: u32, size: u32, fields: &str| {
+        format!("<type name=\"{name}\" id=\"{id}\" metatype=\"struct\" size=\"{size}\">{fields}</type>")
+    };
+    let smaller = pair("Smaller", 0x7770001, 2, &(field("a", 0, small) + &field("b", 1, small)));
+    let equal = pair("Equal", 0x7770002, 4, &halves);
+    // of `Equal` the C++ compares the fields (`TypeStruct::compare`), which is not ported: the C of two structures
+    // that can be read does not show that it depends on them
+    let others =
+        [("Smaller", &*smaller), ("Equal", &*equal), ("void", "<void/>"), ("int", INT_XML), ("Opaque", OPAQUE_XML)];
+    let compare: [&[u8]; 2] = [
+        &[0xa1, 0, 0x30, 0x40, 0, 0x3b, 0x44, 0x24, 4, 0x0f, 0x94, 0xc0, 0x0f, 0xb6, 0xc0, 0xc3],
+        &[0x8b, 0x44, 0x24, 4, 0x3b, 5, 0, 0x30, 0x40, 0, 0x0f, 0x94, 0xc0, 0x0f, 0xb6, 0xc0, 0xc3],
+    ];
+    let mut failing = Vec::new();
+    for (name, other) in others {
+        for (order, code) in compare.iter().enumerate() {
+            let [one, two, unread] = [&field("q", 0, INT_XML), &halves, "<bogus/>"].map(|fields| {
+                let (exe, facts) = with_opaque("compares", fields, &pointer(OPAQUE_XML), INT_XML);
+                let mut program = std::fs::read(&exe).unwrap();
+                program[0x470..0x470 + code.len()].copy_from_slice(code);
+                std::fs::write(&exe, program).unwrap();
+                let text = std::fs::read_to_string(&facts).unwrap();
+                let line = text.lines().find(|l| l.contains(" name=\"guarded\" size=")).unwrap();
+                let (_, param) = line.split_once(" name=\"param_1\" ").unwrap();
+                let param = &param[..param.find("</symbol>").unwrap()];
+                let typed = param.replace(INT_XML, &pointer(other));
+                assert_ne!(param, typed);
+                std::fs::write(&facts, text.replacen(line, &line.replacen(param, &typed, 1), 1)).unwrap();
+                let mut console = ghidra_rs::console::Console::default();
+                for line in [format!("load file {}", exe.display()), format!("load facts {}", facts.display())] {
+                    console.command(&line, &mut Vec::new()).unwrap();
+                }
+                c_of(&mut console, "0x401070")
+            });
+            eprintln!("== {name} {order}\n1 {one:?}\n2 {two:?}\n? {unread:?}");
+            assert!(one.as_ref().is_ok_and(|c| c.contains("==")) && two.is_ok(), "{name}: {one:?} {two:?}");
+            if one == two && name != "Equal" {
+                assert_eq!(unread, one, "{name} {order}");
+            } else {
+                let why = unread.expect_err(name);
+                assert!(why.contains("struct Opaque: a <bogus> of this form is not ported"), "{name} {order}: {why}");
+                failing.push((name, order));
+            }
+        }
+    }
+    assert_eq!(failing, [("Smaller", 0), ("Smaller", 1), ("Equal", 0), ("Equal", 1)]);
+}
+
 /// A variable that is a pointer to a structure that can't be read prints: the question is not of the pointer.
 #[test]
 fn a_pointer_to_an_unread_structure_prints() {
@@ -787,6 +845,16 @@ fn a_stored_prototype_with_an_unread_structure() {
         let why = c_of(&mut console, f).expect_err(f);
         assert!(why.contains("the prototype of nop: facts: struct Opaque: a <bogus>"), "{f}: {why}");
     }
+    // a script goes on after the function that fails
+    let script = exe.with_extension("script");
+    std::fs::write(&script, "load addr 0x401040\ndecompile\nload addr 0x4010c0\ndecompile\nprint C\n").unwrap();
+    let mut out = Vec::new();
+    let ended = console.run_file(script.to_str().unwrap(), &mut out);
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(ended, Ok(true), "{out}");
+    let (bad, good) = out.split_once("init> load addr 0x4010c0").unwrap();
+    assert!(bad.contains("Low-level ERROR: ") && bad.contains("Unable to proceed with function: nop"), "{bad}");
+    assert!(good.contains("return param_1;"), "{good}");
 }
 
 /// `return g;` of a structure whose record can't be read: whether it has one field is not known.

@@ -268,7 +268,7 @@ impl TypeFactory {
 
     /// [`TypeFactory::ask`] of the structure `id` points to, where `ct` can point to its one field, which
     /// is as large as it (`find_compatible_resolve`). `needs_resolution` asks for no structure behind a
-    /// pointer: the pointer stands for itself (`resolves_to_self`), and only this changes the C.
+    /// pointer: the pointer stands for itself (`resolves_to_self`), and only this and its rank (`compare`) change the C.
     pub(crate) fn ask_form(&self, id: TypeId, ct: TypeId) {
         if let (Some(of), Some(field)) = (self.ptr_to(id), self.ptr_to(ct)) {
             if of != field && self.size(of) == self.size(field) {
@@ -617,11 +617,42 @@ impl TypeFactory {
         }
     }
 
-    /// Port of `Datatype::compare` and its overrides.
+    /// Port of `Datatype::compare` and its overrides. A pointer to a structure whose fields could not be read
+    /// ranks as one to a structure of several fields; where the answer is another if one field fills it
+    /// (`TypePointer::calcSubmeta`), that structure is asked for.
     fn compare(&self, a: TypeId, b: TypeId, level: i32) -> i32 {
+        let (sa, sb) = (self.get(a).submeta, self.get(b).submeta);
+        let answer = self.compare_ranked((a, sa), (b, sb), level);
+        let (wa, wb) = (self.unread_behind(a), self.unread_behind(b));
+        // none, or two pointers to one structure, which rank the same whatever its fields are
+        if wa.map(|t| self.strip_typedefs(t)) == wb.map(|t| self.strip_typedefs(t)) {
+            return answer;
+        }
+        if let Some(of) = wa.filter(|_| self.compare_ranked((a, sub::PTR), (b, sb), level) != answer) {
+            self.ask(of);
+        }
+        if let Some(of) = wb.filter(|_| self.compare_ranked((a, sa), (b, sub::PTR), level) != answer) {
+            self.ask(of);
+        }
+        answer
+    }
+
+    /// The structure a pointer points to, where its fields could not be read and so the pointer's rank is not
+    /// known. A relative pointer has a rank of its own.
+    fn unread_behind(&self, id: TypeId) -> Option<TypeId> {
+        match self.get(id).kind {
+            Kind::Pointer { to, rel: None, .. } if self.meta(to) == Meta::Struct => {
+                self.unread.contains_key(&to).then_some(to)
+            }
+            _ => None,
+        }
+    }
+
+    /// `compare` of two types with the `submeta` each is to have.
+    fn compare_ranked(&self, (a, sa): (TypeId, u8), (b, sb): (TypeId, u8), level: i32) -> i32 {
         let (ta, tb) = (self.get(a), self.get(b));
-        if ta.submeta != tb.submeta {
-            return if ta.submeta < tb.submeta { -1 } else { 1 };
+        if sa != sb {
+            return if sa < sb { -1 } else { 1 };
         }
         if ta.size != tb.size {
             return if tb.size > ta.size { 1 } else { -1 };
@@ -667,6 +698,14 @@ impl TypeFactory {
             // lean: two prototypes are the same here. Upgrade: their models, parameters and return types,
             // once a function type holds them
             _ if ta.meta == Meta::Code => self.prototyped.contains(&b) as i32 - self.prototyped.contains(&a) as i32,
+            // the C++ goes on to the fields, which are not known of an unread one
+            _ if matches!(ta.meta, Meta::Struct | Meta::Union) => {
+                if self.strip_typedefs(a) != self.strip_typedefs(b) {
+                    self.ask(a);
+                    self.ask(b);
+                }
+                0
+            }
             _ => 0,
         }
     }
@@ -1243,6 +1282,45 @@ mod tests {
             let f = f.clone();
             assert!(asked(&f, wrap, pointer, to_int));
             assert_eq!(f.missed(), Some("struct Wrap: why"));
+        }
+    }
+
+    /// The rank of a pointer to an unread structure is asked for only where it changes the answer.
+    #[test]
+    fn the_order_of_a_pointer_to_an_unread_structure() {
+        let mut f = TypeFactory::new();
+        let [int, short] = [4, 2].map(|size| f.base(size, Meta::Int));
+        let void = f.base(0, Meta::Void);
+        let [w, v] = [("W", 1), ("V", 2)].map(|(name, id)| {
+            let t = f.declare_aggregate(name, false, 4, Some(id));
+            f.mark_unread(t, name);
+            t
+        });
+        let mut fields = |name: &str, size, fields: &[(u32, TypeId)]| {
+            let t = f.declare_aggregate(name, false, size, None);
+            f.set_fields(t, fields.iter().map(|&(at, ty)| (format!("f{at}"), at, ty)).collect());
+            t
+        };
+        let pair = fields("pair", 4, &[(0, short), (2, short)]);
+        let large = fields("large", 8, &[(0, int), (4, int)]);
+        let one = fields("one", 4, &[(0, int)]);
+        let alias = f.typedef(w, "alias", None);
+        let mut to = |t| f.pointer(4, t, 1);
+        let [pw, pv, ppair, plarge, pone, palias, pint, pvoid] =
+            [w, v, pair, large, one, alias, int, void].map(&mut to);
+        let [ppw, pppair, ppint] = [pw, ppair, pint].map(&mut to);
+        let missed = |a, b| {
+            let f = f.clone();
+            let order = f.order(a, b);
+            (order, f.missed().map(String::from))
+        };
+        let same = [(int, -1), (pint, -1), (pvoid, -1), (ppint, -1), (plarge, 1), (palias, 0)];
+        for (other, order) in same {
+            assert_eq!((missed(pw, other), missed(other, pw)), ((order, None), (-order, None)), "{other:?}");
+        }
+        assert_eq!(missed(ppw, ppint), (-1, None));
+        for (a, b) in [(pw, ppair), (pw, pone), (pw, pv), (ppw, pppair)] {
+            assert!(missed(a, b).1.is_some() && missed(b, a).1.is_some(), "{a:?} {b:?}");
         }
     }
 
