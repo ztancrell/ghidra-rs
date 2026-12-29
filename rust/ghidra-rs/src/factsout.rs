@@ -2504,11 +2504,21 @@ fn pdb_data_name(name: &PdbName, def: Option<&Def>) -> (Vec<String>, String) {
     }
 }
 
-/// The name a function has by the PDB: of its own symbol, else of a public one.
+/// The name a function has by the PDB: of its own symbol, else of a public one, as the facts have it.
 pub(crate) fn pdb_function_name(img: &Image, f: u64) -> Option<String> {
-    let name = &img.pdb.as_deref()?.functions.get(&f)?.name;
-    let (ns, name) = pdb_data_name(name, None);
-    Some(ns.into_iter().chain([name]).collect::<Vec<_>>().join("::"))
+    Some(function_name(&img.pdb.as_deref()?.functions.get(&f)?.name))
+}
+
+fn function_name(name: &PdbName) -> String {
+    let mut func = Func::default();
+    if let PdbName::Raw(raw) = name {
+        func.name_from(raw, false);
+    }
+    let (ns, name) = match name {
+        PdbName::Raw(_) if !func.underived => (func.ns, func.name),
+        _ => pdb_data_name(name, None),
+    };
+    ns.into_iter().chain([name]).collect::<Vec<_>>().join("::")
 }
 
 /// The part of a pointer's name that names what it points to: the label there without its
@@ -2535,6 +2545,17 @@ fn pointee_name(ex: &Exporter, defs: &BTreeMap<u64, Def>, to: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The names of `--functions` are those of the facts.
+    #[test]
+    fn the_names_of_public_symbols() {
+        let name = |raw: &str| function_name(&PdbName::Raw(raw.into()));
+        assert_eq!([name("_main"), name("@Fast@8"), name("?f@ns@@YAHXZ")], ["main", "Fast", "ns::f"]);
+        // `_Init@8` stays, as in the facts
+        let mut f = Func::default();
+        f.named("_Init@8");
+        assert_eq!((f.name.as_str(), name("_Init@8").as_str()), ("_Init@8", "_Init@8"));
+    }
 
     /// The demangler at a function: `_initterm` is the C function `initterm`, `_CIpow` stays.
     #[test]
