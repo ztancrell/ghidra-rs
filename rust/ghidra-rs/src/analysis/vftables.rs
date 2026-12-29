@@ -47,8 +47,8 @@ impl Analysis {
     /// what it makes, `vf_slots` the pointers in it, each a reference. Returns the functions of the
     /// vftables, in the order Java makes them.
     /// A reference ends a table (referenceIndicatesEndOfTable) unless analysis made it and it reads:
-    /// here a READ or WRITE reference (`rw`) whose address is not in the instruction's own bytes
-    /// (constant propagation's; an operand's own address is the disassembler's, source DEFAULT).
+    /// here a READ or WRITE reference (`rw`) that is constant propagation's; an operand's own address
+    /// (`direct`, a RIP-relative one too) is the disassembler's, source DEFAULT.
     // lean: a computed WRITE is taken as a READ. Upgrade: the kind of each reference in `Ins`
     pub(super) fn rtti_analyzer(
         &mut self,
@@ -64,14 +64,8 @@ impl Analysis {
         for (&a, i) in &self.insns {
             dests.extend(i.refs.iter().chain(&i.code_imms).chain(&i.target));
             dests.extend(self.tables.get(&a).into_iter().flatten());
-            let bytes = img.block_of(a).and_then(|s| s.data.get((a - s.addr) as usize..)?.get(..i.len as usize));
-            for &t in &i.refs {
-                let operand =
-                    bytes.is_some_and(|b| u32::try_from(t).is_ok_and(|t| b.windows(4).any(|w| w == t.to_le_bytes())));
-                if operand || !i.rw.contains(&t) {
-                    ends.insert(t);
-                }
-            }
+            let read = |t: &u64| i.rw.iter().position(|r| r == t).is_some_and(|k| k > 7 || i.direct >> k & 1 == 0);
+            ends.extend(i.refs.iter().filter(|t| !read(t)));
         }
         let code_in =
             |lo: u64, hi: u64| self.insns.range(..=hi).next_back().is_some_and(|(&a, i)| a + u64::from(i.len) > lo);

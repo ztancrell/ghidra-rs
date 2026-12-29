@@ -2,6 +2,7 @@
 // hand-made 32-bit .text: an exported function calling a second one, and a third that only
 // the prologue pattern search finds.
 use ghidra_rs::analysis::{Analysis, Image, Section};
+use ghidra_rs::lang::x86::X86_64_CLANG;
 use ghidra_rs::scripts::{dump_purges, export_functions, export_gaps};
 use ghidra_rs::sleigh::Sleigh;
 
@@ -775,6 +776,55 @@ fn rtti_data_in_the_code_block_is_no_code() {
     let tables: Vec<_> = an.rtti.tables.iter().map(|t| (t.at, t.count)).collect();
     assert_eq!(tables, [(0x4010c4, 1), (0x4010cc, 1)]);
     assert_eq!(an.funcs.iter().copied().collect::<Vec<_>>(), [0x401000, 0x401010, 0x401020]);
+}
+
+// A slot behind a vftable that code reads ends the table (RttiUtil.referenceIndicatesEndOfTable), also where a
+// 64-bit instruction names it RIP-relative; one read through a register, which only analysis finds, does not.
+#[test]
+fn a_slot_named_by_code_ends_a_vftable_x86_64() {
+    let sl = Sleigh::load(&Sleigh::sla_path("x86-64")).unwrap();
+    let mut text = vec![
+        0x48, 0x8b, 0x05, 0x89, 0x10, 0x00, 0x00, // 140001000 MOV RAX,[0x140002090]
+        0x48, 0x8d, 0x0d, 0x92, 0x10, 0x00, 0x00, // 140001007 LEA RCX,[0x1400020a0]
+        0x48, 0x8b, 0x41, 0x08, // 14000100e MOV RAX,[RCX + 0x8]
+        0xc3, // 140001012 RET
+    ];
+    (2..6).for_each(|k| words(&mut text, 16 * k, &[0xc3]));
+    text.resize(0x100, 0);
+    let mut rdata = Vec::new();
+    // the class hierarchy, its array and the class itself, two locators, the tables behind the pointers to them
+    words(&mut rdata, 0, &[0, 0, 1, 0x2010, 0x2020]);
+    words(&mut rdata, 0x20, &[0x3000, 0, 0, u32::MAX, 0, 0x40, 0x2000]);
+    words(&mut rdata, 0x40, &[1, 0, 0, 0x3000, 0x2000, 0x2040]);
+    words(&mut rdata, 0x60, &[1, 8, 0, 0x3000, 0x2000, 0x2060]);
+    words(&mut rdata, 0x80, &[0x40002040, 1, 0x40001020, 1, 0x40001030, 1]);
+    words(&mut rdata, 0x98, &[0x40002060, 1, 0x40001040, 1, 0x40001050, 1]);
+    rdata.resize(0x200, 0);
+    let mut data = Vec::new();
+    words(&mut data, 0, &[0x40002100, 1, 0, 0]);
+    data.extend(b".?AVfoo@@\0");
+    data.resize(0x20, 0);
+    let section = |name: &str, addr, data| Section {
+        name: name.into(),
+        exec: name == ".text",
+        readonly: name != ".data",
+        zero_tail: 0,
+        addr,
+        data,
+    };
+    let img = Image {
+        sections: vec![
+            Section { addr: 0x140000000, ..clang_headers() },
+            section(".text", 0x140001000, text),
+            section(".rdata", 0x140002000, rdata),
+            section(".data", 0x140003000, data),
+        ],
+        lang: &X86_64_CLANG,
+        ..Image::default()
+    };
+    let an = Analysis::run(&img, &sl, &[0x140001000], false).unwrap();
+    let tables: Vec<_> = an.rtti.tables.iter().map(|t| (t.at, t.count)).collect();
+    assert_eq!(tables, [(0x140002088, 1), (0x1400020a0, 2)]);
 }
 
 // RTTI Analyzer makes the functions of the vftables itself (EHDataTypeUtilities.createFunctionIfNeeded),
