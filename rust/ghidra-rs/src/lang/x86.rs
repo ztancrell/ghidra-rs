@@ -122,6 +122,7 @@ const WIN64: Language = Language {
     switch_table: Some(hooks::x86_64_switch),
     constant_evaluator: Some(&crate::analysis::constprop::X86),
     switch_history: true,
+    decompiler: true,
     ..Language::BASE
 };
 pub static X86_64_WIN: Language = WIN64;

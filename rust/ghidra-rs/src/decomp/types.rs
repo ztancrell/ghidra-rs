@@ -137,6 +137,9 @@ pub(crate) struct TypeFactory {
     /// `alignMap`: the alignment of a primitive by size (`setDefaultAlignmentMap` until the
     /// `.cspec`.s `<data_organization>` replaces it)
     pub(crate) align_map: Vec<u32>,
+    /// `sizeOfInt` and `sizeOfLong`, from the `.cspec` ([`super::cspec::CompilerSpec`])
+    pub(crate) size_of_int: u32,
+    pub(crate) size_of_long: u32,
     /// `Datatype::typedefImm`: the type each typedef names
     typedefs: HashMap<TypeId, TypeId>,
     /// the structures with bitfields, which are not kept as fields
@@ -171,6 +174,8 @@ impl TypeFactory {
             cache: HashMap::new(),
             nochar: None,
             align_map: vec![1, 1, 2, 2, 4, 4, 4, 4, 8],
+            size_of_int: 4,
+            size_of_long: 8,
             typedefs: HashMap::new(),
             bitfields: Default::default(),
             prototyped: Default::default(),
@@ -909,6 +914,8 @@ impl TypeFactory {
     pub(crate) fn set_core(&mut self, core: &mut [CoreType]) -> HashMap<u64, TypeId> {
         let align_map = std::mem::take(&mut self.align_map);
         *self = TypeFactory {
+            size_of_int: self.size_of_int,
+            size_of_long: self.size_of_long,
             types: Vec::new(),
             dedup: HashMap::new(),
             cache: HashMap::new(),

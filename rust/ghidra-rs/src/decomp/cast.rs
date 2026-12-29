@@ -32,9 +32,6 @@ use super::{err, Arch, LowlevelError, Result};
 
 /// ponytail: every x86 space has word size 1; read `AddrSpace::getWordSize` for other targets.
 const WS: u32 = 1;
-/// `CastStrategy::promoteSize`: `TypeFactory::getSizeOfInt`, 4 in x86's data organization.
-/// ponytail: read the `.cspec`'s `integer_size` for other targets.
-const PROMOTE_SIZE: u32 = 4;
 
 /// `CastStrategy::IntPromotionCode`.
 const NO_PROMOTION: i32 = -1;
@@ -314,7 +311,9 @@ fn mark_explicit_long_size(fd: &mut Funcdata, op: OpId, slot: usize) -> Result<b
         let v = fd.vn(vn);
         (v.is_constant(), v.size, v.offset)
     };
-    if !is_const || size <= PROMOTE_SIZE {
+    // `promoteSize`: `TypeFactory::getSizeOfInt`
+    let promote_size = fd.types.size_of_int;
+    if !is_const || size <= promote_size {
         return Ok(false);
     }
     let ht = high_type(fd, vn)?;
@@ -324,9 +323,9 @@ fn mark_explicit_long_size(fd: &mut Funcdata, op: OpId, slot: usize) -> Result<b
     }
     let limit = if meta == Meta::Int && signbit_negative(off, size) {
         off = off.wrapping_neg() & calc_mask(size);
-        PROMOTE_SIZE * 8 - 1
+        promote_size * 8 - 1
     } else {
-        PROMOTE_SIZE * 8
+        promote_size * 8
     };
     if mostsigbit_set(off) >= limit as i32 {
         return Ok(false);
@@ -370,7 +369,7 @@ fn local_extension_type(fd: &mut Funcdata, vn: VarnodeId) -> Result<i32> {
 /// Port of `CastStrategyC::intPromotionType`.
 fn int_promotion_type(fd: &mut Funcdata, vn: VarnodeId) -> Result<i32> {
     let v = fd.vn(vn);
-    if v.size >= PROMOTE_SIZE {
+    if v.size >= fd.types.size_of_int {
         return Ok(NO_PROMOTION);
     }
     if v.is_constant() {
@@ -1004,7 +1003,7 @@ pub(crate) fn is_extension_cast_implied(fd: &mut Funcdata, op: OpId, read_op: Op
             let other = input(fd, read_op, 1 - slot)?;
             if fd.vn(other).is_constant() {
                 // a constant bigger than the promotion size is not extended naturally
-                if fd.vn(other).size > PROMOTE_SIZE {
+                if fd.vn(other).size > fd.types.size_of_int {
                     return Ok(false);
                 }
             } else if !is_explicit(fd, other) {

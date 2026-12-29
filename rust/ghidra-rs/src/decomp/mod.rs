@@ -320,6 +320,7 @@ impl Arch {
         if let Some(m) = &spec.align_map {
             type_factory.align_map = m.clone();
         }
+        (type_factory.size_of_int, type_factory.size_of_long) = (spec.int_size, spec.long_size);
         let incidental = sleigh.incidental.iter().map(|n| names.register(n)).collect::<Result<_>>()?;
         // SleighArchitecture::buildSymbols (sleigh_arch.cc:265-319): each `<symbol>` of the
         // processor spec's `<default_symbols>` is a symbol of the global scope, at its address

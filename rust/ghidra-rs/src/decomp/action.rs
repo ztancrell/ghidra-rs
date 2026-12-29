@@ -778,6 +778,30 @@ mod tests {
         assert_eq!(raw, include_str!("../../tests/data/raw-heritage-readonly-tail.txt"));
     }
 
+    /// `SUB ESP,8; CALL f; MOV EAX,[slot]; MOV [ESP+4],EAX; CALL f; MOV EAX,[ESP+4]; CALL EAX;
+    /// ADD ESP,8; RET`: the pointer read from an import slot after a call and kept on the stack
+    /// over another one. The call through it is a call of the import (`ActionDeindirect` takes a
+    /// slot that an INDIRECT writes), against decomp_dbg on functions of ws2_32.dll.
+    #[test]
+    fn a_call_through_a_kept_import_pointer_is_direct() {
+        let text = vec![
+            0x83, 0xec, 0x08, 0xe8, 0xf8, 0x0f, 0x00, 0x00, 0xa1, 0x00, 0x30, 0x40, 0x00, 0x89, 0x44, 0x24, 0x04, 0xe8,
+            0xea, 0x0f, 0x00, 0x00, 0x8b, 0x44, 0x24, 0x04, 0xff, 0xd0, 0x83, 0xc4, 0x08, 0xc3,
+        ];
+        let img = Image {
+            sections: vec![section(".text", true, 0x401000, text), section(".rdata", false, 0x403000, vec![0; 4])],
+            ..Image::default()
+        };
+        let mut arch = arch(img);
+        arch.add_externref(0x403000, 0x403000);
+        arch.add_function(0x403000, "import".into());
+        arch.add_function(0x402000, "f".into());
+        let mut fd = Funcdata::new(0x401000);
+        universal(&Default::default()).perform(&mut fd, &arch).unwrap();
+        let c = crate::decomp::printc::print_c(&mut fd, &arch, "caller").unwrap();
+        assert!(c.contains("import()") && !c.contains("(*"), "{c}");
+    }
+
     #[test]
     fn print_raw_at_heritage_with_callfixups() {
         let text = vec![

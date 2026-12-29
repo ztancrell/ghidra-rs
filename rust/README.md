@@ -498,10 +498,10 @@ analyzed; `--abi-callers`, `--store`, `--facts` and `--decomp-prelude` do not ta
 ([docs/ports/macho.md](../docs/ports/macho.md)).
 
 A 64-bit PE of x86-64 (PE32+) is loaded as Java's import loads it, with the compiler spec Java
-gives it by its compiler and the functions of its exception directory, and analyzed. `edit`,
-`export`, `--store`, `--abi-callers` and `--facts` take a 32-bit PE only; `--decomp-prelude`
-does not take a PE32+ of the `windows` compiler spec (Superseded: "`--facts` and
-`--decomp-prelude` do not take a PE32+ of the `windows` compiler spec"). An i386 ELF is loaded with its dynamic
+gives it by its compiler and the functions of its exception directory, and analyzed.
+`--decomp-prelude` and `decompile` take one too. `edit`, `export`, `--store`, `--abi-callers`
+and `--facts` take a 32-bit PE only. Superseded: "`--decomp-prelude` does not take a PE32+ of
+the `windows` compiler spec". An i386 ELF is loaded with its dynamic
 relocations and analyzed, no more ([docs/ports/pe64.md](../docs/ports/pe64.md)). Superseded:
 "`analyze <pe32|elf64|...>`" without `pe64` and `i386-elf`.
 
@@ -3782,7 +3782,8 @@ Merged with `m3-cast` on `m3-s9` (2026-11-15): M8 the 51 checks other than `pc-r
   fails loudly on any type that `needsResolution`, not only a union (`getTypeReadFacing`).
 - `print C` prints the `U` of a constant `setcasts` marks `isUnsignedPrint` (cleared when
   printed signed, as `pushConstant`); a constant marked `isLongPrint` fails loudly (the suffix
-  depends on the data organization's long size, not ported); a CAST op fails loudly. (Superseded: printed since slice 2.)
+  depends on the data organization's long size, not ported); a CAST op fails loudly. (Superseded: printed since slice 2.
+  Superseded (2026-12-29): `isLongPrint` prints `L`, or `LL` where `long` is as big as `int`, by the `.cspec`'s sizes.)
 - Checks `pcc-r`, `pcc-t` (`bars.sh`): `pc-r`, `pc-t` with `setcasts` on.
 
 Numbers (functions the reference finishes): M8 all 51 checks before `pc-*` identical, `pc-*`
@@ -7265,7 +7266,8 @@ every function. What it needed:
   `goto_stack`, `join_dual_class`, `hidden_return`, `convert_to_ptr`; return recovery goes
   through `ParamListStandardOut::fillinMap`'s rule path. Storage assigned by a rule
   (`ModelRule::assignAddress`, so locked prototypes) fails loudly; a model using what is not
-  ported (MSABI: `<group>`, `pointermax`) fails when chosen;
+  ported (MSABI: `<group>`, `pointermax`) fails when chosen. Superseded (2026-12-29): `<group>`
+  and `pointermax` are read, so MSABI is; a locked prototype of it still fails loudly;
 - `goto [..]`, `call [..]`, `return [..]` in p-code snippets (the `x86_*_thunk` callfixups);
 - `print raw` and heritage's SUBPIECE offsets sized by the address size (8), not 4.
 
