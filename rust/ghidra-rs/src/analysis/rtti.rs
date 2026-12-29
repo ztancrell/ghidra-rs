@@ -162,8 +162,11 @@ pub(super) struct Program<'a> {
     base: u64,
     /// SectionAlignment and FileAlignment of the optional header
     alignment: [u64; 2],
-    /// the sections without a virtual size: their raw size stands for it
+    /// the sections without a virtual size: their raw size stands for it. Not one without a raw size, which
+    /// makes no block
     raw_sized: HashSet<u64>,
+    /// the size of the block of the headers (`block_size`)
+    headers: u64,
     /// the checks of the type descriptors, and of the base class arrays by address and length: many
     /// locators may lead to one, and nothing changes them while the analyzer runs
     descriptors: RefCell<HashMap<u64, Check<u64>>>,
@@ -184,10 +187,28 @@ impl<'a> Program<'a> {
         let word = |at: u64| -> u64 { img.read_u32(base.wrapping_add(at)).unwrap_or(0).into() };
         let nt = word(0x3c);
         let (count, table) = (word(nt + 6) & 0xffff, nt + 24 + (word(nt + 20) & 0xffff));
-        let headers = (0..count).map(|k| table + 40 * k);
-        let raw_sized = headers.filter(|h| word(h + 8) == 0).map(|h| base.wrapping_add(word(h + 12))).collect();
         let alignment = [32, 36].map(|at| word(nt + 24 + at).max(1));
-        Program { img, code_in, described: HashMap::new(), ptr, base, alignment, raw_sized, descriptors, arrays }
+        // PeLoader.getHeaderSize: SizeOfHeaders, or up to the end of the section table behind an optional
+        // header of at least the standard size
+        let optional = u64::max(word(nt + 20) & 0xffff, if ptr == 8 { 240 } else { 224 });
+        let size_of_headers = (word(nt + 24 + 60) as i32).max(0) as u64;
+        let headers = u64::max(nt + 24 + optional + 40 * count, size_of_headers);
+        let headers = headers.next_multiple_of(alignment[1]).min(img.file_size);
+        let sections = (0..count).map(|k| table + 40 * k);
+        let raw_sized = sections.filter(|h| word(h + 8) == 0 && word(h + 16) as i32 > 0);
+        let raw_sized = raw_sized.map(|h| base.wrapping_add(word(h + 12))).collect();
+        Program {
+            img,
+            code_in,
+            described: HashMap::new(),
+            ptr,
+            base,
+            alignment,
+            raw_sized,
+            headers,
+            descriptors,
+            arrays,
+        }
     }
 
     fn has(&self, a: u64) -> bool {
@@ -217,25 +238,25 @@ impl<'a> Program<'a> {
         }
     }
 
-    /// The size of a block: a section's is rounded up to the section alignment, or to the file alignment
-    /// without a virtual size (SectionHeader.getAlignedVirtualSize; `Section::data` is not), the headers' is not.
+    /// The size of a block as Java has it, which `Section::data` has not: a section's is rounded up to the section
+    /// alignment, or to the file alignment without a virtual size (SectionHeader.getAlignedVirtualSize); the headers'
+    /// is rounded up to the file alignment and ends with the file (PeLoader.getHeaderSize, processMemoryBlocks).
+    // lean: the size only. The bytes of the file that Java has behind `Section::data` of the headers can't be read, so
+    // a structure there, past SizeOfHeaders, is refused. Upgrade: load the block of the headers at this size
     fn block_size(&self, s: &Section) -> u64 {
         let [section, file] = self.alignment;
-        let to = if s.addr == self.base {
-            1
-        } else if self.raw_sized.contains(&s.addr) {
-            file
-        } else {
-            section
-        };
+        if s.addr == self.base {
+            return self.headers;
+        }
+        let to = if self.raw_sized.contains(&s.addr) { file } else { section };
         (s.data.len() as u64).next_multiple_of(to)
     }
 
     /// `AbstractCreateDataTypeModel.doValidate`: `len` bytes at `at` in one block of the file, at a
     /// multiple of `align`, that no instruction has.
     /// The room Java asks for from an array of `count` words on, which `fits`: it multiplies the length of the
-    /// array by its entries once more (AbstractCreateDataTypeModel.java:221, :329). Its block is a section
-    /// rounded up (`block_size`).
+    /// array by its entries once more (AbstractCreateDataTypeModel.java:221, :329). Its block is rounded
+    /// up (`block_size`).
     fn room(&self, at: u64, count: u32) -> Check<()> {
         let bad = |why| Err(Invalid { at, why });
         let len = (4 * u64::from(count)).saturating_mul(count.into());
@@ -1382,25 +1403,55 @@ mod tests {
         assert!(text.contains(" RTTIBaseClassDescriptor *32 __((image-base-relative))["), "{text}");
     }
 
-    /// The block of a section without a virtual size ends at a multiple of the file alignment, and the headers
-    /// where they do (the review's `deep12.exe`, changed: Java takes an array of 8 words that ends its room at
-    /// the end of the headers, and none of 9 behind it).
+    /// An image of one section, `.rdata`, whose header has these sizes, with SectionAlignment 0x1000,
+    /// FileAlignment 0x200 and this SizeOfHeaders.
+    fn one_section(virtual_size: u32, raw_size: u32, size_of_headers: u32) -> Build {
+        let mut b = Build::new(false);
+        b.words(BASE + 0x3c, &[0x78]);
+        b.words(BASE + 0x78 + 4, &[1 << 16]);
+        b.words(BASE + 0x78 + 20, &[0xe0]);
+        b.words(BASE + 0x78 + 24 + 32, &[0x1000, 0x200]);
+        b.words(BASE + 0x78 + 24 + 60, &[size_of_headers]);
+        b.words(BASE + 0x78 + 24 + 0xe0 + 8, &[virtual_size, (RDATA - BASE) as u32, raw_size]);
+        b.img.file_size = 0x4000;
+        b
+    }
+
+    /// Whether arrays of 8 and of 9 words have their room at `at`, in the block at `block` with `len` bytes.
+    fn room_for_8_and_9(mut b: Build, block: u64, len: usize, at: u64) -> [bool; 2] {
+        b.img.sections.iter_mut().find(|s| s.addr == block).unwrap().data.resize(len, 0);
+        [8, 9].map(|count| Program::new(&b.img, &|_, _| false).room(block + at, count).is_ok())
+    }
+
+    /// The block of a section without a virtual size ends at a multiple of the file alignment (the review's
+    /// `deep12.exe`, changed). A header without a raw size too makes no block: the section at its address keeps
+    /// the section alignment.
     #[test]
     fn the_end_of_a_block_without_a_virtual_size() {
-        let fits = |virtual_size: u32, block: u64, len: usize, at: u64| {
-            let mut b = Build::new(false);
-            b.words(BASE + 0x3c, &[0x78]);
-            // one section, the size of the optional header, the alignments, the section's sizes and address
-            b.words(BASE + 0x78 + 4, &[1 << 16]);
-            b.words(BASE + 0x78 + 20, &[0xe0]);
-            b.words(BASE + 0x78 + 24 + 32, &[0x1000, 0x200]);
-            b.words(BASE + 0x78 + 24 + 0xe0 + 8, &[virtual_size, (RDATA - BASE) as u32]);
-            b.img.sections.iter_mut().find(|s| s.addr == block).unwrap().data.resize(len, 0);
-            [8, 9].map(|count| Program::new(&b.img, &|_, _| false).room(block + at, count).is_ok())
+        let fits = |virt, raw| room_for_8_and_9(one_section(virt, raw, 0x400), RDATA, 0xd10, 0xd00);
+        assert_eq!(fits(0xd10, 0xe00), [true, true]);
+        assert_eq!(fits(0, 0xd10), [true, false]);
+        assert_eq!(fits(0, 0), [true, true]);
+    }
+
+    /// The block of the headers ends at a multiple of the file alignment, behind the section table at the
+    /// least and with the file at the latest.
+    #[test]
+    fn the_end_of_the_headers() {
+        let fits = |size_of_headers: u32, file_size: u64, at: u64| {
+            let mut b = one_section(0xd10, 0xe00, size_of_headers);
+            b.img.file_size = file_size;
+            room_for_8_and_9(b, BASE, size_of_headers as usize, at)
         };
-        assert_eq!(fits(0xd10, RDATA, 0xd10, 0xd00), [true, true]);
-        assert_eq!(fits(0, RDATA, 0xd10, 0xd00), [true, false]);
-        assert_eq!(fits(0xd10, BASE, 0x400, 0x300), [true, false]);
+        assert_eq!(fits(0x400, 0x4000, 0x300), [true, false]);
+        assert_eq!(fits(0x300, 0x4000, 0x280), [true, true]);
+        assert_eq!(fits(0x300, 0x4000, 0x300 - 4), [true, false]);
+        assert_eq!(fits(0x300, 0x380, 0x280), [true, false]);
+        // five sections behind an optional header said to be empty: the table ends at 0x238 all the same
+        let mut b = one_section(0xd10, 0xe00, 0x190);
+        b.words(BASE + 0x78 + 4, &[5 << 16]);
+        b.words(BASE + 0x78 + 20, &[0]);
+        assert_eq!(room_for_8_and_9(b, BASE, 0x190, 0x100), [true, true]);
     }
 
     /// A type descriptor that ends in the last bytes of `.data`: its length is rounded up, and so is the block.

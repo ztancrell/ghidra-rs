@@ -197,7 +197,7 @@ fn load<Pe: ImageNtHeaders>(file: &PeFile<Pe>, bytes: &[u8], lang: &'static Lang
     let base = add(opt.image_base(), 0);
     let va = move |rva: u32| add(base, rva.into());
     let hdr = opt.size_of_headers() as usize;
-    let mut img = Image { lang, ..Image::default() };
+    let mut img = Image { lang, file_size: bytes.len() as u64, ..Image::default() };
     // A block lies inside the address space, in both classes: an address of the image that wraps
     // past the top is refused. Java's import fails there too (PeLoader.processMemoryBlocks:
     // `imageBase.add` and the end of the block throw past the last address). A block of a PE32+

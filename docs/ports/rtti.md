@@ -24,8 +24,10 @@ the analysis. Now `analysis/rtti.rs` is the analyzer.
    more, so an array of `n` words needs room for `4 * n * n` bytes to the end of its block, without an
    instruction in them (`Program::room`; `AbstractCreateDataTypeModel.java:221-227`, `:329-338`). The block is
    the section rounded up to the section alignment, or to the file alignment where the virtual size is 0
-   (`SectionHeader.getAlignedVirtualSize`); the block of the headers is not rounded. A deep
-   hierarchy in a small file has no RTTI for that reason.
+   (`SectionHeader.getAlignedVirtualSize`); the block of the headers is `SizeOfHeaders`, or up to the end of the section table where that is more, rounded up to the file alignment
+   and cut at the end of the file (`PeLoader.getHeaderSize`). A deep hierarchy in a small file has no RTTI for
+   that reason. Not ported: the bytes of the file between `SizeOfHeaders` and the end of that block, which are
+   not loaded here; a structure that lies there is refused.
    Superseded: until `f997e6d9ec` the check asked for the `4 * n` bytes of the array.
 4. **The data**: the locator, then what it leads to, class after class (`Maker::make_rtti4` .. `make_rtti0`).
    A structure that stands there already is not followed again. An address inside data of the same type
