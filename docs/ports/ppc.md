@@ -277,4 +277,7 @@ main loop.
   reference prints the ops there, ghidra-rs has none yet. Leaving `start` out of `ACTIONS` works.
 - Function ID still runs on PowerPC with the x86 databases, and Create Address Tables still
   reads words little endian (`lean:` in `lang/ppc.rs` and `analysis.rs`), as before.
+  Superseded (2026-12-29): "with the x86 databases". Function ID opens the databases that have
+  the program's language, as Java does, and none has PowerPC's ([fid64.md](fid64.md)); the
+  `lean:` comment in `lang/ppc.rs` still says otherwise.
 - `tools/ppc-decomp.sh` leaves `<OUT>/<name>.functions` in place.

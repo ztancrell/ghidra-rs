@@ -1576,7 +1576,16 @@ impl Sleigh {
         Ok(match pat {
             Pat::Instr(b) => self.pat_block(b, p, point, false)?,
             Pat::Ctx(b) => self.pat_block(b, p, point, true)?,
-            Pat::Both(c, i) => self.pat_block(i, p, point, false)? && self.pat_block(c, p, point, true)?,
+            Pat::Both(c, i) => {
+                // CombinePattern.isMatch: the instruction bits of a pattern whose context fails
+                // do not join the instruction mask (SleighDebugLogger.endPatternGroup)
+                let kept = p.pats.borrow().len();
+                let matched = self.pat_block(i, p, point, false)? && self.pat_block(c, p, point, true)?;
+                if !matched {
+                    p.pats.borrow_mut().truncate(kept);
+                }
+                matched
+            }
         })
     }
 
@@ -1594,8 +1603,14 @@ impl Sleigh {
                 p.ctx_bits(d.start, d.size)
             } else {
                 if p.fid {
-                    // DecisionNode.debugInstructionBitsDecision
-                    let m = u32::MAX.wrapping_shl(32 - d.size as u32).wrapping_shr(d.start as u32);
+                    // DecisionNode.debugInstructionBitsDecision: the mask goes in as a PatternBlock,
+                    // which keeps its leading zero bytes as an offset of its own, and
+                    // SleighDebugLogger.InstructionBitPattern.getMask places it without that
+                    // offset: the bits of a later byte count at the first byte of the decision
+                    let mut m = u32::MAX.wrapping_shl(32 - d.size as u32).wrapping_shr(d.start as u32);
+                    while m != 0 && m >> 24 == 0 {
+                        m <<= 8;
+                    }
                     p.pats.borrow_mut().push((point, p.states[point as usize].offset, m));
                 }
                 p.ins_bits(p.states[point as usize].offset, d.start, d.size)?
