@@ -381,6 +381,15 @@ Ghidra 1:1", the idea until 2026-12-05.
 - 2026-12-28: C code for 64-bit Windows programs is the next big task after PDB and C++ class info: the
   `windows` compiler spec in the decompiler, the facts of a PE32+, then the C against Java's on real
   programs (docs/ports/pe64.md, "Not ported"). User's decision.
+- 2026-12-29: C for 64-bit Windows programs is measured on `MxGame2021.exe` and `steam_api64.dll`
+  against Java 12.3. Targets: 99% the same C with Java's facts, 90% with ours
+  (docs/plans/win64-c.md). User's decision.
+- 2026-12-29: MinGW programs come later, as a slice of their own: the C++ reference uses the
+  `windows` spec for every 64-bit PE, Java gcc's. User's decision.
+- 2026-12-29: Function ID is ported to 64 bits, not switched off in Java for the comparison.
+  User's decision.
+- 2026-12-29: Java's Decompiler Parameter ID is ported too (W64-7 of docs/plans/win64-c.md): Java runs it
+  on programs under 2 MB, which both programs of the bar are. User's decision.
 
 ## Milestones
 
