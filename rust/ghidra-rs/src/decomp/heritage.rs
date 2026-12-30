@@ -16,7 +16,6 @@ use super::block::BlockId;
 use super::fspec::{Containment, EffectKind};
 use super::op::{OpFlags, OpId};
 use super::opcode::Opcode;
-use super::types::Meta;
 use super::varnode::{overlap, Space, VarnodeId, VnFlags};
 use super::{err, Arch, Funcdata, Result};
 use std::collections::BTreeMap;
@@ -453,17 +452,8 @@ fn primitive_whole(fd: &mut Funcdata, vn: VarnodeId) -> bool {
     if !fd.vn(vn).has(VnFlags::TYPELOCK) {
         return true;
     }
-    let mut ty = super::infertypes::vn_type(fd, vn);
-    while fd.types.is_piece_structured(ty) {
-        // an array or a structure as large as its first component is that component
-        match fd.types.first_field(ty) {
-            Some((_, first)) if fd.types.meta(ty) != Meta::Union && fd.types.size(first) == fd.types.size(ty) => {
-                ty = first
-            }
-            _ => return false,
-        }
-    }
-    true
+    let ty = super::infertypes::vn_type(fd, vn);
+    fd.types.is_primitive_whole(ty)
 }
 
 /// Port of `Heritage::floatExtensionRead`: the free `vn`, smaller than its `piece`, becomes

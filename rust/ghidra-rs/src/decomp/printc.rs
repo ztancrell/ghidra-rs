@@ -1982,22 +1982,7 @@ impl PrintC<'_> {
     /// `TypeStruct::getFieldIter` and the field `findTruncation(off, 0)` returns: the field
     /// holding byte `off`: its name, offset and type.
     fn find_field(&self, ct: TypeId, off: i64) -> Option<(String, i64, TypeId)> {
-        self.fd.types.ask(ct);
-        let TKind::Fields(fields) = &self.fd.types.get(ct).kind else { return None };
-        let (mut min, mut max) = (0i64, fields.len() as i64 - 1);
-        while min <= max {
-            let mid = (min + max) / 2;
-            let (name, foff, fty) = &fields[mid as usize];
-            let foff = i64::from(*foff);
-            if foff > off {
-                max = mid - 1;
-            } else if foff + i64::from(self.fd.types.size(*fty)) > off {
-                return Some((name.clone(), foff, *fty));
-            } else {
-                min = mid + 1;
-            }
-        }
-        None
+        self.fd.types.field_at(ct, off).map(|(name, foff, fty)| (name.clone(), i64::from(*foff), *fty))
     }
 
     /// `TypeSpacebase::getAddress` of the offset of the PTRSUB `op` off the space-base type

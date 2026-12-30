@@ -3122,7 +3122,8 @@ entries (`getSymbolEntry` is null: `isAddrTiedContiguous` tests storage only), b
 erroring paths: `ActionParamDouble` joining two call inputs that are the pieces of one whole
 (`checkInputJoin`/`doInputJoin` not ported; Superseded, 2026-12-09, branch `mips-m4-all`: ported,
 "The decompiler on MIPS (MIPS-4)", "Joining two call inputs"), and `isPrimitiveWhole` of a type-locked struct or
-array whole. The check (options `rust/tools/corpus/r5d-options.txt`: r1's with `doubleload` and
+array whole (Superseded, 2026-12-29: ported as `TypeFactory::is_primitive_whole` in `types.rs`, the one
+copy, which `heritage.rs` shares). The check (options `rust/tools/corpus/r5d-options.txt`: r1's with `doubleload` and
 `doubleprecis` on; corpus `rust/tools/corpus/r5d-adc.txt`: the 215 mercs2 functions under 600
 bytes with an ADC, SHLD or SHRD), from the worktree root with
 `DECOMP_SKIP_ACTIONS=multicse,shadowvar,condconst`:
@@ -3271,7 +3272,8 @@ in "R5 slice 2", "5 silent differences with one cause, not traced".
   0x5cee30, 0x5d1dd0, 0x5da930, 0x5db590): all 5 are identical now with `r5s-lock.txt`.
 - `ActionParamDouble` (`rules/double/mod.rs`, `param_double`): the locked-function branch is
   ported (the half-size SUBPIECEs of a primitive locked parameter of at least the default size
-  get `precislo` / `precishi`, with `Datatype::isPrimitiveWhole` as `primitive_whole`); the
+  get `precislo` / `precishi`, with `Datatype::isPrimitiveWhole` as `TypeFactory::is_primitive_whole`;
+  Superseded, 2026-12-29: "as `primitive_whole`", a second copy in this file); the
   join search runs only for a call with neither trials nor a locked prototype; the first branch
   (splitting a stack trial that is a PIECE: `checkInputSplit`, `ParamActive::splitTrial`) is a
   loud error. Still erroring: the join itself (`checkInputJoin` / `doInputJoin`). Superseded
@@ -3666,7 +3668,8 @@ finish on the reference in 120 s this run, it was identical in the earlier one).
   first field of a struct; `varnode.rs`: `unsignedprint` and `longprint`; `opUndoPtradd` takes
   `finalize`; `print raw` prints `(cast)`.
 - Fail loudly: union resolution (any data-type that `needsResolution`: union, one-field struct,
-  one-element array, a pointer to one), `findTruncation` of a struct or union SUBPIECE, the cast
+  one-element array, a pointer to one), `findTruncation` of a union SUBPIECE (Superseded, 2026-12-29:
+  "of a struct or union SUBPIECE"; a struct's is ported, `output_token` in `cast.rs`), the cast
   rules of SEGMENTOP, INSERT, ZPULL, SPULL. Left out (printer only): `isExtensionCastImplied`,
   `isSubpieceCast`, `isSextCast`, `isZextCast`, `CastStrategyJava`; `startCastPhase` (nothing
   reads it); pointer space attributes (no ported pointer has one).

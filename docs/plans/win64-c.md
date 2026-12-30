@@ -104,13 +104,56 @@ W64-1 and W64-3 share only one entry of `lang/x86.rs` (`WIN64`, :106): each adds
 
 ### W64-2: storage for prototypes that are already known
 
-- **Built (2026-12-29).** `rust/tools/corpus/pe64/locked-prototypes.txt`: 35 decompiles with a known
-  prototype, on the function itself or on one it calls; 31 the same C, silent 0. The 4 loud all have
-  a struct of 8 bytes by value and stop after the storage is assigned: `Datatype::isPrimitiveWhole`
-  of a struct in the double-precision rules (`decomp/rules/double/mod.rs:115`), 3 times, and
-  `findTruncation` of a SUBPIECE of a struct (`decomp/cast.rs:653`), once. **Still to port before
-  W64-4**, whose prototypes have such structs. The line numbers of `decomp/locked.rs` in this
-  section are those before the slice.
+- **Built (2026-12-29).** `rust/tools/corpus/pe64/locked-prototypes.txt`: 41 decompiles with a known
+  prototype, on the function itself or on one it calls; 40 the same C, loud 0, silent 1. The line
+  numbers of `decomp/locked.rs` in this section are those before the slice.
+  - **The two struct rules are ported (2026-12-29).** `Datatype::isPrimitiveWhole` of a struct or
+    array (type.cc:383) is `TypeFactory::is_primitive_whole` (`decomp/types.rs`), the one copy: the
+    double-precision rules and heritage both call it. `TypeStruct::findTruncation` of a SUBPIECE of
+    a struct (type.cc:1803, typeop.cc:2280) is in `output_token` (`decomp/cast.rs`), on
+    `TypeFactory::field_at`, which the C printer shares. A SUBPIECE of a union keeps its error
+    (unionresolve.cc is not ported).
+  - **Six decompiles added** for the branches the 35 did not reach: a piece smaller than its field
+    (`swap2`), the second field of a struct (`high`), and a parameter of `trace` that is a struct
+    around one 8-byte field, around another struct, around an array, and a union. `high` calls
+    `trace`, and with the union as the first parameter of `trace` that call stops at "setcasts: a
+    data-type needing resolution", so `trace` gets `s8` again before `high`.
+  - **Silent, 1 (open):** the second decompile of `quote_caller` in the session. The reference prints
+    `&uRam0000000180017060` where we print the constant `0x180017060`. Its first decompile of the
+    function prints the constant too, and alone in a fresh session both engines do. So an earlier
+    decompile of the session changes a later one in the reference only. It also happens across
+    functions: with `high` decompiled before them, the four `trace` cases get
+    `&uRam0000000180017120` in the reference only, which is why `high` is last. The cause,
+    checked on the reference: `print C globals` is empty before the first decompile of
+    `quote_caller` and prints `uint1 uRam0000000180017060;` after it. The global symbol that
+    decompile made stays in the global scope, and the second decompile prints the constant as a
+    pointer to it (by our reading in `ActionConstantPtr`, coreaction.cc; that part was not run).
+    It is older than the struct rules: the master build shows the same one-line difference with no
+    prototype and no struct (load `quote_caller`, decompile, print C, twice). The error of the
+    struct rule only hid it in this check. Superseded: "A guess, not proven".
+  - **Still loud with a struct of 8 bytes, where the function uses the value:** a struct of one
+    field, or around one array, stops at "SplitDatatype: a data-type that needs resolution" or
+    "setcasts: a data-type needing resolution" (unionresolve.cc). W64-4 meets them if a PDB has
+    such a struct by value.
+  - **Still loud with a struct that holds bitfields** (its own, or those of a field that is a
+    struct; not through an array or a union, as in type.cc:2061 and :1747). The facts leave
+    bitfields out of the fields (`facts.rs`, `read_fields`), and the rules that read and write
+    them do nothing here (`bitfield_transform`, `decomp/rules/bitfield.rs`; bitfield.cc). Where
+    master stopped for every struct, such a struct still stops:
+    - as a parameter of the function's own locked prototype, with double precision on, and as a
+      type-locked whole in the double-precision marking: "double precision: a type-locked
+      structure that holds bitfields" (`decomp/rules/double/mod.rs`);
+    - as the input of a SUBPIECE at the casts, a whole plain field included: "setcasts: a
+      SUBPIECE of a structure that holds bitfields" (`subpiece_field`, `decomp/cast.rs`).
+      Superseded: "that is not exactly one of its plain fields stops".
+  - **Open, as on master:** a struct with bitfields that reaches none of these places (a value
+    that is no locked parameter, read by shifts and masks only) decompiles without the bitfield
+    names, and nothing says so.
+  - Superseded: "35 decompiles [...]; 31 the same C, silent 0. The 4 loud all have a struct of 8
+    bytes by value and stop after the storage is assigned: `Datatype::isPrimitiveWhole` of a struct
+    in the double-precision rules (`decomp/rules/double/mod.rs:115`), 3 times, and `findTruncation`
+    of a SUBPIECE of a struct (`decomp/cast.rs:653`), once. Still to port before W64-4, whose
+    prototypes have such structs."
 - **Why:** a PDB or the Windows type archive gives a function its prototype, and the decompiler
   must work out the register of each parameter. `lock_prototype` refuses any calling convention
   that has rules (`decomp/locked.rs:161`). On Windows x64 all have one: `pointermax="8"` makes a
