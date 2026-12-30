@@ -616,6 +616,28 @@ fn input_cast(fd: &mut Funcdata, op: OpId, slot: usize) -> Result<Option<TypeId>
     }
 }
 
+/// `TypeStruct::findTruncation` (type.cc:1803) with the size test of its caller
+/// `TypeOpSubpiece::getOutputToken`: the type of the field of the structure `ct` that the `size`
+/// bytes at `off` are exactly, if they are one.
+// lean: a piece of a structure that holds bitfields fails, a whole plain field too. Its
+// bitfields are left out of its fields (facts.rs, `read_fields`) and the rules that read them
+// are not ported (`RuleBitFieldIn`, bitfield.cc): the piece may cover one, and where it does not,
+// a shift or a mask of the same value may, with nothing else to stop it.
+// Upgrade: TypeStruct's bitfields and `BitFieldPullTransform`
+fn subpiece_field(types: &TypeFactory, ct: TypeId, off: i64, size: u32) -> Result<Option<TypeId>> {
+    if types.holds_bitfields(ct) {
+        return err(
+            "setcasts: a SUBPIECE of a structure that holds bitfields (RuleBitFieldIn, bitfield.cc) is not implemented in ghidra-rs yet",
+        );
+    }
+    if let Some(&(_, foff, fty)) = types.field_at(ct, off) {
+        if i64::from(foff) == off && types.size(fty) == size {
+            return Ok(Some(fty));
+        }
+    }
+    Ok(None)
+}
+
 /// Port of `TypeOp::getOutputToken` and its overrides: the type the op produces.
 fn output_token(fd: &mut Funcdata, arch: &Arch, op: OpId) -> Result<TypeId> {
     use Opcode::*;
@@ -647,11 +669,25 @@ fn output_token(fd: &mut Funcdata, arch: &Arch, op: OpId) -> Result<TypeId> {
             })
         }
         Subpiece => {
-            let ct = facing(fd, input(fd, op, 0)?)?;
-            if matches!(fd.types.meta(ct), Meta::Struct | Meta::Union) {
-                return err(
-                    "setcasts: findTruncation of a SUBPIECE of a struct or union is not implemented in ghidra-rs yet",
-                );
+            let whole = input(fd, op, 0)?;
+            let ct = facing(fd, whole)?;
+            // findTruncation: only a structure and a union have one (type.hh:228); an array or
+            // a partial structure has no field, and the output's own type is taken
+            match fd.types.meta(ct) {
+                Meta::Struct => {
+                    // TypeOpSubpiece::computeByteOffsetForComposite
+                    let lsb = i64::from(fd.vn(input(fd, op, 1)?).offset as i32);
+                    let insize = i64::from(fd.vn(whole).size);
+                    let byte_off = if fd.be(fd.vn(whole).space) { insize - i64::from(out_size) - lsb } else { lsb };
+                    if let Some(field) = subpiece_field(&fd.types, ct, byte_off, out_size)? {
+                        return Ok(field);
+                    }
+                }
+                // TypeUnion::findTruncation reads the field resolved for this op (unionresolve.cc)
+                Meta::Union => {
+                    return err("setcasts: findTruncation of a SUBPIECE of a union is not implemented in ghidra-rs yet")
+                }
+                _ => {}
             }
             let dt = facing(fd, out)?;
             Ok(if fd.types.meta(dt) != Meta::Unknown { dt } else { fd.types.base(out_size, Meta::Int) })
@@ -1057,6 +1093,35 @@ pub(crate) fn is_zext_cast(t: &TypeFactory, outtype: TypeId, intype: TypeId) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A piece of a structure has the type of the field it is exactly. Any other piece has none,
+    /// and every piece of a structure that holds bitfields, itself or in a field, fails.
+    #[test]
+    fn subpiece_of_a_structure() {
+        let mut t = TypeFactory::new();
+        let (i4, i2) = (t.base(4, Meta::Int), t.base(2, Meta::Int));
+        let mut record = |name: &str, size, fields: &[(u32, TypeId)], bits| {
+            let s = t.declare_aggregate(name, false, size, None);
+            if bits {
+                t.mark_bitfields(s);
+            }
+            t.set_fields(s, fields.iter().map(|&(at, ty)| (format!("f{at}"), at, ty)).collect());
+            s
+        };
+        let plain = record("plain", 8, &[(0, i4), (4, i2), (6, i2)], false);
+        let bits = record("bits", 8, &[(0, i4), (4, i2)], true);
+        let outer = record("outer", 12, &[(0, i4), (4, bits)], false);
+        let field = |ct, off, size| subpiece_field(&t, ct, off, size).ok();
+        // a whole field
+        assert_eq!((field(plain, 4, 2), field(plain, 0, 4)), (Some(Some(i2)), Some(Some(i4))));
+        // part of a field, two fields
+        assert_eq!((field(plain, 0, 2), field(plain, 4, 4)), (Some(None), Some(None)));
+        // any piece of a structure that holds bitfields: a whole plain field, the hole after
+        // the last one, part of a field, and the same of a structure with one in a field
+        for (ct, off, size) in [(bits, 0, 4), (bits, 6, 2), (bits, 0, 2), (outer, 4, 8), (outer, 0, 4)] {
+            assert_eq!(field(ct, off, size), None, "{off} {size}");
+        }
+    }
 
     #[test]
     fn cast_standard_rules() {

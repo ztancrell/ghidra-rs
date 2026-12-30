@@ -110,25 +110,32 @@ pub(crate) fn is_floating_point_op(opc: Opcode) -> bool {
     )
 }
 
-/// Port of `Datatype::isPrimitiveWhole`. The C++ looks into a struct or array whose first
-/// component fills it; that case is not ported and errors.
-fn primitive_whole(fd: &Funcdata, ty: super::super::types::TypeId) -> Result<bool> {
-    use super::super::types::Meta;
-    match fd.types.meta(ty) {
-        Meta::Array | Meta::Struct => err("isPrimitiveWhole of a struct or array not implemented in ghidra-rs yet"),
-        Meta::Union | Meta::PartialStruct => Ok(false),
-        _ => Ok(true),
-    }
-}
-
 /// The `isTypeLock() && !getType()->isPrimitiveWhole()` test of the `attemptMarking`s: a
 /// locked aggregate refuses.
 fn locked_non_primitive(fd: &Funcdata, whole: VarnodeId) -> Result<bool> {
     let v = fd.vn(whole);
     match v.ty {
-        Some(ty) if v.flags.has(VnFlags::TYPELOCK) => Ok(!primitive_whole(fd, ty)?),
+        Some(ty) if v.flags.has(VnFlags::TYPELOCK) => {
+            bitfields_unported(fd, ty)?;
+            Ok(!fd.types.is_primitive_whole(ty))
+        }
         _ => Ok(false),
     }
+}
+
+/// Stops for a type-locked structure that holds bitfields. It is not primitive whole, so the
+/// double-precision code would leave it alone. But the rules that make bitfield reads and writes
+/// of its shifts and masks do nothing here (`bitfield_transform`), and the C would differ from
+/// Ghidra's without a word.
+// lean: stops every function with such a locked value, even where no bitfield is touched.
+// Upgrade: the `RuleBitField` rules and their transforms (bitfield.cc)
+fn bitfields_unported(fd: &Funcdata, ty: super::super::types::TypeId) -> Result<()> {
+    if fd.types.holds_bitfields(ty) {
+        return err(
+            "double precision: a type-locked structure that holds bitfields (the RuleBitField rules, bitfield.cc) is not implemented in ghidra-rs yet",
+        );
+    }
+    Ok(())
 }
 
 /// `RuleDoubleIn::attemptMarking`: `vn`, the high SUBPIECE of an arithmetic result, and its
@@ -606,10 +613,18 @@ pub(crate) fn param_double(fd: &mut Funcdata, arch: &Arch) -> Result<i32> {
             }
         }
     }
+    Ok(count + param_double_locked(fd, arch.pointer_size())?)
+}
+
+/// The last part of `ActionParamDouble::apply` (coreaction.cc:1808): the parameters of the
+/// function's own locked prototype, with double precision on. `min_double_size` is the default
+/// size.
+fn param_double_locked(fd: &mut Funcdata, min_double_size: u32) -> Result<i32> {
+    let mut count = 0;
     let Some(locked) = fd.proto.locked.clone().filter(|_| fd.double_precis_on) else { return Ok(count) };
-    let min_double_size = arch.pointer_size();
     for p in &locked.inputs {
-        if !primitive_whole(fd, p.ty)? {
+        bitfields_unported(fd, p.ty)?;
+        if !fd.types.is_primitive_whole(p.ty) {
             continue;
         }
         let Some(st) = &p.storage else { continue };

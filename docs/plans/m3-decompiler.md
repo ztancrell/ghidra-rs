@@ -1064,7 +1064,8 @@ in "R5 slice 2", "5 silent differences with one cause, not traced".
   0x5cee30, 0x5d1dd0, 0x5da930, 0x5db590): all 5 are identical now with `r5s-lock.txt`.
 - `ActionParamDouble` (`rules/double/mod.rs`, `param_double`): the locked-function branch is
   ported (the half-size SUBPIECEs of a primitive locked parameter of at least the default size
-  get `precislo` / `precishi`, with `Datatype::isPrimitiveWhole` as `primitive_whole`); the
+  get `precislo` / `precishi`, with `Datatype::isPrimitiveWhole` as `TypeFactory::is_primitive_whole`;
+  Superseded, 2026-12-29: "as `primitive_whole`", a second copy in this file); the
   join search runs only for a call with neither trials nor a locked prototype; the first branch
   (splitting a stack trial that is a PIECE: `checkInputSplit`, `ParamActive::splitTrial`) is a
   loud error. Still erroring: the join itself (`checkInputJoin` / `doInputJoin`). Superseded

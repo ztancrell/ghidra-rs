@@ -791,6 +791,44 @@ impl TypeFactory {
         }
     }
 
+    /// Port of `Datatype::isPrimitiveWhole` (type.cc:383): a type without components, or an
+    /// array or structure whose first component fills it and is such a type itself.
+    pub(crate) fn is_primitive_whole(&self, mut id: TypeId) -> bool {
+        while self.is_piece_structured(id) {
+            // only an array or a structure is looked into (type.cc:387): a union or a partial
+            // structure is never whole, and none of its fields is asked for
+            if !matches!(self.meta(id), Meta::Array | Meta::Struct) {
+                return false;
+            }
+            match self.first_field(id) {
+                Some((_, first)) if self.size(first) == self.size(id) => id = first,
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// Port of `TypeStruct::getFieldIter` (type.cc:1778): the field of the structure `id`
+    /// holding byte `off`: its name, offset and type.
+    pub(crate) fn field_at(&self, id: TypeId, off: i64) -> Option<&(String, u32, TypeId)> {
+        self.ask(id);
+        let Kind::Fields(fields) = &self.get(id).kind else { return None };
+        let (mut min, mut max) = (0i64, fields.len() as i64 - 1);
+        while min <= max {
+            let mid = (min + max) / 2;
+            let field = &fields[mid as usize];
+            let foff = i64::from(field.1);
+            if foff > off {
+                max = mid - 1;
+            } else if foff + i64::from(self.size(field.2)) > off {
+                return Some(field);
+            } else {
+                min = mid + 1;
+            }
+        }
+        None
+    }
+
     /// `TypeFactory::getTypeArray`: `count` elements of the element's align size.
     pub(crate) fn array_of(&mut self, elem: TypeId, count: u32) -> Result<TypeId, String> {
         let elem = self.stripped(elem).unwrap_or(elem); // type.cc:4407
@@ -1046,6 +1084,23 @@ impl TypeFactory {
         self.bitfields.contains(&id)
     }
 
+    /// `Datatype::hasBitfields` of a structure: it has bitfields itself, or a field that is a
+    /// structure holding some. The C++ passes the flag up through a structure's own fields only
+    /// (`TypeStruct::decodeField`, type.cc:2061, and :2339), and `collectBitFields` goes into
+    /// nested structures only (type.cc:1747): never through an array or a union. A union never
+    /// has the flag (`TypeUnion::decodeFields`, type.cc:2371), also when the facts mark one.
+    pub(crate) fn holds_bitfields(&self, id: TypeId) -> bool {
+        if self.meta(id) != Meta::Struct {
+            return false;
+        }
+        if self.has_bitfields(id) {
+            return true;
+        }
+        self.ask(id);
+        let Kind::Fields(fields) = &self.get(id).kind else { return false };
+        fields.iter().any(|f| self.meta(f.2) == Meta::Struct && self.holds_bitfields(f.2))
+    }
+
     /// `TypeFactory::decodeEnum` for an enumeration of `size` bytes: each value in its bytes.
     pub(crate) fn enumeration_sized(
         &mut self,
@@ -1082,6 +1137,71 @@ mod tests {
         let p = f.pointer(4, s1, 1);
         let pp = f.pointer(4, p, 1);
         assert!(f.needs_resolution(p) && !f.needs_resolution(pp));
+    }
+
+    /// `Datatype::isPrimitiveWhole`: a structure or array as large as its first component is
+    /// that component; a union, a partial structure and one of several components are not whole.
+    #[test]
+    fn primitive_whole() {
+        let mut f = TypeFactory::new();
+        let (i4, i8) = (f.base(4, Meta::Int), f.base(8, Meta::Int));
+        let pair = f.aggregate("pair", false, vec![("a".into(), i4), ("b".into(), i4)]).unwrap();
+        let wrap = f.aggregate("wrap", false, vec![("a".into(), i8)]).unwrap();
+        let wrap2 = f.aggregate("wrap2", false, vec![("w".into(), wrap)]).unwrap();
+        let holds_pair = f.aggregate("holds_pair", false, vec![("p".into(), pair)]).unwrap();
+        let u = f.aggregate("u", true, vec![("a".into(), i8)]).unwrap();
+        let (one, four) = (f.array_of(wrap, 1).unwrap(), f.array_of(i4, 4).unwrap());
+        let part = f.partial_struct(four, 4, 8);
+        for whole in [i8, wrap, wrap2, one] {
+            assert!(f.is_primitive_whole(whole), "{}", f.print_raw(whole));
+        }
+        for pieces in [pair, holds_pair, u, four, part] {
+            assert!(!f.is_primitive_whole(pieces), "{}", f.print_raw(pieces));
+        }
+    }
+
+    /// `Datatype::isPrimitiveWhole` asks for the first field of a structure only: a union whose
+    /// fields could not be read is not whole, whatever they are.
+    #[test]
+    fn primitive_whole_of_an_unread_type() {
+        let mut f = TypeFactory::new();
+        let [u, s] = [("U", true, 1), ("S", false, 2)].map(|(name, union, id)| {
+            let t = f.declare_aggregate(name, union, 8, Some(id));
+            f.mark_unread(t, name);
+            t
+        });
+        assert!(!f.is_primitive_whole(u));
+        assert_eq!(f.missed(), None);
+        assert!(!f.is_primitive_whole(s));
+        assert_eq!(f.missed(), Some("S"));
+    }
+
+    /// A structure holds bitfields through its fields that are structures, not through an array
+    /// or a union (type.cc:2061, :1747).
+    #[test]
+    fn holds_bitfields_through_structures_only() {
+        let mut f = TypeFactory::new();
+        let i4 = f.base(4, Meta::Int);
+        let bits = f.declare_aggregate("bits", false, 8, None);
+        f.mark_bitfields(bits);
+        f.set_fields(bits, vec![("a".into(), 0, i4)]);
+        let arr = f.array_of(bits, 2).unwrap();
+        let un = f.aggregate("un", true, vec![("b".into(), bits), ("i".into(), i4)]).unwrap();
+        let nested = f.aggregate("nested", false, vec![("i".into(), i4), ("b".into(), bits)]).unwrap();
+        let deep = f.aggregate("deep", false, vec![("n".into(), nested)]).unwrap();
+        let by_array = f.aggregate("by_array", false, vec![("a".into(), arr)]).unwrap();
+        let by_union = f.aggregate("by_union", false, vec![("u".into(), un)]).unwrap();
+        // a union the facts mark as having a bitfield of its own
+        let marked = f.declare_aggregate("marked", true, 4, None);
+        f.mark_bitfields(marked);
+        f.set_fields(marked, vec![("a".into(), 0, i4)]);
+        let by_marked = f.aggregate("by_marked", false, vec![("u".into(), marked)]).unwrap();
+        for holds in [bits, nested, deep] {
+            assert!(f.holds_bitfields(holds), "{}", f.print_raw(holds));
+        }
+        for none in [i4, arr, un, by_array, by_union, marked, by_marked] {
+            assert!(!f.holds_bitfields(none), "{}", f.print_raw(none));
+        }
     }
 
     /// TypePartialStruct: a piece of a piece is a piece of the parent, its components are the

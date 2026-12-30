@@ -125,3 +125,53 @@ fn shift_amounts_must_add_up_to_the_piece() {
     assert!(f(c29).verify_shift_amount(&fd));
     assert!(!f(c28).verify_shift_amount(&fd));
 }
+
+/// A locked parameter that is a structure holding bitfields stops `ActionParamDouble`, and a
+/// type-locked whole of it stops the marking: its shifts and masks stay as they are here, where
+/// Ghidra prints the bitfield (`RuleBitFieldIn`). The same structure without bitfields is only
+/// left alone.
+#[test]
+fn a_locked_structure_with_bitfields_stops() {
+    use crate::decomp::locked::{Locked, Param};
+    use crate::decomp::types::Meta;
+    let mut fd = Funcdata::new(0x1000);
+    let (i4, void) = (fd.types.base(4, Meta::Int), fd.types.base(0, Meta::Void));
+    let [plain, bits] = [false, true].map(|bitfields| {
+        let s = fd.types.declare_aggregate(if bitfields { "bits" } else { "plain" }, false, 8, None);
+        let mut fields = vec![("a".to_string(), 0, i4)];
+        if bitfields {
+            fd.types.mark_bitfields(s);
+        } else {
+            fields.push(("b".to_string(), 4, i4));
+        }
+        fd.types.set_fields(s, fields);
+        s
+    });
+    // the parameter is read by a shift and a mask only: no SUBPIECE
+    let x = input(&mut fd, 8, 0);
+    let c = fd.new_constant(4, 32);
+    let (_, high) = op(&mut fd, IntRight, &[x, c], 8, 0x10);
+    let mask = fd.new_constant(8, 7);
+    op(&mut fd, IntAnd, &[high, mask], 8, 0x20);
+    let param = |ty| Param { name: "a".into(), storage: None, ty, name_locked: false, hidden_ret: false };
+    let lock = |fd: &mut Funcdata, ty| {
+        let (inputs, output) = (vec![param(ty)], param(void));
+        fd.proto.locked = Some(Box::new(Locked { inputs, output, dotdotdot: false, output_size_locked: false }));
+    };
+    lock(&mut fd, bits);
+    // double precision off: the branch is not taken, as in the C++
+    assert_eq!(param_double_locked(&mut fd, 8).unwrap(), 0);
+    fd.double_precis_on = true;
+    let stopped = param_double_locked(&mut fd, 8).unwrap_err();
+    assert!(stopped.0.contains("holds bitfields"), "{}", stopped.0);
+    lock(&mut fd, plain);
+    assert_eq!(param_double_locked(&mut fd, 8).unwrap(), 0);
+    // a type-locked whole read through its halves
+    let (_, _, hop, hi) = split_mult(&mut fd, 0x100);
+    let w = fd.op(hop).ins[0];
+    fd.vn_set(w, VnFlags::TYPELOCK);
+    fd.vn_mut(w).ty = Some(bits);
+    assert!(double_in_marking(&mut fd, hi, hop).is_err());
+    fd.vn_mut(w).ty = Some(plain);
+    assert_eq!(double_in_marking(&mut fd, hi, hop).unwrap(), 0);
+}

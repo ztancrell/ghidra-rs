@@ -155,4 +155,35 @@ parse line extern void trace(s8 a, s12 b, s3 c, char *d);
 load function trace
 decompile
 print C
+map function 0x0001800126e0 swap2
+map function 0x000180003df0 high
+parse line struct w8 { int8 a; };
+parse line struct n8 { s8 a; };
+parse line struct a8 { int4 a[2]; };
+parse line union u8 { int8 a; float8 b; };
+parse line extern uint2 swap2(s8 a);
+load function swap2
+decompile
+print C
+parse line extern void trace(w8 a, s12 b, s3 c, char *d);
+load function trace
+decompile
+print C
+parse line extern void trace(n8 a, s12 b, s3 c, char *d);
+load function trace
+decompile
+print C
+parse line extern void trace(a8 a, s12 b, s3 c, char *d);
+load function trace
+decompile
+print C
+parse line extern void trace(u8 a, s12 b, s3 c, char *d);
+load function trace
+decompile
+print C
+parse line extern void trace(s8 a, s12 b, s3 c, char *d);
+parse line extern int4 high(int8 a, s8 b, int8 c, int8 d);
+load function high
+decompile
+print C
 quit
