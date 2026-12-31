@@ -158,7 +158,7 @@ fn bitfields<T: Clone>(run: Vec<Member<T>>, out: &mut Vec<Member<T>>) {
 }
 
 /// The components of the items of a container at `base`, and the containers in it.
-fn components<T: Clone>(items: Items<T>, base: u32, union: bool, room: &mut usize) -> Vec<Member<T>> {
+fn components<T: Clone>(items: Items<T>, base: u32, union: bool, pointer: u32, room: &mut usize) -> Vec<Member<T>> {
     let mut out = Vec::new();
     for ((at, _), item) in items.at {
         match item {
@@ -172,7 +172,7 @@ fn components<T: Clone>(items: Items<T>, base: u32, union: bool, room: &mut usiz
             }
             Item::Union(_, all) => {
                 let suffix = if union { format!("_u_{}", out.len()) } else { format!("_u_{}", at - base) };
-                out.push(container(alternatives(all, at, room), at - base, true, suffix, room));
+                out.push(container(alternatives(all, at, pointer, room), at - base, true, suffix, pointer, room));
             }
         }
     }
@@ -180,15 +180,15 @@ fn components<T: Clone>(items: Items<T>, base: u32, union: bool, room: &mut usiz
 }
 
 /// The components of a union: the lone member of an alternative, or a structure of its members.
-fn alternatives<T: Clone>(all: Vec<Items<T>>, base: u32, room: &mut usize) -> Vec<Member<T>> {
+fn alternatives<T: Clone>(all: Vec<Items<T>>, base: u32, pointer: u32, room: &mut usize) -> Vec<Member<T>> {
     let mut out: Vec<Member<T>> = Vec::new();
     for items in all {
-        let mut of = components(items, base, true, room);
+        let mut of = components(items, base, true, pointer, room);
         if of.len() == 1 && of[0].offset == 0 {
             out.append(&mut of);
         } else {
             let suffix = format!("_s_{}", out.len());
-            out.push(container(of, 0, false, suffix, room));
+            out.push(container(of, 0, false, suffix, pointer, room));
         }
     }
     out
@@ -200,12 +200,13 @@ fn container<T: Clone>(
     offset: u32,
     union: bool,
     suffix: String,
+    pointer: u32,
     room: &mut usize,
 ) -> Member<T> {
     let end = members.iter().map(|m| m.offset.saturating_add(m.len)).max().unwrap_or(1);
     let align = members.iter().map(|m| m.align).max().unwrap_or(1);
     let len = align_up(end, align);
-    let made = finish(members, len, union, suffix, room);
+    let made = finish(members, len, union, suffix, pointer, room);
     Member { offset, len: made.len, align: made.align, name: None, ty: Ty::Made(Box::new(made)), bits: None }
 }
 
@@ -226,7 +227,14 @@ fn packed<T>(members: &[Member<T>], union: bool, pack: u32) -> Option<(u32, u32)
 }
 
 /// `DefaultCompositeMember.finalizeDataType` and `CompositeAlignmentHelper.alignComposite`.
-fn finish<T: Clone>(mut members: Vec<Member<T>>, len: u32, union: bool, suffix: String, room: &mut usize) -> Layout<T> {
+fn finish<T: Clone>(
+    mut members: Vec<Member<T>>,
+    len: u32,
+    union: bool,
+    suffix: String,
+    pointer: u32,
+    room: &mut usize,
+) -> Layout<T> {
     if union {
         if members.iter().all(|m| m.len < len && align_up(m.len, m.align) < len) {
             members.push(Member {
@@ -239,16 +247,16 @@ fn finish<T: Clone>(mut members: Vec<Member<T>>, len: u32, union: bool, suffix: 
             });
         }
     } else {
-        members = pad(members, room);
+        members = pad(members, pointer, room);
     }
     let padded = members.iter().any(|m| matches!(m.ty, Ty::Padding(_)));
-    let natural = members.iter().map(|m| m.align).max().unwrap_or(1);
-    /// `DataOrganization.getMachineAlignment` of 32-bit Windows
-    const MACHINE: u32 = 8;
+    // of the members without the padding, as Java has it
+    // `DataOrganization.getMachineAlignment` of x86-64-win.cspec and x86win.cspec
+    let machine = if pointer == 8 { 2 } else { 8 };
     match packed(&members, union, u32::MAX) {
         Some((n, align)) if n == len => return Layout { union, suffix, len, align, packed: true, members },
-        Some((n, _)) if align_up(n, MACHINE) == len => {
-            return Layout { union, suffix, len, align: MACHINE, packed: true, members };
+        Some((n, _)) if align_up(n, machine) == len => {
+            return Layout { union, suffix, len, align: machine, packed: true, members };
         }
         _ => {}
     }
@@ -256,21 +264,30 @@ fn finish<T: Clone>(mut members: Vec<Member<T>>, len: u32, union: bool, suffix: 
     if !padded && packed(&members, union, 1).is_some_and(|(n, _)| n == len) {
         return Layout { union, suffix, len, align: 1, packed: true, members };
     }
-    Layout { union, suffix, len, align: natural, packed: false, members }
+    let align = members.iter().map(|m| m.align).max().unwrap_or(1);
+    Layout { union, suffix, len, align, packed: false, members }
 }
 
 /// The members with `_padding_` in the room before one that its alignment does not account for.
-fn pad<T>(members: Vec<Member<T>>, room: &mut usize) -> Vec<Member<T>> {
+fn pad<T>(members: Vec<Member<T>>, pointer: u32, room: &mut usize) -> Vec<Member<T>> {
     let (mut out, mut end) = (Vec::with_capacity(members.len()), 0u32);
     for m in members {
         // lean: 256 integers at most: the padding of a longer gap is dropped with the rest (`finish`
         // cannot give the type its length then). Java has no such limit. Upgrade: an array
         if m.offset > align_up(end, m.align) && m.offset - end <= 1024 && *room >= 1024 {
             while end < m.offset {
-                // the largest integer up to a pointer that is aligned there and fits
-                let n = [4u32, 2, 1].into_iter().find(|n| end % n == 0 && end + n <= m.offset).unwrap_or(1);
+                // the largest integer up to a pointer that fits at the next offset of its alignment
+                // (`getPaddingDataType`)
+                // lean: Java also takes integers of 3, 5, 6 and 7 bytes. Upgrade: `int3` and its kin in
+                // `gdt::protos`
+                let (at, n) = [8u32, 4, 2]
+                    .into_iter()
+                    .filter(|n| *n <= pointer)
+                    .map(|n| (align_up(end, n), n))
+                    .find(|(at, n)| at + n <= m.offset)
+                    .unwrap_or((end, 1));
                 out.push(Member {
-                    offset: end,
+                    offset: at,
                     len: n,
                     align: n,
                     name: Some("_padding_".into()),
@@ -278,7 +295,7 @@ fn pad<T>(members: Vec<Member<T>>, room: &mut usize) -> Vec<Member<T>> {
                     bits: None,
                 });
                 *room -= 1;
-                end += n;
+                end = at + n;
             }
         }
         end = end.max(m.offset.saturating_add(m.len));
@@ -288,8 +305,8 @@ fn pad<T>(members: Vec<Member<T>>, room: &mut usize) -> Vec<Member<T>> {
 }
 
 /// The layout of a type of `len` bytes with these members, in the order of its record.
-/// `room`: the paddings there may still be.
-pub fn layout<T: Clone>(members: Vec<Member<T>>, len: u32, union: bool, room: &mut usize) -> Layout<T> {
+/// `pointer`: the bytes of the program's pointers. `room`: the paddings there may still be.
+pub fn layout<T: Clone>(members: Vec<Member<T>>, len: u32, union: bool, pointer: u32, room: &mut usize) -> Layout<T> {
     let members = if union {
         // a member that is not at the start belongs to a structure with the one before it
         let mut all: Vec<Items<T>> = Vec::new();
@@ -299,13 +316,13 @@ pub fn layout<T: Clone>(members: Vec<Member<T>>, len: u32, union: bool, room: &m
                 _ => all.push(Items::one(m)),
             }
         }
-        alternatives(all, 0, room)
+        alternatives(all, 0, pointer, room)
     } else {
         let mut items = Items::new();
         members.into_iter().for_each(|m| items.add(m, 0));
-        components(items, 0, false, room)
+        components(items, 0, false, pointer, room)
     };
-    finish(members, len, union, String::new(), room)
+    finish(members, len, union, String::new(), pointer, room)
 }
 
 #[cfg(test)]
@@ -313,7 +330,7 @@ mod tests {
     use super::*;
 
     fn layout(members: Vec<Member<u8>>, len: u32, union: bool) -> Layout<u8> {
-        super::layout(members, len, union, &mut 5000)
+        super::layout(members, len, union, 4, &mut 5000)
     }
 
     fn m(name: &str, offset: u32, len: u32) -> Member<u8> {

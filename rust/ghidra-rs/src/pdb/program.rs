@@ -909,8 +909,12 @@ impl Types {
     fn shape(&mut self, ty: usize, slots: &[u8]) -> Made {
         let (mut components, mut offset, mut align) = (Vec::with_capacity(slots.len()), 0, 1);
         for (i, s) in slots.iter().enumerate() {
-            // CV_VTS_near32 (5): a pointer; CV_VTS_near (0) and the others: two bytes
-            let slot = if *s == 5 { self.pointer(UNDEFINED, -1) } else { self.undefined(2) };
+            // CV_VTS_near32 (5): four bytes, a pointer where one has four; CV_VTS_near (0) and the others: two
+            let slot = match (*s, self.wide) {
+                (5, false) => self.pointer(UNDEFINED, -1),
+                (5, true) => self.undefined(4),
+                _ => self.undefined(2),
+            };
             let length = slot.len as i32;
             components.push(Component { ordinal: i as i32, offset, length, name: None, ty: slot.id, bitfield: None });
             offset += length;
@@ -1004,7 +1008,8 @@ impl Types {
                 bits,
             });
         }
-        let made_layout = layout::layout(members, size, d.kind == UdtKind::Union, &mut self.room.members);
+        let pointer = if self.wide { 8 } else { 4 };
+        let made_layout = layout::layout(members, size, d.kind == UdtKind::Union, pointer, &mut self.room.members);
         let align = made_layout.align;
         if new {
             let category = self.category_of(namespace);

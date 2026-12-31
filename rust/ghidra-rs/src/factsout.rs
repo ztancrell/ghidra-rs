@@ -545,8 +545,6 @@ pub(crate) fn ensure_name_length(name: &str) -> String {
 /// The type records of the RTTI analyzer's structures, by name, id and record: the ones Java makes
 /// with `MSDataTypeUtils` and the `getDataType` of each model, in a program with 4-byte pointers.
 /// The ids are this file's own, clear of the archives'.
-// lean: 32-bit only; in a 64-bit program `rtti_data` has none of it derived. Upgrade: its image-base
-// offsets (`ImageBaseOffset32`) and its packing of 8
 const RTTI_TYPES: [(&str, &str, &str); 9] = [
     (
         "TypeDescriptor",
@@ -619,15 +617,95 @@ const RTTI_TYPES: [(&str, &str, &str); 9] = [
     ),
 ];
 
-/// `DWORD` of `RTTI_TYPES`
+/// `RTTI_TYPES` in a program with 8-byte pointers, where the structures of `RTTIDataType` refer to each other by
+/// image-base offsets (`ImageBaseOffset32DataType`, `IBO32DataType`). `ImageBaseOffset32` is a built-in, with
+/// Java's id.
+const RTTI_TYPES64: [(&str, &str, &str); 11] = [
+    (
+        "TypeDescriptor",
+        "de00000000000010",
+        "<type name=\"TypeDescriptor\" id=\"0xde00000000000010\" metatype=\"struct\" size=\"16\" alignment=\"8\">\
+         <field name=\"pVFTable\" offset=\"0\"><type name=\"\" metatype=\"ptr\" size=\"8\"><void/></type></field>\
+         <field name=\"spare\" offset=\"8\"><type name=\"\" metatype=\"ptr\" size=\"8\"><void/></type></field></type>",
+    ),
+    (
+        "_s__RTTICompleteObjectLocator",
+        "de00000000000011",
+        "<type name=\"_s__RTTICompleteObjectLocator\" id=\"0xde00000000000011\" metatype=\"struct\" size=\"20\" \
+         alignment=\"4\"><field name=\"signature\" offset=\"0\">DWORD</field><field name=\"offset\" offset=\"4\">DWORD\
+         </field><field name=\"cdOffset\" offset=\"8\">DWORD</field><field name=\"pTypeDescriptor\" offset=\"12\">\
+         <typeref name=\"ImageBaseOffset32\" id=\"0xc00000000000008c\"/></field><field name=\"pClassDescriptor\" offset=\"16\">\
+         <typeref name=\"ImageBaseOffset32\" id=\"0xc00000000000008c\"/></field></type>",
+    ),
+    (
+        "_s__RTTIClassHierarchyDescriptor",
+        "de00000000000012",
+        "<type name=\"_s__RTTIClassHierarchyDescriptor\" id=\"0xde00000000000012\" metatype=\"struct\" size=\"16\" \
+         alignment=\"4\"><field name=\"signature\" offset=\"0\">DWORD</field><field name=\"attributes\" offset=\"4\">DWORD\
+         </field><field name=\"numBaseClasses\" offset=\"8\">DWORD</field><field name=\"pBaseClassArray\" offset=\"12\">\
+         <typeref name=\"RTTIBaseClassDescriptor *32 __((image-base-relative)) *32 __((image-base-relative))\" \
+         id=\"0xde0000000000001a\"/></field></type>",
+    ),
+    (
+        "_s__RTTIBaseClassDescriptor",
+        "de00000000000013",
+        "<type name=\"_s__RTTIBaseClassDescriptor\" id=\"0xde00000000000013\" metatype=\"struct\" size=\"28\" \
+         alignment=\"4\"><field name=\"pTypeDescriptor\" offset=\"0\">\
+         <typeref name=\"ImageBaseOffset32\" id=\"0xc00000000000008c\"/></field><field name=\"numContainedBases\" \
+         offset=\"4\">DWORD</field><field name=\"where\" offset=\"8\"><typeref name=\"PMD\" id=\"0xde00000000000017\"/>\
+         </field><field name=\"attributes\" offset=\"20\">DWORD</field><field name=\"pClassHierarchyDescriptor\" \
+         offset=\"24\"><typeref name=\"ImageBaseOffset32\" id=\"0xc00000000000008c\"/></field></type>",
+    ),
+    RTTI_TYPES[4],
+    RTTI_TYPES[5],
+    RTTI_TYPES[6],
+    (
+        "PMD",
+        "de00000000000017",
+        "<type name=\"PMD\" id=\"0xde00000000000017\" metatype=\"struct\" size=\"12\" alignment=\"4\">\
+         <field name=\"mdisp\" offset=\"0\"><type name=\"int\" id=\"0xc000000000000099\" metatype=\"int\" size=\"4\"/>\
+         </field><field name=\"pdisp\" offset=\"4\"><type name=\"int\" id=\"0xc000000000000099\" metatype=\"int\" \
+         size=\"4\"/></field><field name=\"vdisp\" offset=\"8\"><type name=\"int\" id=\"0xc000000000000099\" \
+         metatype=\"int\" size=\"4\"/></field></type>",
+    ),
+    (
+        "ImageBaseOffset32",
+        "c00000000000008c",
+        "<def name=\"ImageBaseOffset32\" id=\"0xc00000000000008c\">\
+         <typeref name=\"undefined4\" id=\"0xc0000000000000c0\"/></def>",
+    ),
+    (
+        "RTTIBaseClassDescriptor *32 __((image-base-relative))",
+        "de00000000000019",
+        "<def name=\"RTTIBaseClassDescriptor *32 __((image-base-relative))\" id=\"0xde00000000000019\">\
+         <typeref name=\"undefined4\" id=\"0xc0000000000000c0\"/></def>",
+    ),
+    (
+        "RTTIBaseClassDescriptor *32 __((image-base-relative)) *32 __((image-base-relative))",
+        "de0000000000001a",
+        "<def name=\"RTTIBaseClassDescriptor *32 __((image-base-relative)) *32 __((image-base-relative))\" \
+         id=\"0xde0000000000001a\"><typeref name=\"undefined4\" id=\"0xc0000000000000c0\"/></def>",
+    ),
+];
+
+/// The records of the RTTI analyzer's structures in a program whose pointers have `ptr` bytes.
+fn rtti_types(ptr: u64) -> &'static [(&'static str, &'static str, &'static str)] {
+    if ptr == 8 {
+        &RTTI_TYPES64
+    } else {
+        &RTTI_TYPES
+    }
+}
+
+/// `DWORD` of both
 const DWORD: &str = "<type name=\"dword\" id=\"0xc00000000000007f\" metatype=\"uint\" size=\"4\"/>";
 
 /// `char` as the name behind a type descriptor has it: the type itself, in Java's records
 const CHAR: &str = "<type name=\"char\" id=\"0xc00000000000007b\" metatype=\"int\" size=\"1\" char=\"true\"/>";
 
-/// `<typeref>` of one of `RTTI_TYPES`.
-fn rtti_typeref(name: &str) -> String {
-    let id = RTTI_TYPES.iter().find(|t| t.0 == name).map_or("0", |t| t.1);
+/// `<typeref>` of one of `rtti_types`.
+fn rtti_typeref(name: &str, ptr: u64) -> String {
+    let id = rtti_types(ptr).iter().find(|t| t.0 == name).map_or("0", |t| t.1);
     format!("<typeref name=\"{name}\" id=\"0x{id}\"/>")
 }
 
@@ -646,8 +724,8 @@ struct RttiData {
 /// The data the RTTI analyzer lays down (`Analysis::rtti`), with its symbols in the namespaces of the
 /// classes. The name behind a type descriptor and the zero behind a vftable have no symbol of their
 /// own: they get the label of their data-type (`s_<text>_<address>`, `PTR_<address>`), as Java's
-/// dynamic symbols. `Err`: a class whose name is not derived (`mdmang::microsoft_demangle_type`),
-/// data without a symbol, and all of it in a 64-bit program (`RTTI_TYPES`).
+/// dynamic symbols. `Err`: a class whose name is not derived (`mdmang::microsoft_demangle_type`), and
+/// data without a symbol.
 fn rtti_data(img: &Image, an: &Analysis, pointer: &str) -> BTreeMap<u64, Result<RttiData, ()>> {
     use crate::analysis::rtti::Kind;
     let ptr = u64::from(img.ptr_size());
@@ -661,22 +739,27 @@ fn rtti_data(img: &Image, an: &Analysis, pointer: &str) -> BTreeMap<u64, Result<
     for (&a, &kind) in &an.rtti.data {
         let size = kind.size(ptr);
         let ty = match kind {
-            Kind::TypeDescriptor => rtti_typeref("TypeDescriptor"),
+            Kind::TypeDescriptor => rtti_typeref("TypeDescriptor", ptr),
             Kind::TypeName(n) => array(CHAR, n, size),
-            Kind::CompleteObjectLocator => rtti_typeref("RTTICompleteObjectLocator"),
-            Kind::ClassHierarchyDescriptor => rtti_typeref("RTTIClassHierarchyDescriptor"),
+            Kind::CompleteObjectLocator => rtti_typeref("RTTICompleteObjectLocator", ptr),
+            Kind::ClassHierarchyDescriptor => rtti_typeref("RTTIClassHierarchyDescriptor", ptr),
             Kind::BaseClassArray(n) => {
-                let to = rtti_typeref("RTTIBaseClassDescriptor");
-                array(&format!("<type name=\"\" metatype=\"ptr\" size=\"4\">{to}</type>"), n, size)
+                let of = match ptr {
+                    8 => rtti_typeref("RTTIBaseClassDescriptor *32 __((image-base-relative))", ptr),
+                    _ => format!(
+                        "<type name=\"\" metatype=\"ptr\" size=\"4\">{}</type>",
+                        rtti_typeref("RTTIBaseClassDescriptor", ptr)
+                    ),
+                };
+                array(&of, n, size)
             }
-            Kind::BaseClassDescriptor => rtti_typeref("RTTIBaseClassDescriptor"),
+            Kind::BaseClassDescriptor => rtti_typeref("RTTIBaseClassDescriptor", ptr),
             Kind::VfTable(n) => array(pointer, n, size),
             Kind::Pointer => pointer.to_string(),
         };
         let label = an.rtti.labels.get(&a).and_then(|l| l.last());
         let mut string = None;
         let rec = match (label, kind) {
-            _ if ptr == 8 => Err(()),
             (Some(l), _) if !underived.contains(&l.ns) => Ok((l.name.clone(), an.rtti.namespaces[l.ns].clone())),
             (None, Kind::TypeName(_)) => {
                 let text = img.block_of(a).map_or(&[][..], |s| &s.data[(a - s.addr) as usize..]);
@@ -697,16 +780,21 @@ fn rtti_data(img: &Image, an: &Analysis, pointer: &str) -> BTreeMap<u64, Result<
 /// where a global or a C symbol has the address too. Any name of the PDB stays where the analyzer makes no
 /// symbol (`CreateVfTableBackgroundCmd.createTableTerminator`), and on a type descriptor one that has the
 /// analyzer's name in it, in the namespace of the class (`EHDataTypeUtilities.createSymbolIfNeeded`).
+// `arch`: as `ms_arch`.
 // lean: not on a class whose own name is not derived, whose record has no type here. Upgrade: `rtti_data` keeps it
-fn public_names(rtti: &mut BTreeMap<u64, Result<RttiData, ()>>, debug: &BTreeMap<u64, crate::pdb::applied::Data>) {
+fn public_names(
+    rtti: &mut BTreeMap<u64, Result<RttiData, ()>>,
+    debug: &BTreeMap<u64, crate::pdb::applied::Data>,
+    arch: u32,
+) {
     for (a, rec) in rtti.iter_mut() {
         let (Ok(rec), Some(d)) = (rec, debug.get(a)) else { continue };
         let demangled = d.mangled.as_ref().and_then(|raw| {
-            let (ns, name) = pdb_data_name(&PdbName::Raw(raw.clone()), None, 32);
+            let (ns, name) = pdb_data_name(&PdbName::Raw(raw.clone()), None, arch);
             (name != *raw).then_some((ns, name))
         });
         let kept = || {
-            let (ns, name) = pdb_data_name(&d.name, None, 32);
+            let (ns, name) = pdb_data_name(&d.name, None, arch);
             let same = rec.name.ends_with("RTTI_Type_Descriptor") && ns == rec.ns && name.contains(&rec.name);
             (rec.dynamic || same).then_some((ns, name))
         };
@@ -2398,11 +2486,8 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         }
         let proto = sig.as_ref().and_then(|s| s.as_ref().ok()).copied();
         let noreturn = noreturn || proto.is_some_and(|p| p.0.noreturn);
-        // lean: a signature of the PDB is written with 4-byte pointers, so in a 64-bit program its function
-        // is not derived. Upgrade: `pdb::applied` for 64 bits
         let signed = img.pdb.as_deref().and_then(|p| p.functions.get(&f)).and_then(|d| d.signature.as_ref());
-        let debug = signed.filter(|_| ex.ptr == 4);
-        let xml = match debug {
+        let xml = match signed {
             Some(Ok(text)) => ex.pdb_function_xml(text, &shown, f, size, noreturn, &locals),
             _ => ex.function_xml(&shown, f, size, purge, noreturn, &locals, archive_proto, proto),
         };
@@ -2475,7 +2560,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
             }
         }
         if (dw.is_some() && !dwarf_ok)
-            || signed.is_some_and(|d| ex.ptr == 8 || d.is_err() || types_ok.is_err())
+            || signed.is_some_and(|d| d.is_err() || types_ok.is_err())
             || (dw.is_none() && func.underived)
             || def.is_err()
             || (!img.is_elf() && loader.is_err())
@@ -2695,7 +2780,7 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         ranges.filter(|r| img.block_of(r.0).is_some()).partition(|r| under_rtti(an, ex.ptr, *r))
     });
     if let Some(debug) = debug {
-        public_names(&mut rtti, debug);
+        public_names(&mut rtti, debug, 8 * img.ptr_size());
         let clear = |a: u64, end: u64| {
             let next = typed.partition_point(|r| r.0 < end);
             next == 0 || typed[next - 1].1 <= a
@@ -2760,15 +2845,14 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
         let debug = debug.and_then(|d| d.get(&a));
         let of_type =
             debug.and_then(|d| Some((d, d.ty.as_ref()?))).filter(|(_, t)| !under_rtti(an, ex.ptr, (a, a + t.1)));
-        if let Some((_, (_, size))) = of_type.filter(|_| ex.ptr == 8) {
-            // the types of the PDB are written with 4-byte pointers, as its signatures
-            covered = a + (*size).max(1);
-            ex.underived.insert((a, Underived::Data(covered - 1)));
-            defined.push((a, covered));
-            continue;
-        }
         if let Some((d, (ty, size))) = of_type {
             if ex.note_types(ty).is_err() {
+                if ex.ptr == 8 {
+                    covered = a + (*size).max(1);
+                    ex.underived.insert((a, Underived::Data(covered - 1)));
+                    defined.push((a, covered));
+                    continue;
+                }
                 ex.underived.insert((a, Underived::Label));
             }
             let (ns, name) = pdb_data_name(&d.name, None, 8 * img.ptr_size());
@@ -2945,8 +3029,8 @@ pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mu
     if !ex.types.contains(UNDEFINED.0) {
         writeln!(out, "type\t{}\t{}", UNDEFINED.0, UNDEFINED.1)?;
     }
-    if !rtti.is_empty() && ex.ptr == 4 {
-        for (_, id, rec) in RTTI_TYPES {
+    if !rtti.is_empty() {
+        for (_, id, rec) in rtti_types(ex.ptr) {
             writeln!(out, "type\t{id}\t{}", rec.replace("DWORD", DWORD))?;
         }
     }
@@ -3080,6 +3164,8 @@ mod tests {
         pdb.functions.extend(entry.map(|n| (0x1_4000_1000, function(n))));
         pdb.functions.insert(0x1_4000_1010, function(PdbName::Raw("Vec@@16".into())));
         let ty = Some(("<typeref name=\"node\" id=\"0x1\"/>".to_string(), 16));
+        let record = "<type name=\"node\" id=\"0x1\" metatype=\"struct\" size=\"16\" alignment=\"8\"/>";
+        pdb.types.insert("1".into(), Ok(record.into()));
         let name = PdbName::Path(Vec::new(), "g_node".into());
         pdb.data.insert(0x1_4000_2000, crate::pdb::applied::Data { name, ty, mangled: None });
         let img = Image { sections, lang, entry: Some(0x1_4000_1000), pdb: Some(pdb.into()), ..Image::default() };
@@ -3087,8 +3173,8 @@ mod tests {
     }
 
     /// The entry point of a 64-bit program that is only a jump is a thunk named `entry`, also over a public C
-    /// name of the PDB; a `__vectorcall` name of the PDB is without its `@@16`, and typed data of the PDB is
-    /// not derived, to its last byte.
+    /// name of the PDB; a `__vectorcall` name of the PDB is without its `@@16`, and typed data of the PDB has
+    /// its type.
     #[test]
     fn a_64_bit_entry_that_is_a_jump() {
         let raw = |n: &str| Some(PdbName::Raw(n.into()));
@@ -3101,13 +3187,25 @@ mod tests {
             assert_eq!(funcs[&0x1_4000_1010].name, "Vec");
             assert_eq!(symbol_names(&img).get(&0x1_4000_1010).map(String::as_str), Some("Vec"));
             let out = facts(&img, &an, &sl);
-            assert!(out.contains("underived\t140002000\tdata\t14000200f\n"), "{out}");
+            assert!(out.contains("data\t140002000\t16\t") && out.contains("<typeref name=\"node\""), "{out}");
+            assert!(out.contains("type\t1\t<type name=\"node\""), "{out}");
+            assert!(!out.contains("underived\t140002000"), "{out}");
             if name == "entry" {
                 assert_eq!(funcs[&0x1_4000_1000].thunked, Some(0x1_4000_1010));
                 assert!(call_returns(&img, &an, &BTreeMap::new()).is_empty());
                 assert!(out.contains("label\t140001000\tentry") && !out.contains("override\t"), "{out}");
             }
         }
+    }
+
+    /// Data of a 64-bit program whose type is not written is marked to its last byte: a read inside it fails.
+    #[test]
+    fn data_of_a_type_that_is_not_written_is_marked_whole() {
+        let (mut img, sl) = entry_that_jumps(None);
+        img.pdb.as_mut().unwrap().types.insert("1".into(), Err("not ported".into()));
+        let an = Analysis::run(&img, &sl, &[0x1_4000_1000, 0x1_4000_1010], true).unwrap();
+        let out = facts(&img, &an, &sl);
+        assert!(out.contains("underived\t140002000\tdata\t14000200f") && !out.contains("data\t140002000\t16"), "{out}");
     }
 
     /// A thunk of the entry point is named `entry` as that is, whichever comes first, with the prototype of
@@ -3438,7 +3536,7 @@ mod tests {
         let path = |ns: &[&str], name: &str| PdbName::Path(ns.iter().map(|n| n.to_string()).collect(), name.into());
         let names = |public: Vec<_>| {
             let mut named = rtti_data(&img, &an, "<ptr/>");
-            public_names(&mut named, &public.into_iter().collect());
+            public_names(&mut named, &public.into_iter().collect(), 32);
             named
         };
         let named = names(vec![
@@ -3465,9 +3563,13 @@ mod tests {
         an.rtti.underived.insert(0x1000);
         assert!(rtti_data(&img, &an, "")[&0x1030].is_err());
         // every type a record refers to has a record
-        for (_, _, rec) in RTTI_TYPES {
-            for id in rec.split("<typeref ").skip(1).filter_map(|t| t.split("id=\"0x").nth(1)?.split('"').next()) {
-                assert!(RTTI_TYPES.iter().any(|t| t.1 == id), "{id}");
+        for types in [4, 8].map(rtti_types) {
+            let refers = |rec: &'static str| {
+                rec.split("<typeref ").skip(1).filter_map(|t| t.split("id=\"0x").nth(1)?.split('"').next())
+            };
+            // `undefined4` is a type of the decompiler
+            for id in types.iter().flat_map(|t| refers(t.2)).filter(|id| *id != "c0000000000000c0") {
+                assert!(types.iter().any(|t| t.1 == id), "{id}");
             }
         }
     }
@@ -3634,6 +3736,7 @@ mod tests {
     }
 
     fn facts_with(img: &Image, an: &Analysis, sl: &Sleigh, protos: Option<&Protos>) -> String {
+        let no_types = HashMap::new();
         let inputs = Inputs {
             exports: None,
             fid: &BTreeMap::new(),
@@ -3643,7 +3746,7 @@ mod tests {
             cspec: crate::analysis::X86_WIN_CSPEC,
             strings: None,
             dwarf: &BTreeMap::new(),
-            dwarf_types: &HashMap::new(),
+            dwarf_types: img.pdb.as_ref().map_or(&no_types, |p| &p.types),
             archive: None,
             eh_sites: None,
             dwarf_pre: &[],

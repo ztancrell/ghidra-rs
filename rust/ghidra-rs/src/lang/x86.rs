@@ -117,7 +117,7 @@ const WIN64: Language = Language {
     stage: "a 64-bit PE (loaded, analyzed and with facts: docs/ports/pe64.md)",
     sp: "RSP",
     call_rules: CallRules::Cspec(include_str!("../../../../Ghidra/Processors/x86/data/languages/x86-64-win.cspec")),
-    not_ported: Some("not ported for a 64-bit PE: RTTI, the references of the exception directory's unwind info, the references to the TEB, the data types of the headers and directories; the X86 Function Callee Purge analyzer does not run on 64-bit (Java's canAnalyze)"),
+    not_ported: Some("not ported for a 64-bit PE: the references of the exception directory's unwind info, the references to the TEB, the data types of the headers and directories; the X86 Function Callee Purge analyzer does not run on 64-bit (Java's canAnalyze)"),
     compiler: "windows",
     trap_byte: Some(0xcc),
     switch_table: Some(hooks::x86_64_switch),
