@@ -6,6 +6,6 @@ class type_info {
     char name[1];
 };
 type_info::~type_info() {}
-void operator delete(void *, unsigned) noexcept {}
-void *operator new(unsigned) { static type_info *none; return none; }
+void operator delete(void *, decltype(sizeof 0)) noexcept {}
+void *operator new(decltype(sizeof 0)) { static type_info *none; return none; }
 type_info *made() { return new type_info; }

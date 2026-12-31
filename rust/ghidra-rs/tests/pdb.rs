@@ -191,7 +191,7 @@ fn printed(exe: &Path, facts: &Path, functions: &[&str]) -> String {
     String::from_utf8(c).unwrap()
 }
 
-/// A 64-bit program has the functions and names of its PDB (Java 12.3's), and a line says what is left out.
+/// A 64-bit program has the functions and names of its PDB (Java 12.3's).
 #[test]
 fn a_64_bit_program_has_the_names() {
     let (exe, _) = sample("wide", "cc1-64");
@@ -199,7 +199,7 @@ fn a_64_bit_program_has_the_names() {
     let mut run = std::process::Command::new(env!("CARGO_BIN_EXE_ghidra-rs"));
     let run = run.arg("analyze").arg(&exe).arg("--functions").arg(&csv).output().unwrap();
     let said = String::from_utf8_lossy(&run.stderr);
-    assert!(run.status.success() && said.contains("(--facts names them as not derived)"), "{said}");
+    assert!(run.status.success() && !said.contains("PDB"), "{said}");
     let functions = std::fs::read_to_string(csv).unwrap();
     assert_eq!(functions.lines().count(), 1 + 28);
     for (at, name) in [
@@ -626,7 +626,7 @@ fn sample_with_named(test: &str, name: &str, pdb: &[u8]) -> (PathBuf, PathBuf) {
     (exe, facts)
 }
 
-/// The data of a PDB that a 64-bit program's facts do not have is marked to its last byte: a pointer has 8.
+/// The data of a 64-bit program's PDB is in the facts with its whole length: a pointer has 8 bytes.
 #[test]
 fn the_data_of_a_64_bit_program_has_its_length() {
     let mut m = Maker { wide: true, modules: 1, ..Maker::default() };
@@ -641,9 +641,14 @@ fn the_data_of_a_64_bit_program_has_its_length() {
     }
     let (_, facts) = sample_with_named("wide-data", "cc1-64", &m.file());
     let facts = std::fs::read_to_string(facts).unwrap();
-    let marked: Vec<&str> = facts.lines().filter(|l| l.starts_with("underived\t") && l.contains("\tdata\t")).collect();
-    let wanted = [("140002000", "14000204f"), ("140002050", "140002057"), ("140002060", "140002077")];
-    assert_eq!(marked, wanted.map(|(first, last)| format!("underived\t{first}\tdata\t{last}")));
+    for (at, size, name) in [("140002000", 80, "g_table"), ("140002050", 8, "g_one"), ("140002060", 24, "g_pair")] {
+        let line = facts.lines().find(|l| l.starts_with(&format!("data\t{at}\t"))).unwrap_or_default();
+        assert!(
+            line.starts_with(&format!("data\t{at}\t{size}\t")) && line.contains(&format!("name=\"{name}\"")),
+            "{line}"
+        );
+    }
+    assert!(!facts.lines().any(|l| l.starts_with("underived\t") && l.contains("\tdata\t")), "{facts}");
 }
 
 /// The options that go with a PDB: names in `--functions`, none with `--store`, and a call fixup.

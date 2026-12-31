@@ -193,13 +193,13 @@ W64-1 and W64-3 share only one entry of `lang/x86.rs` (`WIN64`, :106): each adds
 
 ### W64-4: PDB and C++ class facts in 64 bits
 
-- **Does:** the prototypes, types and data of a 64-bit PDB, which are read today and reach no
-  output (warning at `main.rs:878`), and the class data of rtti.md, go into the facts.
-- **Files:** `factsout.rs`, `pdb/program.rs`, `pdb/applied.rs`, `rust/tools/pdb-samples.sh` (its
-  `rtti` sample is 32-bit only; a 64-bit one is needed).
-- **Check:** `rust/tools/pdb-ref.sh c1-64 c1-o-64 cc1-64 cc1-o-64 cc2-64 cc2-o-64`, then
-  `facts-diff.sh`: no function's prototype differs. Then `rust/tools/pdb-c.sh` on the same names,
-  once W64-2 is in.
+- **Built** (2026-12-30): the prototypes, types and data of a 64-bit PDB, and the class data of rtti.md, are in the
+  facts. Superseded: "read today and reach no output". Numbers and differences: [pdb.md](../ports/pdb.md).
+- **Still loud**: the C of a function with a hidden return parameter (`facts.rs`): one that returns more than 8
+  bytes, or a structure of 3, 5, 6 or 7.
+- **Follow-ups**, from the 107 functions of the seven samples: 6 have different C without a message (bitfields twice, the
+  size of a table of virtual bases, the first line of an inlined function twice, `::` for `__` in a name) and 14 stop
+  with an error. Addresses: [pdb.md](../ports/pdb.md), "64-bit programs".
 
 ### W64-5: Function ID in 64 bits (choice 3)
 

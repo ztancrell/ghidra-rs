@@ -876,12 +876,6 @@ fn analyze(path: &str, args: &[String]) -> Result<(), String> {
                 eprintln!("warning: {file}: the text of its types is over the limit; the rest is left out");
             }
             println!("PDB {file}: {} functions, {} data", applied.functions.len(), applied.data.len());
-            if img.ptr_size() == 8 {
-                eprintln!(
-                    "warning: {file}: of the PDB of a 64-bit program the functions are taken, their names and which of \
-                     them do not return; its prototypes, types and data are not ported (--facts names them as not derived)"
-                );
-            }
             img.pdb = Some(Box::new(applied));
         }
     } else if pdb.is_some() {

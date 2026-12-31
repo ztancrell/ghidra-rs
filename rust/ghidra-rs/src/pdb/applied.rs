@@ -22,7 +22,7 @@ pub struct Function {
     /// it is not ported
     pub signature: Option<Result<String>>,
     pub noreturn: bool,
-    /// the bytes it pops by its signature, which Java's callee purge analyzer then leaves
+    /// in a 32-bit program, the bytes it pops by its signature, which Java's callee purge analyzer then leaves
     pub purge: Option<u32>,
 }
 
@@ -56,11 +56,10 @@ fn name(n: &Result<Path>) -> Name {
 }
 
 impl Applied {
-    /// What a Windows program whose pointers have `pointer` bytes takes of a PDB: the sizes of its data are
-    /// that program's, the texts a 32-bit one's.
+    /// What a Windows program whose pointers have `pointer` bytes takes of a PDB.
     pub fn new(p: &program::Program, pointer: i32) -> Result<Applied> {
         // a record of 20 bytes makes a few hundred bytes of text; the limit is far over that
-        let mut ex = protos::Program::new(&p.archive, (64 << 20) + 16 * p.file_size)?;
+        let mut ex = protos::Program::new(&p.archive, (64 << 20) + 16 * p.file_size, pointer)?;
         let mut out = Applied::default();
         for (&a, f) in &p.functions {
             let decorated = f.convention.filter(|_| {
@@ -69,7 +68,9 @@ impl Applied {
             });
             let signature = f.signature.map(|s| ex.function(s));
             let extrapop = |x: &str| x.split("<prototype extrapop=\"").nth(1)?.split('"').next()?.parse::<u32>().ok();
-            let mut purge = signature.as_ref().and_then(|s| extrapop(s.as_ref().ok()?)?.checked_sub(4));
+            // no function of a 64-bit program pops its parameters
+            let purged = |s: &Result<String>| extrapop(s.as_ref().ok()?)?.checked_sub(4).filter(|_| pointer == 4);
+            let mut purge = signature.as_ref().and_then(purged);
             // Java gives the function the PDB's `__cdecl` signature, whose purge is 0; the demangler then
             // sets the convention and leaves the purge
             let signature = signature.map(|s| match (decorated, purge) {
@@ -83,7 +84,7 @@ impl Applied {
         }
         for (&a, d) in &p.data {
             // a type without a size (an array without a bound) makes no data
-            let ty = d.ty.and_then(|t| ex.data(t, pointer).ok());
+            let ty = d.ty.and_then(|t| ex.data(t).ok());
             out.data.insert(a, Data { name: name(&d.name), ty, mangled: d.mangled.clone() });
         }
         let texts = out.functions.values().filter_map(|f| f.signature.as_ref()?.as_deref().ok());

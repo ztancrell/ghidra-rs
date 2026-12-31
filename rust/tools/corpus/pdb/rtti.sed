@@ -2,16 +2,16 @@
 /section.*"??_7Root@shape@@6B@"/s/\.rdata/.rdata$b/
 /section.*"??_7Last@@6B@"/s/\.rdata/.rdata$x/
 # `before` ends after its first word
-/^_before:/,/^$/{
-/\.long.*4/d
+/^_\?before:/,/^$/{
+/\.\(long\|quad\).*4/d
 }
 # the symbols on type descriptors
-/\.sec\(rel32\|idx\).*_typed/s/_typed/"??_R0?AULast@@@8"/
-/\.sec\(rel32\|idx\).*_ticked/s/_ticked/"??_R0?AUSide@shape@@@8"/
+/\.sec\(rel32\|idx\).*\b_\?typed\b/s/\b_\?typed\b/"??_R0?AULast@@@8"/
+/\.sec\(rel32\|idx\).*\b_\?ticked\b/s/\b_\?ticked\b/"??_R0?AUSide@shape@@@8"/
 /\.asciz.*"ticked"/s/ticked/shape::Side `RTTI Type Descriptor'/
-/\.sec\(rel32\|idx\).*_nested/s/_nested/"??_R0?AURoot@shape@@@8"/
+/\.sec\(rel32\|idx\).*\b_\?nested\b/s/\b_\?nested\b/"??_R0?AURoot@shape@@@8"/
 /\.asciz.*"nested"/s/nested/shape::Root::`RTTI Type Descriptor'/
-/\.sec\(rel32\|idx\).*_tabled/s/_tabled/"??_7Side@shape@@6B@"/
+/\.sec\(rel32\|idx\).*\b_\?tabled\b/s/\b_\?tabled\b/"??_7Side@shape@@6B@"/
 /\.asciz.*"tabled"/s/tabled/shape::Side::`vftable'/
 # no public symbols for these
 /section.*"??_R0?AURoot@shape@@@8"/s/,discard.*//
