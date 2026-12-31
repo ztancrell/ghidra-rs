@@ -55,6 +55,7 @@ pub(crate) fn pool_apply(fd: &mut Funcdata, arch: &Arch, pool: &Pool) -> Result<
     let mut count = 0;
     let mut cur = fd.op_after(None);
     while let Some(op) = cur {
+        fd.in_time()?;
         let seq = fd.op(op).seq;
         if fd.op(op).is_dead() {
             fd.op_dead_and_gone(op);

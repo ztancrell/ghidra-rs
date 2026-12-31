@@ -113,12 +113,10 @@ impl Clone for DecompSwitch {
     }
 }
 
-/// The image as the decompiler takes it: the sections and the EXTERNAL block, with the language.
-fn decomp_arch(img: &Image) -> Result<crate::decomp::Arch, String> {
+/// The image as the decompiler takes it: the sections and the EXTERNAL block, with the language. `cspec`: the text of
+/// its compiler spec.
+pub(super) fn decomp_arch(img: &Image, cspec: &str) -> Result<crate::decomp::Arch, String> {
     let lang = img.lang;
-    let CallRules::Cspec(cspec) = lang.call_rules else {
-        return Err(format!("{}: no compiler spec text", lang.id));
-    };
     let sleigh = lang.load_sleigh(&lang.sla_path())?;
     let section = |s: &super::Section| super::Section {
         name: s.name.clone(),
@@ -154,7 +152,10 @@ pub(crate) fn decompiler_switch(
     let start = *starts.range(..=at).next_back()?;
     if !state.tables.contains_key(&start) {
         if state.arch.is_none() {
-            let made = decomp_arch(img);
+            let made = match img.lang.call_rules {
+                CallRules::Cspec(cspec) => decomp_arch(img, cspec),
+                _ => Err(format!("{}: no compiler spec text", img.lang.id)),
+            };
             if let Err(e) = &made {
                 state.failed.push((start, e.clone()));
             }

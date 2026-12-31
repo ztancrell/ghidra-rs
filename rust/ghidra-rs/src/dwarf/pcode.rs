@@ -45,6 +45,16 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
 }
 
+/// `encodeCharDataType`: the attribute of the built-in `char`, `uchar` or `schar` of `len` bytes; none
+/// for a data type of another name.
+pub(crate) fn char_attr(name: &str, len: i32) -> &'static str {
+    match name {
+        "char" | "uchar" | "schar" if len == 1 => " char=\"true\"",
+        "char" | "uchar" | "schar" => " utf=\"true\"",
+        _ => "",
+    }
+}
+
 /// The id a data type of the program's manager is written with. Java's are its database's
 /// keys, which `tools/facts-diff.sh` leaves out; these only tie a `<typeref>` to its record, in a
 /// range no id of the core types or of the archive prototypes (`Protos`) is in.
@@ -136,11 +146,7 @@ impl Encoder<'_> {
             Kind::Builtin(b) => match b.int_signed() {
                 Some(signed) => {
                     let meta = if signed { "int" } else { "uint" };
-                    let char = match b.name().as_str() {
-                        "char" | "uchar" | "schar" if len == 1 => " char=\"true\"",
-                        "char" | "uchar" | "schar" => " utf=\"true\"",
-                        _ => "",
-                    };
+                    let char = char_attr(&b.name(), len);
                     self.core_ref("type", b, &format!(" metatype=\"{meta}\" size=\"{len}\"{char}"))
                 }
                 None => Err(format!("the built-in data type {} written in full", b.name())),

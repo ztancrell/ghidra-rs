@@ -156,7 +156,8 @@ fn a_locked_structure_with_bitfields_stops() {
     let param = |ty| Param { name: "a".into(), storage: None, ty, name_locked: false, hidden_ret: false };
     let lock = |fd: &mut Funcdata, ty| {
         let (inputs, output) = (vec![param(ty)], param(void));
-        fd.proto.locked = Some(Box::new(Locked { inputs, output, dotdotdot: false, output_size_locked: false }));
+        let locked = Locked { inputs, output, dotdotdot: false, output_size_locked: false, output_locked: true };
+        fd.proto.locked = Some(Box::new(locked));
     };
     lock(&mut fd, bits);
     // double precision off: the branch is not taken, as in the C++

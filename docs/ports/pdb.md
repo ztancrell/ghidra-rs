@@ -150,7 +150,7 @@ that end in `_NULL_THUNK_DATA`: they start with the character 0x7f, which the du
 | `print C`, before | 2 / 9 | 0 / 4 | 4 / 21 | 1 / 2 |
 | `print C`, after | 7 / 12 | 6 / 12 | 26 / 28 | 4 / 6 |
 
-No prototype matches before, because Java's Decompiler Parameter ID is not ported. `print C` after:
+No prototype matches before, because Java's Decompiler Parameter ID was not ported then (Superseded: it is since W64-7, [pe64.md](pe64.md); not measured again here). `print C` after:
 43 of 58, 11 fail by name, 4 print other C.
 
 **64-bit programs.** Prototypes, types and data of the PDB are in the facts, as in 32 bits. Records that are the same as

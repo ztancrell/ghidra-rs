@@ -178,6 +178,7 @@ impl ActionTree {
                 Status::BreakStartHit | Status::Repeat => n.lcount = n.count,
                 Status::Mid => {}
             }
+            fd.in_time()?;
             let res = self.apply(id, fd, arch)?;
             let n = &mut self.nodes[id.0];
             if res < 0 {

@@ -21,6 +21,7 @@ mod image;
 pub mod macho;
 mod noreturn;
 mod operands;
+pub(crate) mod param_id;
 mod patterns;
 pub(crate) mod pe;
 mod plt_thunks;

@@ -246,6 +246,11 @@ impl TypeFactory {
         })
     }
 
+    /// The id a named type was read with (`record`), the lowest of several.
+    pub(crate) fn record_id(&self, t: TypeId) -> Option<u64> {
+        self.records.iter().filter(|(_, v)| **v == t).map(|((_, id), _)| *id).min()
+    }
+
     /// Changes a type in place, and in `dedup` if it is found there by its content.
     fn change(&mut self, id: TypeId, change: impl FnOnce(&mut Datatype)) {
         let t = &mut self.types[id.0 as usize];

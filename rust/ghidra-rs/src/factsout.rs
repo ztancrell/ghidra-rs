@@ -411,7 +411,7 @@ impl Protos {
     }
 }
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
 }
 
@@ -2161,6 +2161,36 @@ pub fn call_purges(img: &Image, an: &Analysis, inputs: &Inputs) -> HashMap<u64, 
     out
 }
 
+/// [`export`], and the prototypes of Decompiler Parameter ID (`analysis/param_id.rs`) where Java runs that analyzer.
+pub fn export_analyzed(
+    img: &Image,
+    an: &Analysis,
+    sl: &Sleigh,
+    inputs: &Inputs,
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    use crate::analysis::param_id;
+    if !param_id::enabled(img, teb_block(img).map_or(0, |t| t.1)) {
+        return export(img, an, sl, inputs, out);
+    }
+    let mut text = Vec::new();
+    export(img, an, sl, inputs, &mut text)?;
+    let text = String::from_utf8(text).map_err(io::Error::other)?;
+    let funcs = name_functions(img, an, inputs.fid, inputs.protos.unwrap_or(&Protos::default()));
+    let thunks = funcs.iter().filter(|(_, f)| f.thunked.is_some() || f.import.is_some());
+    let thunks = thunks.map(|(&a, f)| (a, f.thunked.filter(|_| f.import.is_none()))).collect();
+    match param_id::run(img, an, inputs.cspec, &thunks, &text) {
+        Ok((text, report)) => {
+            eprintln!("{report}");
+            out.write_all(text.as_bytes())
+        }
+        Err(why) => {
+            eprintln!("Decompiler Parameter ID did not run, no prototype is saved: {why}");
+            out.write_all(text.as_bytes())
+        }
+    }
+}
+
 /// Write the facts of `an` to `out`.
 pub fn export(img: &Image, an: &Analysis, sl: &Sleigh, inputs: &Inputs, out: &mut dyn Write) -> io::Result<()> {
     let Inputs {
@@ -3730,29 +3760,258 @@ mod tests {
         ));
     }
 
+    /// Decompiler Parameter ID on a caller that lies below its callee: the callee is decompiled first, so the
+    /// caller passes on what the callee's saved prototype says. A program of 2 MiB is left alone.
+    #[test]
+    fn the_parameters_of_a_callee_reach_its_caller() {
+        let (mut img, sl) = entry_that_jumps(None);
+        img.pdb = None;
+        let caller = [0x48, 0x83, 0xec, 0x28, 0xe8, 7, 0, 0, 0, 0x48, 0x83, 0xc4, 0x28, 0xc3];
+        img.sections[0].data[..14].copy_from_slice(&caller); // SUB RSP,0x28; CALL 0x140001010; ADD RSP,0x28; RET
+        img.sections[0].data[0x10..0x14].copy_from_slice(&[0x48, 0x8b, 1, 0xc3]); // MOV RAX,[RCX]; RET
+        let analyzed = |img: &Image| {
+            let an = Analysis::run(img, &sl, &[0x1_4000_1000, 0x1_4000_1010], true).unwrap();
+            let crate::lang::CallRules::Cspec(cspec) = img.lang.call_rules else { panic!("no compiler spec") };
+            let mut out = Vec::new();
+            with_inputs(img, None, cspec, |inputs| export_analyzed(img, &an, &sl, inputs, &mut out)).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let out = analyzed(&img);
+        // the caller returns nothing it sets itself: its return value is not saved
+        let ret = "<addr space=\"register\" offset=\"0x0\" size=\"8\"/><typeref name=\"undefined8\"";
+        for (entry, ret) in [
+            ("140001000", "<returnsym><addr/><void/>".to_string()),
+            ("140001010", format!("<returnsym typelock=\"true\">{ret}")),
+        ] {
+            let func = out.lines().find(|l| l.starts_with(&format!("func\t{entry}\t"))).unwrap();
+            assert_eq!(func.matches("cat=\"0\"").count(), 1, "{func}");
+            assert!(func.contains(
+                "cat=\"0\" index=\"0x0\"><type name=\"\" metatype=\"ptr\" size=\"8\"><typeref name=\"undefined8\""
+            ));
+            assert!(func.contains(&format!("model=\"__fastcall\" modellock=\"true\">{ret}")), "{func}");
+        }
+        img.sections[1].data.resize(2 << 20, 0);
+        assert!(!analyzed(&img).contains("cat=\"0\""));
+    }
+
+    /// The finder of Decompiler Parameter ID on a program with these functions.
+    fn finder(img: Image, sl: Sleigh, cspec: &str, funcs: &[u64]) -> crate::decomp::ParamFinder {
+        let an = Analysis::run(&img, &sl, funcs, true).unwrap();
+        let mut text = Vec::new();
+        with_inputs(&img, None, cspec, |inputs| export(&img, &an, &sl, inputs, &mut text)).unwrap();
+        let arch = crate::decomp::Arch::new(sl, img, cspec).unwrap();
+        crate::decomp::ParamFinder::new(arch, String::from_utf8(text).unwrap()).unwrap()
+    }
+
+    /// A function the decompiler panics on, or takes too long for, fails alone: the next one is found.
+    #[test]
+    fn a_panic_or_a_timeout_is_of_one_function() {
+        let (mut img, sl) = entry_that_jumps(None);
+        img.pdb = None;
+        img.sections[0].data[0x10..0x14].copy_from_slice(&[0x48, 0x8b, 1, 0xc3]); // MOV RAX,[RCX]; RET
+        let crate::lang::CallRules::Cspec(cspec) = img.lang.call_rules else { panic!("no compiler spec") };
+        let f = 0x1_4000_1010;
+        let mut finder = finder(img, sl, cspec, &[0x1_4000_1000, f]);
+        let found = finder.find(f).unwrap();
+        assert_eq!(found.params.len(), 1);
+        let e = finder.guarded(|_| panic!("on purpose")).unwrap_err();
+        assert_eq!(e.to_string(), "the decompiler panicked");
+        assert_eq!(finder.find(f).unwrap(), found);
+        let limit = std::mem::take(&mut finder.limit);
+        assert_eq!(finder.find(f).unwrap_err().to_string(), "the decompile took too long");
+        finder.limit = limit;
+        assert_eq!(finder.find(f).unwrap(), found);
+    }
+
+    /// The finder on a 32-bit program of the functions `text` holds, 16 bytes each from 0x401000.
+    fn finder32(text: Vec<u8>, cspec: &str) -> crate::decomp::ParamFinder {
+        let funcs: Vec<u64> = (0..text.len() as u64 / 16).map(|n| 0x401000 + 16 * n).collect();
+        let img = Image { lang: &crate::lang::x86::X86, ..text_and_data(text, vec![0; 0x20]) };
+        let sl = img.lang.load_sleigh(&img.lang.sla_path()).unwrap();
+        finder(img, sl, cspec, &funcs)
+    }
+
+    /// Two 32-bit `__thiscall`s: `MOV EAX,[ECX]; ADD EAX,[ESP+4]; RET 4`, and the same with `MOVZX EAX,CL`.
+    fn two_thiscalls() -> crate::decomp::ParamFinder {
+        let mut text = vec![0xcc; 0x20];
+        text[..9].copy_from_slice(&[0x8b, 0x01, 0x03, 0x44, 0x24, 4, 0xc2, 4, 0]);
+        text[0x10..0x1a].copy_from_slice(&[0x0f, 0xb6, 0xc1, 0x03, 0x44, 0x24, 4, 0xc2, 4, 0]);
+        finder32(text, crate::analysis::X86_WIN_CSPEC)
+    }
+
+    /// The `this` of a 32-bit `__thiscall` is a pointer. A first parameter of another size is not taken for
+    /// it: Java puts its own `this` before it, so the storage is custom and the parameters stay as found.
+    #[test]
+    fn this_has_the_size_of_a_pointer() {
+        let mut finder = two_thiscalls();
+        let whole = finder.find(0x401000).unwrap();
+        assert_eq!((whole.model.as_str(), whole.params[0].this, whole.params[0].size), ("__thiscall", true, 4));
+        assert!(!whole.custom);
+        let byte = finder.find(0x401010).unwrap();
+        assert_eq!((byte.model.as_str(), byte.custom, byte.params.len()), ("__thiscall", true, 2));
+        let first = &byte.params[0];
+        assert_eq!((first.name.as_str(), first.this, first.size), ("param_1", false, 1));
+        assert!(!first.ty.contains("<void/>"), "{}", first.ty);
+        assert_eq!(byte.params[1].name, "param_2");
+    }
+
+    /// The parameters after Ghidra's own `this` have Java's default names, which count from `param_1`.
+    #[test]
+    fn the_parameters_after_this_count_from_one() {
+        let whole = two_thiscalls().find(0x401000).unwrap();
+        let names: Vec<&str> = whole.params.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["this", "param_1"]);
+    }
+
+    /// Parameters the model has no place for have custom storage: Java leaves them without storage
+    /// (`ParamListStandard.assignMap`), which is not the storage found.
+    #[test]
+    fn parameters_the_model_cannot_place_have_custom_storage() {
+        let mut text = vec![0xcc; 0x10];
+        text[..7].copy_from_slice(&[0x8b, 0x44, 0x24, 4, 0xc2, 4, 0]); // MOV EAX,[ESP+4]; RET 4
+                                                                       // a stack that takes only floating-point numbers has no place for the whole number found on it
+        let stack = "<pentry minsize=\"1\" maxsize=\"500\" align=\"4\">";
+        let floats = "<pentry minsize=\"1\" maxsize=\"500\" align=\"4\" metatype=\"float\">";
+        let cspec = crate::analysis::X86_WIN_CSPEC.replacen(stack, floats, 1); // of `__stdcall`
+        assert!(cspec.contains(floats));
+        let found = finder32(text, &cspec).find(0x401000).unwrap();
+        assert_eq!((found.model.as_str(), found.params.len(), found.custom), ("__stdcall", 1, true));
+    }
+
+    /// A thunk without a record does not stop the analyzer, and one with a signature of its own keeps it.
+    #[test]
+    fn a_thunk_the_prototype_is_not_for() {
+        use crate::analysis::param_id;
+        let (mut img, sl) = entry_that_jumps(None);
+        img.pdb = None;
+        img.sections[0].data[..5].copy_from_slice(&[0xe9, 0x0b, 0, 0, 0]); // JMP 0x140001010
+        img.sections[0].data[0x10..0x14].copy_from_slice(&[0x48, 0x8b, 1, 0xc3]); // MOV RAX,[RCX]; RET
+        let an = Analysis::run(&img, &sl, &[0x1_4000_1000, 0x1_4000_1010], true).unwrap();
+        let crate::lang::CallRules::Cspec(cspec) = img.lang.call_rules else { panic!("no compiler spec") };
+        let mut text = Vec::new();
+        with_inputs(&img, None, cspec, |inputs| export(&img, &an, &sl, inputs, &mut text)).unwrap();
+        let text = String::from_utf8(text).unwrap();
+        let func =
+            |text: &str, at: &str| text.lines().find(|l| l.starts_with(&format!("func\t{at}\t"))).map(str::to_string);
+        let thunk = func(&text, "140001000").unwrap();
+        let signed = thunk.replacen("<returnsym>", "<returnsym typelock=\"true\">", 1);
+        assert_ne!(signed, thunk);
+        let thunks = HashMap::from([(0x1_4000_1000, Some(0x1_4000_1010))]);
+        let run = |text: &str| param_id::run(&img, &an, cspec, &thunks, text).unwrap().0;
+        let found = |text: &str, at| func(text, at).unwrap().contains("cat=\"0\"");
+        let plain = run(&text);
+        assert!(found(&plain, "140001000") && found(&plain, "140001010"));
+        let without = run(&text.replace(&format!("{thunk}\n"), ""));
+        assert!(func(&without, "140001000").is_none() && found(&without, "140001010"));
+        let own = run(&text.replace(&thunk, &signed));
+        assert_eq!(func(&own, "140001000"), Some(signed));
+        assert!(found(&own, "140001010"));
+    }
+
+    /// A 64-bit program before Decompiler Parameter ID, with its facts: a function at 0x140001000 that calls
+    /// `MOV RAX,[RCX]; RET` at 0x140001010.
+    fn caller_and_callee() -> (Image, Analysis, &'static str, String) {
+        let (mut img, sl) = entry_that_jumps(None);
+        img.pdb = None;
+        let caller = [0x48, 0x83, 0xec, 0x28, 0xe8, 7, 0, 0, 0, 0x48, 0x83, 0xc4, 0x28, 0xc3];
+        img.sections[0].data[..14].copy_from_slice(&caller); // SUB RSP,0x28; CALL 0x140001010; ADD RSP,0x28; RET
+        img.sections[0].data[0x10..0x14].copy_from_slice(&[0x48, 0x8b, 1, 0xc3]); // MOV RAX,[RCX]; RET
+        let an = Analysis::run(&img, &sl, &[0x1_4000_1000, 0x1_4000_1010], true).unwrap();
+        let crate::lang::CallRules::Cspec(cspec) = img.lang.call_rules else { panic!("no compiler spec") };
+        let mut text = Vec::new();
+        with_inputs(&img, None, cspec, |inputs| export(&img, &an, &sl, inputs, &mut text)).unwrap();
+        (img, an, cspec, String::from_utf8(text).unwrap())
+    }
+
+    /// The `func` record at the address `at`, in hex, of the facts `text`.
+    fn func_at<'a>(text: &'a str, at: &str) -> &'a str {
+        text.lines().find(|l| l.starts_with(&format!("func\t{at}\t"))).unwrap()
+    }
+
+    /// A locked model the compiler spec lacks is saved as the default one (`getPrototypeModelForCommit`).
+    #[test]
+    fn a_model_the_spec_lacks_is_saved_as_the_default_one() {
+        use crate::analysis::param_id;
+        let (img, an, cspec, text) = caller_and_callee();
+        let callee = func_at(&text, "140001010");
+        let named = callee.replacen(" model=\"unknown\"", " model=\"__pascal\" modellock=\"true\"", 1);
+        assert_ne!(named, callee);
+        let (out, _) = param_id::run(&img, &an, cspec, &HashMap::new(), &text.replace(callee, &named)).unwrap();
+        let callee = func_at(&out, "140001010");
+        assert!(callee.contains(" model=\"__fastcall\" modellock=\"true\""), "{callee}");
+    }
+
+    /// A `func` record of a form the analyzer does not write fails its function alone. The function and
+    /// its thunks keep their records, none is changed without the others, and the report names the record.
+    #[test]
+    fn a_record_of_another_form_fails_one_function() {
+        use crate::analysis::param_id;
+        let (img, an, cspec, text) = caller_and_callee();
+        // the first function, taken for a thunk of the second: the same XML, the attributes of its
+        // prototype the other way round
+        let thunks = HashMap::from([(0x1_4000_1000, Some(0x1_4000_1010))]);
+        let thunk = func_at(&text, "140001000");
+        let (head, tail) = thunk.split_once("<prototype ").unwrap();
+        let (tag, tail) = tail.split_once('>').unwrap();
+        let turned: Vec<&str> = tag.split(' ').rev().collect();
+        let odd = format!("{head}<prototype {}>{tail}", turned.join(" "));
+        assert_ne!(odd, thunk);
+        let (out, report) = param_id::run(&img, &an, cspec, &thunks, &text.replace(thunk, &odd)).unwrap();
+        assert_eq!(func_at(&out, "140001000"), odd);
+        assert_eq!(func_at(&out, "140001010"), func_at(&text, "140001010"));
+        let report = report.to_string();
+        let named = "1 not decompiled, the first 0x140001010: the func record of 0x... is not of the form";
+        assert!(report.contains(named), "{report}");
+    }
+
+    /// A built-in data-type that only the record of a function names (`uchar`, of an archive's prototype)
+    /// is written in full for the caller that takes it over, as the character it is.
+    #[test]
+    fn a_built_in_type_only_a_function_names() {
+        use crate::analysis::param_id;
+        let (img, an, cspec, text) = caller_and_callee();
+        let run = |text: &str| param_id::run(&img, &an, cspec, &HashMap::new(), text).unwrap();
+        // the callee with a signature: the one found, its parameter a pointer to `uchar`
+        let (found, _) = run(&text);
+        let uchar = "<type name=\"uchar\" id=\"0xc0000000000000c7\" metatype=\"uint\" size=\"1\" char=\"true\"/>";
+        let undefined8 = "<typeref name=\"undefined8\" id=\"0xc0000000000000c4\"/>";
+        let signed = func_at(&found, "140001010").replacen(undefined8, uchar, 1);
+        assert!(signed.contains(uchar), "{signed}");
+        let (out, report) = run(&text.replace(func_at(&text, "140001010"), &signed));
+        let caller = func_at(&out, "140001000");
+        let taken = format!("index=\"0x0\"><type name=\"\" metatype=\"ptr\" size=\"8\">{uchar}");
+        assert!(caller.contains(&taken), "{report}\n{caller}");
+    }
+
     /// The facts of an analysis without any input of Ghidra's.
     fn facts(img: &Image, an: &Analysis, sl: &Sleigh) -> String {
         facts_with(img, an, sl, None)
     }
 
-    fn facts_with(img: &Image, an: &Analysis, sl: &Sleigh, protos: Option<&Protos>) -> String {
+    /// Runs `f` with inputs that hold only `protos`, the types of the PDB of `img` and the text of the
+    /// compiler spec.
+    fn with_inputs<T>(img: &Image, protos: Option<&Protos>, cspec: &str, f: impl FnOnce(&Inputs) -> T) -> T {
         let no_types = HashMap::new();
-        let inputs = Inputs {
+        f(&Inputs {
             exports: None,
             fid: &BTreeMap::new(),
             protos,
             analyzed: None,
             purges: &HashMap::new(),
-            cspec: crate::analysis::X86_WIN_CSPEC,
+            cspec,
             strings: None,
             dwarf: &BTreeMap::new(),
             dwarf_types: img.pdb.as_ref().map_or(&no_types, |p| &p.types),
             archive: None,
             eh_sites: None,
             dwarf_pre: &[],
-        };
+        })
+    }
+
+    fn facts_with(img: &Image, an: &Analysis, sl: &Sleigh, protos: Option<&Protos>) -> String {
         let mut out = Vec::new();
-        export(img, an, sl, &inputs, &mut out).unwrap();
+        with_inputs(img, protos, crate::analysis::X86_WIN_CSPEC, |inputs| export(img, an, sl, inputs, &mut out))
+            .unwrap();
         String::from_utf8(out).unwrap()
     }
 

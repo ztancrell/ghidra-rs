@@ -966,7 +966,7 @@ impl FuncProto {
     /// an unlocked output is forgotten (`store->clearOutput`); `returnBytesConsumed` is reset.
     /// The model, extrapop and flags stay as the pass before set them.
     pub(crate) fn clear_unlocked_output(&mut self, types: &mut super::types::TypeFactory) {
-        match &mut self.locked {
+        match self.locked.as_mut().filter(|l| l.output_locked) {
             Some(l) => {
                 if l.output_size_locked && self.model.is_some() {
                     let size = types.size(l.output.ty);
@@ -989,6 +989,11 @@ impl FuncProto {
             self.extrapop = pop;
         }
         self.model = Some(id);
+    }
+
+    /// The return value when it is locked (`FuncProto::isOutputLocked`); the inputs can be locked without it.
+    pub(crate) fn locked_output(&self) -> Option<&super::locked::Param> {
+        self.locked.as_ref().filter(|l| l.output_locked).map(|l| &l.output)
     }
 
     /// Port of `FuncProto::hasMatchingModel`.
@@ -1826,7 +1831,7 @@ impl FuncProto {
 
     /// Port of `FuncProto::characterizeAsOutput` for an unlocked prototype.
     pub(crate) fn characterize_as_output(&self, arch: &Arch, space: Space, off: u64, size: u32) -> Containment {
-        if let Some(l) = &self.locked {
+        if let Some(l) = self.locked.as_ref().filter(|l| l.output_locked) {
             return l.characterize_output(space, off, size);
         }
         match (self.model_of(arch), space) {
@@ -1896,7 +1901,7 @@ impl FuncProto {
         off: u64,
         size: u32,
     ) -> Result<Option<(u64, u32)>> {
-        if self.locked.is_some() {
+        if self.locked_output().is_some() {
             return err("getBiggestContainedOutput of a locked prototype: not implemented in ghidra-rs yet");
         }
         Ok(self.model_of(arch).and_then(|m| m.output.biggest_contained(space, off, size)))

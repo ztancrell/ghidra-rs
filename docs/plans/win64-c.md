@@ -210,13 +210,39 @@ W64-1 and W64-3 share only one entry of `lang/x86.rs` (`WIN64`, :106): each adds
 
 ### W64-7: Decompiler Parameter ID (comes before W64-6)
 
+- **Built (2026-12-30).** Equal `func` records of Java 12.3, before → after: `MxGame2021.exe` 0 → 161 of 403,
+  `steam_api64.dll` 1 → 602 of 1,109. How it works and its limits: pe64.md, "Decompiler Parameter ID".
+  The records that still differ, by cause:
+
+  | cause | `MxGame2021.exe` | `steam_api64.dll` |
+  |---|---|---|
+  | no prototype saved: the decompile failed (108 and 177), or the record is not derived (a C++ name of Function ID) | 176 | 222 |
+  | saved, but it calls, directly or not, a function whose decompile failed | 40 | 140 |
+  | Java has the signature of a library function | 9 | 8 |
+  | saved, and a function it calls differs | 0 | 7 |
+  | a thunk | 12 | 19 |
+  | only the name differs | 1 | 107 |
+  | Java saved nothing | 0 | 0 |
+  | other, not all traced | 4 | 4 |
+
+  Nearly all failed decompiles meet an import whose prototype the facts do not derive. That is the next cause to fix.
+- Superseded: "Files: a new module of `analysis/`, `factsout.rs`; to be settled when it starts". It also needed
+  prototypes with locked parameters and a free return value in the decompiler (`Locked::output_locked`).
+- **Follow-ups** of the last review, all without a message; no program that meets one is known:
+  - A `__thiscall` is saved as the default model where the compiler spec has none (`x86-64-gcc.cspec`, whose PE files have
+    no facts yet). Java makes it an alias of the default model (`BasicCompilerSpec.java:710`). To add: that alias.
+  - A parameter whose size is not a multiple of its alignment (3 or 10 bytes) can be saved as custom storage: the storage
+    here has the aligned size (`addr_by_slot` in `decomp/locked.rs`), Java's the plain one (`ParameterPieces.java:76`).
+  - A `float` or `double` found in `ST0` would count as the model's storage; Java's model gives all 10 bytes. Read only; not
+    known to happen.
+
 - **Why:** on a program under 2 MB Java runs the decompiler over each function and saves the
   parameters it finds (`DecompilerFunctionAnalyzer.java:37`, `:87`). Both programs of the bar are
   under 2 MB. Without it 0 of the 403 `func` records of `MxGame2021.exe` equal Java's (run,
   W64-3), so the 90% of the second row is not expected without this slice.
 - **Does:** ports the analyzer: which functions it takes and in what order, and what it saves in
   the facts. mercs2 is over 2 MB and must not change.
-- **Files:** a new module of `analysis/`, `factsout.rs`; to be settled when it starts.
+- **Files:** `analysis/param_id.rs`, `decomp/params.rs`, `decomp/locked.rs`, `decomp/facts.rs`, `factsout.rs` (`export_analyzed`).
 - **Check:** `facts-diff.sh` on both programs: the `func` records that differ, each with a cause.
 
 ### W64-6: the C against Java's

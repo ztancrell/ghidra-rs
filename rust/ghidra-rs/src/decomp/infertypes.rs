@@ -874,7 +874,7 @@ fn propagate_one(fd: &mut Funcdata, arch: &Arch, st: &mut Infer, vn: VarnodeId) 
 /// Port of `ActionInferTypes::canonicalReturnOp` and `propagateAcrossReturns` (nothing to do
 /// when the function's output is locked).
 fn propagate_across_returns(fd: &mut Funcdata, arch: &Arch, st: &mut Infer) -> Result<()> {
-    if fd.proto.locked.is_some() {
+    if fd.proto.locked_output().is_some() {
         return Ok(());
     }
     let rets: Vec<OpId> = fd
@@ -1367,8 +1367,8 @@ fn locked_output_type(fd: &Funcdata, op: OpId) -> Option<TypeId> {
     if !matches!(fd.op(op).opc, Opcode::Call | Opcode::Callind) {
         return None;
     }
-    let l = fd.call(fd.call_of(op)?).proto.locked.as_ref()?;
-    (fd.types.meta(l.output.ty) != Meta::Void).then_some(l.output.ty)
+    let out = fd.call(fd.call_of(op)?).proto.locked_output()?;
+    (fd.types.meta(out.ty) != Meta::Void).then_some(out.ty)
 }
 
 /// The locked-prototype cases of `TypeOpCall`/`TypeOpCallind`/`TypeOpReturn::getInputLocal`:
@@ -1387,8 +1387,8 @@ fn locked_input_type(fd: &Funcdata, op: OpId, slot: usize) -> Option<TypeId> {
         Opcode::Return if slot == 1 => {
             // `fp->getOutputType()`, locked or not (typeop.cc:915-921: the lock test is
             // commented out there): an unlocked output has the type ActionOutputPrototype gave it
-            let t = match &fd.proto.locked {
-                Some(l) => l.output.ty,
+            let t = match fd.proto.locked_output() {
+                Some(out) => out.ty,
                 None => fd.proto.out_param?.2,
             };
             if fd.types.size(t) != size {
@@ -1418,5 +1418,5 @@ fn copy_blocked(fd: &Funcdata, op: OpId) -> bool {
     if fd.op(ret).opc != Opcode::Return {
         return false;
     }
-    fd.proto.locked.as_ref().is_some_and(|l| !matches!(fd.types.meta(l.output.ty), Meta::Ptr | Meta::Unknown))
+    fd.proto.locked_output().is_some_and(|o| !matches!(fd.types.meta(o.ty), Meta::Ptr | Meta::Unknown))
 }

@@ -376,7 +376,7 @@ fn trace_pathology_forward(fd: &mut Funcdata, op: OpId) -> Result<i32> {
                         }
                     }
                 }
-                Return if fd.proto.locked.is_none() && fd.proto.set_return_bytes_consumed(bytes) => count += 1,
+                Return if fd.proto.locked_output().is_none() && fd.proto.set_return_bytes_consumed(bytes) => count += 1,
                 _ => {}
             }
         }
@@ -400,7 +400,7 @@ pub(super) fn piece_pathology(fd: &mut Funcdata, op: OpId, _: &Arch) -> Result<i
             let Some(lsb_op) = def(fd, lsb_vn) else { return Ok(0) };
             // from a unary or binary operation, or a call with a locked output
             if !fd.op(lsb_op).opc.is_unary_or_binary() {
-                let locked = fd.call_of(lsb_op).is_some_and(|c| fd.call(c).proto.locked.is_some());
+                let locked = fd.call_of(lsb_op).is_some_and(|c| fd.call(c).proto.locked_output().is_some());
                 if !fd.op(lsb_op).is_call() || !locked {
                     return Ok(0);
                 }
