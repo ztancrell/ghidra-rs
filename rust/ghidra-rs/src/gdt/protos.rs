@@ -9,6 +9,7 @@
 //! (`ParamListStandard`, `ParamEntry`), and the encoders (`PcodeDataTypeManager`,
 //! `FunctionPrototype`, `LocalSymbolMap`, `HighSymbol`). `export_elf64` does the same for a function
 //! in memory of an x86:LE:64:default:gcc program, for the part of `x86-64-gcc.cspec` that is ported.
+//! `Program` is for a Windows program in memory, with the models of `x86win.cspec` or `x86-64-win.cspec`.
 use super::db::Result;
 use super::{kind, Archive, Kind, DEFAULT_ID, POINTER};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -121,6 +122,7 @@ fn reg64<const OFFSET: u64>(_: u64, size: i32) -> Storage {
 const fn general64(storage: fn(u64, i32) -> Storage) -> Entry {
     Entry { class: Class::General, minsize: 1, size: 8, alignment: 0, storage }
 }
+const STACK64: Entry = Entry { class: Class::General, minsize: 1, size: 500, alignment: 8, storage: stack };
 // ponytail: of x86-64-gcc.cspec's `__stdcall`, the general registers and the stack only (RDI
 // 0x38, RSI 0x30, RDX 0x10, RCX 0x8, R8 0x80, R9 0x88, RAX 0x0 of x86-64.sla). A float, a
 // composite and anything over 8 bytes fail by name (`assign_address`), so the cspec's `<rule>`s
@@ -132,25 +134,63 @@ const SYSV_INPUT: [Entry; 7] = [
     general64(reg64::<0x8>),
     general64(reg64::<0x80>),
     general64(reg64::<0x88>),
-    Entry { class: Class::General, minsize: 1, size: 500, alignment: 8, storage: stack },
+    STACK64,
 ];
 const SYSV_OUTPUT: [Entry; 1] = [general64(reg64::<0x0>)];
+
+const fn float64(storage: fn(u64, i32) -> Storage) -> Entry {
+    Entry { class: Class::Float, minsize: 4, size: 8, alignment: 0, storage }
+}
+/// Of x86-64-win.cspec, for each of its models: two entries for each of the first four positions, a float
+/// register and a general one (XMM0 0x1200 to XMM3 0x12c0 of x86-64.sla), then the stack.
+const WIN64_INPUT: [Entry; 9] = [
+    float64(reg64::<0x1200>),
+    general64(reg64::<0x8>),
+    float64(reg64::<0x1240>),
+    general64(reg64::<0x10>),
+    float64(reg64::<0x1280>),
+    general64(reg64::<0x80>),
+    float64(reg64::<0x12c0>),
+    general64(reg64::<0x88>),
+    STACK64,
+];
+const WIN64_OUTPUT: [Entry; 2] = [float64(reg64::<0x1200>), general64(reg64::<0x0>)];
 
 /// The program an archive is applied to: its compiler spec and data organization.
 #[derive(Clone, Copy, PartialEq)]
 enum Target {
     /// x86:LE:32:default:windows (`x86win.cspec`)
     Win32,
+    /// x86:LE:64:default:windows (`x86-64-win.cspec`)
+    Win64,
     /// x86:LE:64:default:gcc (`x86-64-gcc.cspec`)
     Elf64,
 }
 
 impl Target {
-    /// The data organization's pointer size; the offset of the first stack parameter too.
+    /// The data organization's pointer size.
     fn pointer_size(self) -> i32 {
         match self {
             Target::Win32 => 4,
+            Target::Win64 | Target::Elf64 => 8,
+        }
+    }
+
+    /// The offset of the first stack parameter.
+    fn first_stack(self) -> i32 {
+        match self {
+            Target::Win32 => 4,
+            Target::Win64 => 40,
             Target::Elf64 => 8,
+        }
+    }
+
+    /// The resource an entry of a model shares with others (`<group>`): on 64-bit Windows a position is one,
+    /// so a parameter in XMM1 takes RDX away.
+    fn group(self, entry: usize) -> usize {
+        match self {
+            Target::Win64 => entry / 2,
+            Target::Win32 | Target::Elf64 => entry,
         }
     }
 
@@ -163,6 +203,9 @@ impl Target {
             (Target::Win32, "__cdecl") => Ok((Some(4), &STD)),
             (Target::Win32, "__fastcall") => Ok((None, &FASTCALL_INPUT)),
             (Target::Win32, "__thiscall") => Ok((None, &THISCALL_INPUT)),
+            (Target::Win64, "__fastcall" | "__cdecl" | "__stdcall" | "__thiscall" | "default") => {
+                Ok((Some(8), &WIN64_INPUT))
+            }
             (Target::Elf64, "__stdcall" | "default") => Ok((Some(8), &SYSV_INPUT)),
             (_, n) => Err(format!("calling convention {n} not ported")),
         }
@@ -171,6 +214,7 @@ impl Target {
     fn output(self) -> &'static [Entry] {
         match self {
             Target::Win32 => &OUTPUT,
+            Target::Win64 => &WIN64_OUTPUT,
             Target::Elf64 => &SYSV_OUTPUT,
         }
     }
@@ -180,7 +224,7 @@ impl Target {
     /// (`generic_clib_64` has none).
     fn known_model(self, name: &str) -> Result<Option<&str>> {
         match self {
-            Target::Win32 => {
+            Target::Win32 | Target::Win64 => {
                 Ok(["__stdcall", "__cdecl", "__fastcall", "__thiscall", "default"].contains(&name).then_some(name))
             }
             Target::Elf64
@@ -429,11 +473,7 @@ impl<'a> Exporter<'a> {
     // ---- sizes (DataType.getLength, getAlignment of the windows data organization) ----
 
     fn length(&self, t: Ty) -> Result<i32> {
-        self.length_with(t, self.target.pointer_size())
-    }
-
-    /// The length where a pointer without one of its own has `pointer` bytes.
-    fn length_with(&self, t: Ty, pointer: i32) -> Result<i32> {
+        let pointer = self.target.pointer_size();
         let a = match t {
             Ty::Void => return Ok(0),
             Ty::PtrTo(_) => return Ok(pointer),
@@ -450,11 +490,11 @@ impl<'a> Exporter<'a> {
                 // an array longer than an `int` tells has a wrong length in Java, too
                 let one = match *element_length {
                     n if n > 0 => n,
-                    _ => self.length_with(Ty::Arch(*element), pointer)?,
+                    _ => self.length(Ty::Arch(*element))?,
                 };
                 count.saturating_mul(one)
             }
-            Kind::Typedef { base } => self.length_with(Ty::Arch(*base), pointer)?,
+            Kind::Typedef { base } => self.length(Ty::Arch(*base))?,
             // CompositeDB.getLength: an empty composite is 1 byte
             Kind::Composite { length, .. } => (*length).max(1),
             Kind::Enum { size, .. } => *size as i32,
@@ -530,7 +570,7 @@ impl<'a> Exporter<'a> {
     /// `None`: no entry fits (FAIL); `Some(None)`: NO_ASSIGNMENT.
     fn assign_address(&self, t: Ty, entries: &[Entry], status: &mut [i32]) -> Result<Option<Option<Storage>>> {
         if let Ty::Arch(a) = self.base(t)? {
-            if a == DEFAULT_ID && self.target == Target::Win32 {
+            if a == DEFAULT_ID && self.target != Target::Elf64 {
                 return Ok(Some(None));
             }
         }
@@ -553,6 +593,7 @@ impl<'a> Exporter<'a> {
         let sz = self.length(t)?;
         let align = self.alignment(t)?;
         for (grp, e) in entries.iter().enumerate() {
+            let grp = self.target.group(grp);
             if status[grp] < 0 || (class != e.class && e.class != Class::General) {
                 continue;
             }
@@ -578,9 +619,26 @@ impl<'a> Exporter<'a> {
                 continue;
             }
             status[grp] = slot + used;
-            return Ok(Some(Some((e.storage)((self.target.pointer_size() + slot * e.alignment) as u64, sz))));
+            return Ok(Some(Some((e.storage)((self.target.first_stack() + slot * e.alignment) as u64, sz))));
         }
         Ok(None)
+    }
+
+    /// Whether 64-bit Windows passes and returns this type by a pointer to it: over 8 bytes (`pointermax`;
+    /// no output entry holds it), and, but for a `__thiscall`, a structure no register has the size of (the
+    /// `<rule>`s with `convert_to_ptr` and `hidden_return`).
+    fn by_pointer(&self, t: Ty, thiscall: bool) -> Result<bool> {
+        if self.target != Target::Win64 {
+            return Ok(false);
+        }
+        let structure = match self.base(t)? {
+            Ty::Arch(a) => {
+                matches!(self.ar.types.get(&a).map(|d| &d.kind), Some(Kind::Composite { union: false, .. }))
+            }
+            _ => false,
+        };
+        let size = self.length(t)?;
+        Ok(size > 8 || structure && !thiscall && matches!(size, 3 | 5..=7))
     }
 
     // ---- encoders (PcodeDataTypeManager) ----
@@ -827,6 +885,7 @@ impl<'a> Exporter<'a> {
         let conv = self.target.known_model(&convention)?;
         let (extrapop_model, inputs) = self.target.model(conv.unwrap_or("__stdcall"))?;
         let output = self.target.output();
+        let thiscall = conv == Some("__thiscall");
         // createParameters
         let mut ret_ty = Ty::Arch(ret);
         let mut args: Vec<(Option<String>, Ty)> = Vec::new();
@@ -859,7 +918,11 @@ impl<'a> Exporter<'a> {
         let mut hidden = None;
         if ret_ty != Ty::Void {
             let mut status = [0; 3];
-            match self.assign_address(ret_ty, output, &mut status)? {
+            let assigned = match self.by_pointer(ret_ty, thiscall)? {
+                true => None,
+                false => self.assign_address(ret_ty, output, &mut status)?,
+            };
+            match assigned {
                 Some(Some(s)) => ret_storage = Some(s),
                 // NO_ASSIGNMENT (DEFAULT): invalid storage, an unlocked void (grabFromFunction)
                 Some(None) => {
@@ -888,12 +951,17 @@ impl<'a> Exporter<'a> {
             slots.push(("__return_storage_ptr__".into(), Ty::PtrTo(r), s, ID_BASE));
         }
         let mut failed = false;
-        for (n, t) in &args {
+        for (n, t) in args {
+            // ConvertToPointer.assignAddress
+            let t = match t {
+                Ty::Arch(a) if self.by_pointer(t, thiscall)? => Ty::PtrTo(a),
+                t => t,
+            };
             let ordinal = slots.len() - usize::from(hidden.is_some()) - usize::from(this);
             let s = if failed {
                 None
             } else {
-                match self.assign_address(*t, inputs, &mut status)? {
+                match self.assign_address(t, inputs, &mut status)? {
                     Some(Some(s)) => Some(s),
                     _ => {
                         failed = true;
@@ -901,8 +969,8 @@ impl<'a> Exporter<'a> {
                     }
                 }
             };
-            let n = n.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("param_{}", ordinal + 1));
-            slots.push((n, *t, s, self.next_symbol));
+            let n = n.filter(|n| !n.is_empty()).unwrap_or_else(|| format!("param_{}", ordinal + 1));
+            slots.push((n, t, s, self.next_symbol));
             self.next_symbol += 1;
         }
         // updateStackPurgeSize, then FunctionPrototype.grabFromFunction's extrapop
@@ -1211,7 +1279,7 @@ pub fn display_name(class: &str) -> Option<&'static str> {
 }
 
 /// The data types and the functions of a PDB (`pdb::program`), written as the facts have them for a
-/// x86:LE:32:default:windows program with the functions in memory.
+/// x86:LE:32:default:windows or x86:LE:64:default:windows program with the functions in memory.
 pub struct Program<'a> {
     ex: Exporter<'a>,
     /// the bytes of text there may still be: a short record can stand for a long text many times
@@ -1219,8 +1287,9 @@ pub struct Program<'a> {
 }
 
 impl<'a> Program<'a> {
-    pub fn new(ar: &'a Archive, room: usize) -> Result<Program<'a>> {
-        let mut ex = Exporter::new(ar, Target::Win32)?;
+    /// `pointer`: the bytes of the program's pointers.
+    pub fn new(ar: &'a Archive, room: usize, pointer: i32) -> Result<Program<'a>> {
+        let mut ex = Exporter::new(ar, if pointer == 8 { Target::Win64 } else { Target::Win32 })?;
         ex.in_memory = true;
         // ids apart from those of the types of a `--protos` or `--gdt` archive
         ex.next_key = [super::COMPOSITE, super::TYPEDEF, super::FUNCTION_DEF, super::ENUM].map(|k| (k, 1 << 40)).into();
@@ -1249,15 +1318,11 @@ impl<'a> Program<'a> {
         self.within(|ex| ex.function(def))
     }
 
-    /// The reference to a data type, and its size in a program whose pointers have `pointer` bytes.
-    // lean: the text is a 32-bit program's, also where the size is not. Upgrade: a 64-bit Windows target
-    pub fn data(&mut self, ty: i64, pointer: i32) -> Result<(String, u64)> {
+    /// The reference to a data type, and its size.
+    pub fn data(&mut self, ty: i64) -> Result<(String, u64)> {
         self.ex.resolve(Ty::Arch(ty))?;
         let n = self.ex.length(Ty::Arch(ty))?;
-        let size = u64::try_from(self.ex.length_with(Ty::Arch(ty), pointer)?)
-            .ok()
-            .filter(|n| *n > 0)
-            .ok_or(format!("data of {n} bytes"))?;
+        let size = u64::try_from(n).ok().filter(|n| *n > 0).ok_or(format!("data of {n} bytes"))?;
         let text = self.within(|ex| {
             let mut o = String::new();
             ex.type_ref(&mut o, Ty::Arch(ty), n).map(|()| o)
@@ -1285,5 +1350,68 @@ impl<'a> Program<'a> {
             out.insert(id, xml);
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Component, DataType, Param, COMPOSITE, FUNCTION_DEF};
+    use super::*;
+
+    /// The places of the parameters and the return value in a 64-bit Windows program, as Java's facts of the sample
+    /// `rtti-64` have them: by position, on the stack from 0x28, by a pointer, with the hidden return pointer.
+    #[test]
+    fn storage_of_64_bit_windows() {
+        let (float, char, int, big, three) = (1, 2, 3, (COMPOSITE << 56) | 1, (COMPOSITE << 56) | 2);
+        let built_in = |class: &str| Kind::BuiltIn(class.into());
+        let structure = |length: i32| {
+            let of = Component { ordinal: 0, offset: 0, length: 1, name: Some("c".into()), ty: char, bitfield: None };
+            Kind::Composite { union: false, length, alignment: 1, components: vec![of] }
+        };
+        let function = |convention: &str, ret, params: &[(&str, i64)]| Kind::FunctionDef {
+            ret,
+            params: params.iter().map(|p| Param { name: Some(p.0.into()), ty: p.1, length: -1 }).collect(),
+            varargs: false,
+            noreturn: false,
+            convention: convention.into(),
+        };
+        let six = [("a", float), ("b", int), ("c", float), ("d", int), ("e", char), ("f", float)];
+        let kinds = [
+            (float, built_in("FloatDataType")),
+            (char, built_in("CharDataType")),
+            (int, built_in("IntegerDataType")),
+            (big, structure(24)),
+            (three, structure(3)),
+            ((FUNCTION_DEF << 56) | 1, function("__cdecl", float, &six)),
+            ((FUNCTION_DEF << 56) | 2, function("__cdecl", big, &[("a", int), ("b", big)])),
+            ((FUNCTION_DEF << 56) | 3, function("__cdecl", int, &[("t", three)])),
+            ((FUNCTION_DEF << 56) | 4, function("__thiscall", three, &[("this", int), ("t", three)])),
+        ];
+        let types = kinds.map(|(id, kind)| (id, DataType { name: format!("t{id:x}"), category: 0, kind })).into();
+        let ar = Archive { types, function_defs: Vec::new() };
+        let mut program = Program::new(&ar, 1 << 20, 8).unwrap();
+        // name: place, then the place of the return value
+        let mut places = |n: i64| {
+            let xml = program.function((FUNCTION_DEF << 56) | n).unwrap();
+            assert!(xml.contains("<prototype extrapop=\"8\""), "{xml}");
+            let quoted = |x: &str, key: &str| x.split(key).nth(1).and_then(|v| v.split('"').next()).map(String::from);
+            let place = |x: &str| {
+                let at = x.split("<addr space=\"").nth(1).unwrap();
+                let by = if x.contains("metatype=\"ptr\"") { "*" } else { "" };
+                format!("{by}{}+{}", quoted(at, "offset=\"").unwrap(), quoted(at, "size=\"").unwrap())
+            };
+            let (scope, ret) = xml.split_once("<returnsym").unwrap();
+            let mut all: Vec<_> = scope.split("<symbol ").skip(1).collect();
+            all.sort_by_key(|x| quoted(x, " index=\""));
+            let mut all: Vec<_> =
+                all.iter().map(|x| format!("{}:{}", quoted(x, "name=\"").unwrap(), place(x))).collect();
+            all.push(place(ret.split("</returnsym>").next().unwrap()));
+            all.join(" ")
+        };
+        assert_eq!(places(1), "a:0x1200+4 b:0x10+4 c:0x1280+4 d:0x88+4 e:0x28+1 f:0x30+4 0x1200+4");
+        assert_eq!(places(2), "__return_storage_ptr__:*0x8+8 a:0x10+4 b:*0x80+8 *0x0+8");
+        assert_eq!(places(3), "t:*0x8+8 0x0+4");
+        // the rule for structures is not in the model of `__thiscall`
+        assert_eq!(places(4), "this:0x8+4 t:0x10+3 0x0+3");
     }
 }

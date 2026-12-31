@@ -111,11 +111,13 @@ fn data_has_the_size_of_the_programs_pointers() {
     ];
     let types = kinds.map(|(id, kind)| (id, DataType { name: "t".into(), category: 0, kind })).into();
     let ar = Archive { types, function_defs: Vec::new() };
-    let mut p = protos::Program::new(&ar, 1 << 20).unwrap();
+    let [mut narrow_program, mut wide_program] = [4, 8].map(|p| protos::Program::new(&ar, 1 << 20, p).unwrap());
     for (ty, narrow, wide) in
         [(native, 4, 8), (short, 4, 4), (table, 40, 80), (alias, 4, 8), (aliases, 40, 80), (pair, 24, 24)]
     {
-        let (a, b) = (p.data(ty, 4).unwrap(), p.data(ty, 8).unwrap());
-        assert_eq!((a.1, b.1, a.0), (narrow, wide, b.0), "{ty:x}");
+        let (a, b) = (narrow_program.data(ty).unwrap(), wide_program.data(ty).unwrap());
+        assert_eq!((a.1, b.1), (narrow, wide), "{ty:x}");
+        // the text of a pointer without a length has the size of the program's pointers
+        assert_eq!(a.0 == b.0, narrow == wide || b.0.starts_with("<typeref"), "{ty:x}: {} {}", a.0, b.0);
     }
 }

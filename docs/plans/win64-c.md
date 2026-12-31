@@ -193,13 +193,13 @@ W64-1 and W64-3 share only one entry of `lang/x86.rs` (`WIN64`, :106): each adds
 
 ### W64-4: PDB and C++ class facts in 64 bits
 
-- **Does:** the prototypes, types and data of a 64-bit PDB, which are read today and reach no
-  output (warning at `main.rs:878`), and the class data of rtti.md, go into the facts.
-- **Files:** `factsout.rs`, `pdb/program.rs`, `pdb/applied.rs`, `rust/tools/pdb-samples.sh` (its
-  `rtti` sample is 32-bit only; a 64-bit one is needed).
-- **Check:** `rust/tools/pdb-ref.sh c1-64 c1-o-64 cc1-64 cc1-o-64 cc2-64 cc2-o-64`, then
-  `facts-diff.sh`: no function's prototype differs. Then `rust/tools/pdb-c.sh` on the same names,
-  once W64-2 is in.
+- **Built** (2026-12-30): the prototypes, types and data of a 64-bit PDB, and the class data of rtti.md, are in the
+  facts. Superseded: "read today and reach no output". Numbers and differences: [pdb.md](../ports/pdb.md).
+- **Still loud**: the C of a function with a hidden return parameter (`facts.rs`): one that returns more than 8
+  bytes, or a structure of 3, 5, 6 or 7.
+- **Follow-ups**, from the 107 functions of the seven samples: 6 have different C without a message (bitfields twice, the
+  size of a table of virtual bases, the first line of an inlined function twice, `::` for `__` in a name) and 14 stop
+  with an error. Addresses: [pdb.md](../ports/pdb.md), "64-bit programs".
 
 ### W64-5: Function ID in 64 bits (choice 3)
 
@@ -210,13 +210,13 @@ W64-1 and W64-3 share only one entry of `lang/x86.rs` (`WIN64`, :106): each adds
 
 ### W64-7: Decompiler Parameter ID (comes before W64-6)
 
-- **Built (2026-12-30).** Equal `func` records of Java 12.3, before → after: `MxGame2021.exe` 0 → 155 of 403,
+- **Built (2026-12-30).** Equal `func` records of Java 12.3, before → after: `MxGame2021.exe` 0 → 161 of 403,
   `steam_api64.dll` 1 → 602 of 1,109. How it works and its limits: pe64.md, "Decompiler Parameter ID".
   The records that still differ, by cause:
 
   | cause | `MxGame2021.exe` | `steam_api64.dll` |
   |---|---|---|
-  | no prototype saved: the decompile failed (114 and 177), or the record is not derived (a C++ name of Function ID) | 182 | 222 |
+  | no prototype saved: the decompile failed (108 and 177), or the record is not derived (a C++ name of Function ID) | 176 | 222 |
   | saved, but it calls, directly or not, a function whose decompile failed | 40 | 140 |
   | Java has the signature of a library function | 9 | 8 |
   | saved, and a function it calls differs | 0 | 7 |

@@ -2,15 +2,14 @@
 
 `analyze` reads the Microsoft PDB of a 32-bit Windows program and applies it as Java's "PDB
 Universal" analyzer does: names, functions, prototypes, types and typed data, in the facts
-(`--facts`) and in the printed C. Of a 64-bit program's PDB it takes the functions, their names and which of
-them do not return ("64-bit programs" below). Branch `w5-pdb` (2026-12-28), merged to master (Superseded: "not merged").
+(`--facts`) and in the printed C, for 32 and 64 bits. Superseded: "Of a 64-bit program's PDB it takes the functions,
+their names and which of them do not return". Branch `w5-pdb` (2026-12-28), merged to master (Superseded: "not merged").
 The reference is Java 12.3 headless, with its default options.
 
 ## Use
 
 ```
-ghidra-rs analyze <pe32> [--pdb <file>] --facts <out>
-ghidra-rs analyze <pe64> [--pdb <file>] --functions <csv>
+ghidra-rs analyze <pe> [--pdb <file>] --facts <out>
 ghidra-rs pdb <pdb> <out>        # the records of a PDB file, as text
 ```
 
@@ -124,7 +123,8 @@ types failed by name. Ported for it, from `Ghidra/Features/Decompiler/src/decomp
 
 The samples are C (`c1`) and C++ (`cc1`, and `cc2` of two modules), each without and with optimization
 (`-o`), built for 32 and 64 bits by `tools/pdb-samples.sh` from `tools/corpus/pdb/` with clang and lld-link.
-One more program, `rtti`, is for RTTI alone (see "With RTTI").
+One more program, `rtti`, is for RTTI (see "With RTTI"). Its 64-bit build, `rtti-64`, also has a function for each way to
+pass a value.
 
 **Reader** (`tools/pdb-check.sh`, against `llvm-pdbutil dump`): every record and field is the same
 on the 8 samples of `c1` and `cc1`, 235 to 478 records each; none unknown, none damaged.
@@ -153,20 +153,36 @@ that end in `_NULL_THUNK_DATA`: they start with the character 0x7f, which the du
 No prototype matches before, because Java's Decompiler Parameter ID was not ported then (Superseded: it is since W64-7, [pe64.md](pe64.md); not measured again here). `print C` after:
 43 of 58, 11 fail by name, 4 print other C.
 
-**64-bit programs.** `analyze` takes a PE32+ since the merge with `w2-pe64`, and its PDB with it. Four samples
-against Java 12.3 with the PDB:
+**64-bit programs.** Prototypes, types and data of the PDB are in the facts, as in 32 bits. Records that are the same as
+Java 12.3's / Java's, with the PDB, and the functions with Java's C:
 
-| | c1-64 | cc1-64 | cc2-64 | cc2-o-64 |
-|---|---|---|---|---|
-| functions, by start, name and size | 12 / 12 | 28 / 28 | 12 / 12 | 12 / 12 |
-| Java without the PDB | 9 | 21 | 12 | 11 |
-| the PDB's data symbols that Java has at the same address | 13 / 13 | 34 / 34 | 10 / 10 | 10 / 10 |
-| types and layouts | 22 / 22 | 36 / 44 | 25 / 26 | 25 / 26 |
+| | c1-64 | c1-o-64 | cc1-64 | cc1-o-64 | cc2-64 | cc2-o-64 | rtti-64 |
+|---|---|---|---|---|---|---|---|
+| `func` | 12 / 12 | 12 / 12 | 27 / 28 | 5 / 6 | 12 / 12 | 12 / 12 | 25 / 25 |
+| `data` | 102 / 113 | 101 / 112 | 127 / 156 | 99 / 117 | 99 / 110 | 99 / 110 | 147 / 187 |
+| `label` | 24 / 25 | 28 / 29 | 37 / 37 | 6 / 6 | 15 / 15 | 15 / 15 | 27 / 27 |
+| `type` | 13 / 25 | 13 / 25 | 17 / 31 | 10 / 24 | 18 / 31 | 18 / 31 | 26 / 37 |
+| `print C` | 9 / 12 | 8 / 12 | 26 / 28 | 4 / 6 | 10 / 12 | 10 / 12 | 20 / 25 |
 
-The functions reach `--functions`, the other files of `analyze` and the prelude of a MinGW file. The
-prototypes, types and data are read and reach no output: `--facts` names them as not derived
-([pe64.md](pe64.md)). Superseded: "`--facts` takes no 64-bit PE". A warning says so. The two rows of data and types are of `GHIDRA_RS_PDB_DUMP`; the
-prototypes were not compared, as nothing writes them. Superseded: "`analyze` on master takes 32-bit PE only".
+- Places of parameters (`Target::Win64` in `gdt/protos.rs`; x86-64-win.cspec): by position, `XMM0` to `XMM3` or `RCX`,
+  `RDX`, `R8`, `R9`, then the stack from 0x28. A type over 8 bytes, or a structure of 3, 5, 6 or 7, goes by a pointer
+  and comes back through `__return_storage_ptr__`; `__thiscall` has no rule for the small ones. `rtti-64` has
+  a function for each case.
+- The prototype that differs, one each in `cc1-64` and `cc1-o-64`, is of the thunk of a virtual call, as in 32 bits. An
+  `underived` record names it, so its C fails by name.
+- Types missing: those of the PE headers and the debug directory. In `cc1` also the member pointers, whose name has a
+  hash in Java; in `cc2` one type differs by the `_padding_` below.
+- Data missing: the headers, the debug directory, the relocation table (`WORD`) and, in `rtti-64`, `.CRT$XCU`. Data that
+  differs: a string where Java has a section header; the table of virtual bases and two member pointers in
+  `cc1-64`; in `rtti-64` a pointer that Java names `.rdata$h` and we `PTR_140002210`.
+- One `LAB_` label is missing in `c1-64`.
+- C that differs without a message, all of kinds that 32-bit samples have too: bitfields as masks or a number where Java
+  prints `INSERT` (`c1-64` at `1400010a0`, `c1-o-64` at `140001260`); the size of the table of virtual bases (`cc1-64`
+  at `140001400`); the first line of an inlined function (one each in `cc2-64` and `cc2-o-64`); `PTR_struct_shape::Box`
+  for Java's `PTR_struct_shape__Box` (`rtti-64` at `140001040`).
+
+Superseded: "The prototypes, types and data are read and reach no output", with a warning; before that "`--facts` takes
+no 64-bit PE". Without the PDB Java finds 9 of the 12 functions of `c1-64` and 21 of the 28 of `cc1-64`.
 
 **What differs in 32 bits**, largest group first:
 
@@ -265,10 +281,8 @@ Superseded as the current numbers: the two paragraphs above.
 - Source lines in the program: they are read and dumped, but not applied (Java's default applies them).
 - Bitfields in the decompiler: they are in the type records, and an access prints as a mask or fails by
   name.
-- 64-bit programs: prototypes, types and data in the facts, which take no 64-bit PE. To do with them: the
-  parameters in registers (Java: `param_1` in `ECX`), and the layouts of `pdb/layout.rs`, whose `_padding_` is of
-  `int` at most where Java's is of `longlong` (`struct shape`, 16 bytes: two and not one before its member; `circle`
-  is aligned to 4 and not 8). A table shape has 8 bytes a slot here and 4 in Java.
+- Padding of 3, 5, 6 or 7 bytes as one integer (`lean:` in `pdb/layout.rs`). Superseded: "64-bit programs: prototypes,
+  types and data in the facts, which take no 64-bit PE".
 - 16-bit type records, the debug headers of Visual C++ 4 and 5, and `NB10` entries. A record that is
   not known is counted and reported.
 - **Next, 1**: a call through a pointer to a function type with a prototype (`forceSet` in `ActionDeindirect`): it fails by

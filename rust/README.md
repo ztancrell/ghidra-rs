@@ -161,8 +161,8 @@ calls marked "to confirm" or "the user may override" in `../DESIGN.md`.
 - `ghidra-rs/src/dwarf/`: Ghidra's DWARF importer: the data types and function signatures of an
   ELF's DWARF (`ghidra-rs dwarf`; "The DWARF importer" below).
 - `ghidra-rs/src/pdb/`: Microsoft PDB files: the reader (`ghidra-rs pdb`), and what `analyze` takes of a
-  PE's PDB (`--pdb`, or the file beside the program): names, prototypes, types and data, and of a 64-bit
-  one the functions and their names (`../docs/ports/pdb.md`).
+  PE's PDB (`--pdb`, or the file beside the program): names, prototypes, types and data, in
+  32 and 64 bits (`../docs/ports/pdb.md`).
 - `ghidra-rs/tests/pdb.rs`, `tests/data/pdb/`: its records, the search for the file, the facts and the C
   of three samples, a 64-bit one, small made files, and damaged files. `tools/pdb-samples.sh` builds the samples from
   `tools/corpus/pdb/`; `tools/pdb-check.sh` compares the reader with `llvm-pdbutil`; `tools/pdb-ref.sh`
