@@ -1313,7 +1313,7 @@ pub(crate) fn dead_code(fd: &mut Funcdata, arch: &Arch) -> Result<i32> {
         }
     }
     // gatherConsumedReturn: the return value is still being recovered, or locked
-    let return_consume = if fd.active_output.is_some() || fd.proto.locked.is_some() {
+    let return_consume = if fd.active_output.is_some() || fd.proto.locked_output().is_some() {
         u64::MAX
     } else {
         let mut cv = 0;
@@ -2653,8 +2653,8 @@ pub(crate) fn output_prototype(fd: &mut Funcdata, _: &Arch) -> Result<i32> {
     use super::types::Meta;
     let ret = fd.ops_created_with(Opcode::Return).into_iter().find(|&o| !fd.op(o).is_dead() && fd.op(o).halt.is_none());
     let trial = ret.and_then(|o| fd.op(o).ins.get(1).copied());
-    if let Some(l) = &fd.proto.locked {
-        let (storage, ty) = (l.output.storage.clone(), l.output.ty);
+    if let Some(l) = fd.proto.locked_output() {
+        let (storage, ty) = (l.storage.clone(), l.ty);
         let Some(vn) = trial else { return Ok(0) };
         if !fd.highs.on || fd.types.meta(ty) != Meta::Unknown {
             return Ok(0); // updateOutputNoTypes leaves a locked output; so does a full type lock

@@ -170,6 +170,8 @@ pub struct Funcdata {
     /// `doublePrecisRecovery` (`Funcdata::isDoublePrecisOn`): set by `RuleDoubleIn::reset` when
     /// the running action has group `doubleprecis` ([`super::actiontree::ActionTree::perform`])
     pub(crate) double_precis_on: bool,
+    /// when the decompile gives up, for a caller that sets it (Java's decompiler timeout)
+    pub(crate) deadline: Option<std::time::Instant>,
     /// `Override::deindirect`: the target of each indirect call `ActionDeindirect` made direct,
     /// by the call's address; the flow applies it after a restart (`Override::applyIndirect`)
     pub(crate) deindirect: BTreeMap<u64, u64>,
@@ -243,6 +245,7 @@ impl Funcdata {
             jumptablerecovery_on: false,
             symtab: super::scope::Database::for_function(),
             double_precis_on: false,
+            deadline: None,
             deindirect: BTreeMap::new(),
             restart_pending: false,
         }
@@ -267,7 +270,16 @@ impl Funcdata {
         // keeps its symbols, with the types ActionNameVars gave the size-locked ones
         fresh.symtab = std::mem::take(&mut self.symtab);
         fresh.symtab.clear_local();
+        fresh.deadline = self.deadline;
         *self = fresh;
+    }
+
+    /// Fails once the deadline is over.
+    pub(crate) fn in_time(&self) -> super::Result<()> {
+        match self.deadline {
+            Some(end) if std::time::Instant::now() >= end => super::err("the decompile took too long"),
+            _ => Ok(()),
+        }
     }
 
     pub(crate) fn op(&self, id: OpId) -> &PcodeOp {

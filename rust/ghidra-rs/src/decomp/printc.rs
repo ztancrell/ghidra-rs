@@ -397,8 +397,8 @@ impl PrintC<'_> {
     /// Port of `PrintC::emitPrototypeOutput`.
     fn emit_prototype_output(&mut self) -> Result<()> {
         // FuncProto::getOutputType: a locked prototype's output, else the recovered one
-        let ty = match (&self.fd.proto.locked, self.fd.proto.out_param) {
-            (Some(l), _) => l.output.ty,
+        let ty = match (self.fd.proto.locked_output(), self.fd.proto.out_param) {
+            (Some(o), _) => o.ty,
             (None, Some((_, _, t))) => t,
             (None, None) => {
                 self.fd.types.find_by_name("void").ok_or_else(|| LowlevelError("print C: no void type".into()))?

@@ -42,6 +42,7 @@ mod namevars;
 mod nodejoin;
 mod op;
 mod opcode;
+mod params;
 mod prettyprint;
 mod print;
 mod printc;
@@ -74,6 +75,7 @@ use std::collections::{BTreeMap, HashMap};
 pub use funcdata::Funcdata;
 pub(crate) use infertypes::symbol_types;
 pub(crate) use inject::callfixup_pcode;
+pub(crate) use params::{Found, ParamFinder};
 pub use print::print_raw;
 pub(crate) use printc::is_string;
 pub use printc::print_c;
@@ -670,8 +672,8 @@ pub fn retype(fd: &Funcdata, arch: &mut Arch, fname: &str, var: &str, ty: &str) 
     if fd.proto.locked.as_ref().is_some_and(|l| l.dotdotdot) {
         decls.push("...".to_string());
     }
-    let out = match (&fd.proto.locked, fd.proto.out_param) {
-        (Some(l), _) => fd.types.print_raw(l.output.ty),
+    let out = match (fd.proto.locked_output(), fd.proto.out_param) {
+        (Some(o), _) => fd.types.print_raw(o.ty),
         (None, Some((_, _, t))) => fd.types.print_raw(t),
         (None, None) => "void".to_string(),
     };

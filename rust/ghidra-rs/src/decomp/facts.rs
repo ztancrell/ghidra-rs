@@ -876,8 +876,12 @@ impl Facts {
         }
         params.sort_by_key(|p| p.0);
         let p = func.kid("prototype").ok_or_else(|| e("no <prototype>".into()))?;
-        if p.flag("custom") || p.flag("constructor") || p.flag("destructor") || p.flag("inline") {
-            return Err(unported("custom storage, a constructor or destructor, or an inline prototype"));
+        if p.flag("constructor") || p.flag("destructor") || p.flag("inline") {
+            return Err(unported("a constructor or destructor, or an inline prototype"));
+        }
+        // ActionPrototypeWarnings: what the C++ reads the flag for, a warning about an unknown model
+        if p.flag("custom") && matches!(p.attr("model"), None | Some("" | "unknown")) {
+            return Err(unported("custom storage with an unknown model"));
         }
         let models = &arch.spec.models;
         let mut proto = FuncProto::default();
@@ -917,26 +921,27 @@ impl Facts {
         if ["unaffected", "killedbycall", "returnaddress", "likelytrash"].iter().any(|k| p.kid(k).is_some()) {
             return Err(unported("a prototype with its own effect or likely-trash list"));
         }
-        if input_locked != output_locked {
-            return Err(unported("a prototype with only its inputs or only its output locked"));
+        if output_locked && !input_locked {
+            return Err(unported("a prototype with only its output locked"));
         }
         if input_locked {
             let ty = dec.decode(types, rtype).map_err(e)?;
             let storage = storage(arch, raddr).map_err(e)?;
-            if storage.is_none() && types.meta(ty) != Meta::Void {
+            if output_locked && storage.is_none() && types.meta(ty) != Meta::Void {
                 return Err(unported("a locked return value without storage"));
             }
             proto.locked = Some(Box::new(Locked {
                 inputs: params.into_iter().map(|p| p.1).collect(),
                 output: Param {
                     name: String::new(),
-                    storage: storage.filter(|_| types.meta(ty) != Meta::Void),
+                    storage: storage.filter(|_| output_locked && types.meta(ty) != Meta::Void),
                     ty,
                     name_locked: false,
                     hidden_ret: false,
                 },
                 dotdotdot: p.flag("dotdotdot"),
-                output_size_locked: types.meta(ty) == Meta::Unknown,
+                output_size_locked: output_locked && types.meta(ty) == Meta::Unknown,
+                output_locked,
             }));
         } else if p.flag("dotdotdot") {
             return Err(unported("an unlocked varargs prototype"));
@@ -982,8 +987,31 @@ impl Facts {
         }
     }
 
+    /// The XML of the `func` record of the function at `entry`.
+    pub(crate) fn function_xml(&self, entry: u64) -> Option<&str> {
+        self.funcs.get(&entry).map(|r| self.xml(r))
+    }
+
+    /// Puts `xml` in the place of the `func` record of `entry`, for the decompiles to come.
+    pub(crate) fn replace_function(&mut self, entry: u64, xml: &str) {
+        let start = self.text.len();
+        self.text.push_str(xml);
+        self.funcs.insert(entry, start..self.text.len());
+    }
+
+    /// The Ghidra id of each core type and each data-type of a `type` record, the lowest of several.
+    pub(crate) fn type_ids(&self) -> HashMap<TypeId, u64> {
+        let mut ids = HashMap::new();
+        for (&id, t) in &self.types {
+            if let Ok(t) = t {
+                ids.entry(*t).and_modify(|i: &mut u64| *i = id.min(*i)).or_insert(id);
+            }
+        }
+        ids
+    }
+
     /// Fails when the facts name `what` at `addr` as not derived (an `underived` record).
-    fn derived(&self, addr: u64, what: &str) -> Result<()> {
+    pub(crate) fn derived(&self, addr: u64, what: &str) -> Result<()> {
         match self.underived.get(&addr) {
             Some(v) if v.iter().any(|r| self.xml(r) == what) => {
                 err(format!("facts: the {what} at {addr:#x} are not derived by ghidra-rs (analyze --facts)"))

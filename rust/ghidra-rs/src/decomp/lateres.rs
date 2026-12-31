@@ -91,10 +91,9 @@ fn is_compatible(arch: &Arch, cur: &FuncProto, op2: &FuncProto) -> Result<bool> 
     if !models.is_compatible(m1, m2) {
         return Ok(false);
     }
-    // both outputs locked (a prototype here locks its inputs and output together): operator==
-    // compares the storage address and the data-type
-    if let (Some(l1), Some(l2)) = (&cur.locked, &op2.locked) {
-        if param_addr(&l1.output.storage)? != param_addr(&l2.output.storage)? || l1.output.ty != l2.output.ty {
+    // both outputs locked: operator== compares the storage address and the data-type
+    if let (Some(o1), Some(o2)) = (cur.locked_output(), op2.locked_output()) {
+        if param_addr(&o1.storage)? != param_addr(&o2.storage)? || o1.ty != o2.ty {
             return Ok(false);
         }
     }
@@ -179,7 +178,9 @@ pub(crate) fn late_restriction(fd: &mut Funcdata, arch: &Arch, c: CallId, newpro
     }
     copy_proto(fd, arch, c, newproto);
     commit_new_inputs(fd, arch, c, &locked, newinput, stackref)?;
-    commit_new_outputs(fd, c, &locked, newoutput)?;
+    if locked.output_locked {
+        commit_new_outputs(fd, c, &locked, newoutput)?;
+    }
     Ok(true)
 }
 

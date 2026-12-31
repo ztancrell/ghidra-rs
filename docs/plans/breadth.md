@@ -361,7 +361,7 @@ their priorities (to port)". The rows marked "in part" below mostly point there.
 | `GnuDemanglerAnalyzer` (GnuDemangler) | "Demangler GNU": demangles names; applies namespaces and parameter types | 897 | in part: the demangler and its parser are ported (`gnudemangle.rs`, `gnuparse.rs`); applying the result is partial (README: the namespace and prototype of a mangled name "are not derived") | yes; GNU-mangled names | loader symbols |
 | `MicrosoftDemanglerAnalyzer` (MicrosoftDemangler) | "Demangler Microsoft": the same for Microsoft names | 897 | in part: `mdmang.rs` (MDMang and the name parts); applying is partial, as above | yes; Microsoft-mangled names | loader symbols |
 | `SwiftDemanglerAnalyzer` (Swift) | "Demangler Swift": calls a native Swift demangler | 897 | not | only where a Swift toolchain is installed (none here) | a native demangler binary |
-| `DecompilerFunctionAnalyzer` (Decompiler) | "Decompiler Parameter ID": parameters and locals from the decompiler | 902 | not | yes; Java leaves it off for large programs | the decompiler |
+| `DecompilerFunctionAnalyzer` (Decompiler) | "Decompiler Parameter ID": parameters and locals from the decompiler | 902 | in part: the parameters and the return value, on a PE under 2 MiB (`param_id.rs`; [pe64.md](../ports/pe64.md)) | yes; Java leaves it off for large programs | the decompiler |
 | `FormatStringAnalyzer` (DecompilerDependent) | "Variadic Function Signature Override": reads the format strings at variadic calls and overrides each call's signature | 10000 | **unclear**, counted as in part: `factsout.rs:1938` handles what it writes, and the README lists 27 functions that differ because of it | yes; all | the decompiler; strings |
 
 ### 3.4 Compiler, runtime and format specific (19)

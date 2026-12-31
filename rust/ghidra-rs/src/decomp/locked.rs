@@ -29,8 +29,9 @@ pub(crate) struct Param {
     pub(crate) hidden_ret: bool,
 }
 
-/// The locked part of a prototype: every parameter, the output and the model are locked
-/// (`setInputLock`, `setOutputLock`, `setModelLock`); no inputs is `voidinputlock`.
+/// The locked part of a prototype: every parameter and the model are locked (`setInputLock`,
+/// `setModelLock`); no inputs is `voidinputlock`. The output is locked too (`setOutputLock`) but for
+/// what Java saves of a function that returns nothing (`output_locked`).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Locked {
     pub(crate) inputs: Vec<Param>,
@@ -40,6 +41,9 @@ pub(crate) struct Locked {
     /// (`setTypeLock`), so `ActionOutputPrototype` may retype it (`overrideSizeLockType`) and a
     /// restart resets it (`resetSizeLockType`)
     pub(crate) output_size_locked: bool,
+    /// `isOutputLocked`. Without it `output` is a `void` nothing reads, and the return value is recovered.
+    /// Decompiler Parameter ID leaves it out of a function that returns nothing (`COMMIT_NO_VOID`)
+    pub(crate) output_locked: bool,
 }
 
 /// A type-locked local variable on the stack: what `IfcMapaddress` makes in the scope of the
@@ -154,6 +158,10 @@ fn assign_fallback(
     Ok(None)
 }
 
+/// What the error of a model that has no place for a data-type starts with (`ParamUnassignedError`):
+/// the model fails there, not this port.
+pub(crate) const UNASSIGNED: &str = "Cannot assign ";
+
 /// A return value or parameter with its storage (`ParameterPieces`).
 struct Piece {
     /// none for a `void` output
@@ -261,7 +269,7 @@ impl Assigner<'_> {
         } else {
             match self.assign_address(list, pointer, &mut status)? {
                 Response::Success(st, ty) => piece(Some(st), ty),
-                _ => return err("Cannot assign return value as a pointer"),
+                _ => return err(format!("{UNASSIGNED}return value as a pointer")),
             }
         };
         Ok((out, Some((pointer, special))))
@@ -286,7 +294,7 @@ impl Assigner<'_> {
                 }
             };
             let Some((st, ty)) = found else {
-                return err(format!("Cannot assign parameter address for {}", self.types.print_raw(ty)));
+                return err(format!("{UNASSIGNED}parameter address for {}", self.types.print_raw(ty)));
             };
             pieces.push(Piece { storage: Some(st), ty, hidden_ret: hidden.is_some() });
         }
@@ -353,6 +361,7 @@ pub(crate) fn lock_prototype(
     proto.locked = Some(Box::new(Locked {
         inputs,
         output_size_locked: types.meta(out.ty) == Meta::Unknown,
+        output_locked: true,
         output: Param { name: output.0, storage: out.storage, ty: out.ty, name_locked: false, hidden_ret: false },
         dotdotdot,
     }));
@@ -461,7 +470,7 @@ pub(crate) fn prototype_types(fd: &mut Funcdata, arch: &Arch) -> Result<bool> {
         update_type(fd, vn, p.ty, true, true);
     }
     param_symbols(fd, arch, &locked)?;
-    Ok(true)
+    Ok(locked.output_locked)
 }
 
 /// `ProtoStoreSymbol::setInput` (fspec.cc:3143-3179) for the locked parameters: each is a
@@ -606,6 +615,11 @@ pub(crate) fn func_link(fd: &mut Funcdata, arch: &Arch, c: CallId) -> Result<boo
         }
         let (space, off, size) = location(fd, st)?;
         fd.new_varnode_out(size, space, off, op);
+    }
+    if !locked.output_locked {
+        // funcLinkOutput of an unlocked output: initActiveOutput
+        let delay = model.map_or(0, |m| arch.spec.models.get(m).output.max_delay());
+        fd.call_mut(c).active_output = Some(ParamActive::subcall(delay));
     }
     Ok(true)
 }

@@ -416,7 +416,7 @@ impl<'a> SubvariableFlow<'a> {
 
     /// Port of `SubvariableFlow::tryReturnPull`: every RETURN takes the logical value.
     fn try_return_pull(&mut self, op: OpId, rvn: RVarId, slot: usize) -> Result<Flow> {
-        if slot == 0 || self.fd.proto.locked.is_some() || self.consumed_outside(rvn)? {
+        if slot == 0 || self.fd.proto.locked_output().is_some() || self.consumed_outside(rvn)? {
             return Ok(Flow::Abort);
         }
         if !self.returns_traversed {
@@ -447,7 +447,7 @@ impl<'a> SubvariableFlow<'a> {
         }
         let Some(c) = self.fd.call_of(op) else { return Ok(false) };
         let fc = self.fd.call(c);
-        if fc.proto.locked.is_some() || fc.active_output.is_some() {
+        if fc.proto.locked_output().is_some() || fc.active_output.is_some() {
             return Ok(false);
         }
         self.add_push(op, rvn);
